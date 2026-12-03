@@ -156,6 +156,23 @@ const recentlyDeletedRecordSchema = z.object({
   deletedBy: z.string().uuid().nullable(),
   deletedAt: z.string(),
   expiresAt: z.string(),
+  canRestoreRecord: z.boolean().optional(),
+})
+
+const restoreRemovedEmployeeInputSchema = z.object({
+  deletedRecordId: z.string().uuid(),
+  employeeId: z.string().uuid(),
+  reason: z.string().trim().min(8).max(500),
+})
+
+const restoreRemovedEmployeeResultSchema = z.object({
+  deletedId: z.string().uuid(),
+  employeeId: z.string().uuid(),
+  displayName: z.string().min(1),
+  status: z.literal('separated'),
+  accountAccess: z.literal('unchanged'),
+  restorationMode: z.literal('record_only'),
+  alreadyRestored: z.boolean(),
 })
 
 const deleteEmployeeResponseSchema = z.object({
@@ -249,6 +266,7 @@ function accountEmailFailure(response: Response, payload: unknown): AdminEmailRe
   return new AdminEmailRequestError(message, response.status, code, requestId)
 }
 export type RecentlyDeletedRecord = z.infer<typeof recentlyDeletedRecordSchema>
+export type RestoreRemovedEmployeeResult = z.infer<typeof restoreRemovedEmployeeResultSchema>
 export type DeleteEmployeeResult = z.infer<typeof deleteEmployeeResponseSchema>
 export type EmployeeRemovalPreview = z.infer<typeof employeeRemovalPreviewSchema>
 export interface EmployeeMutationInput {
@@ -475,6 +493,60 @@ export async function getRecentlyDeletedEmployees(): Promise<RecentlyDeletedReco
   })
   if (error) throw new Error(error.message || 'Recently deleted employees could not be loaded.')
   return z.array(recentlyDeletedRecordSchema).parse(data)
+}
+
+export class EmployeeRecordRestoreError extends Error {
+  readonly outcome: 'unchanged' | 'unconfirmed'
+
+  constructor(message: string, outcome: 'unchanged' | 'unconfirmed') {
+    super(message)
+    this.name = 'EmployeeRecordRestoreError'
+    this.outcome = outcome
+  }
+}
+
+export async function restoreRemovedEmployee(
+  deletedRecordId: string,
+  employeeId: string,
+  reason: string,
+): Promise<RestoreRemovedEmployeeResult> {
+  const input = restoreRemovedEmployeeInputSchema.safeParse({ deletedRecordId, employeeId, reason })
+  if (!input.success) {
+    throw new EmployeeRecordRestoreError('Choose a removed employee and enter a reason of 8 to 500 characters.', 'unchanged')
+  }
+
+  const unconfirmed = () => new EmployeeRecordRestoreError('Restore could not be confirmed. Refresh the directory and Recently Deleted before trying again.', 'unconfirmed')
+  let response: Awaited<ReturnType<ReturnType<typeof getSupabaseClient>['rpc']>>
+  try {
+    response = await getSupabaseClient().rpc('admin_restore_removed_employee', {
+      target_deleted_record_id: input.data.deletedRecordId,
+      target_employee_id: input.data.employeeId,
+      restore_reason: input.data.reason,
+    })
+  } catch {
+    throw unconfirmed()
+  }
+
+  if (response.error) {
+    if (response.error.code === '42501') {
+      const requiresVerification = response.error.message === 'Admin verification is required to restore an employee record.'
+      throw new EmployeeRecordRestoreError(requiresVerification
+        ? 'Admin verification is required. Verify in Account Security, then return and confirm the restore again. No change was made.'
+        : 'You do not have verified permission to restore this employee record. No change was made.', 'unchanged')
+    }
+    if (['P0002', '23514', '55000', '22023'].includes(response.error.code)) {
+      throw new EmployeeRecordRestoreError('This removal is not eligible to restore. No change was made. Refresh Recently Deleted to check the latest status.', 'unchanged')
+    }
+    throw unconfirmed()
+  }
+
+  const result = restoreRemovedEmployeeResultSchema.safeParse(response.data)
+  if (!result.success
+    || result.data.deletedId.toLowerCase() !== input.data.deletedRecordId.toLowerCase()
+    || result.data.employeeId.toLowerCase() !== input.data.employeeId.toLowerCase()) {
+    throw unconfirmed()
+  }
+  return result.data
 }
 
 export async function provisionEmployeeAccount(employeeId: string, temporaryPassword?: string): Promise<ProvisioningCredential> {

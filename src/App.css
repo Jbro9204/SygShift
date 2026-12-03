@@ -19267,6 +19267,14 @@ a.home-metric-card:focus-visible {
   text-align: right;
 }
 
+.recently-deleted-user-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
 .recently-deleted-empty {
   display: grid;
   gap: 4px;
@@ -36382,6 +36390,10 @@ button.patrol-overview-row:focus-visible {
 
   .recently-deleted-list span {
     text-align: left;
+  }
+
+  .recently-deleted-user-actions {
+    justify-content: flex-start;
   }
 
   .site-card__status,

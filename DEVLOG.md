@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/03/2026 - Restore a recently removed employee record
+
+- Add a protected, record-only restore for an exact, unexpired administrative removal. The same employee returns to the Separated directory. No login, roles, schedule, time, or payroll state is changed; a private receipt retains the original removal. See docs/changelogs/CHANGELOG_2026-12-03_EMPLOYEE_RECORD_RESTORE.md.
+
 ## 11/27/2026 - Guard call-off date
 
 - Show the recorded start date for the selected shift and preserve the date-only draft. The existing shift-linked submission and coverage steps carry forward. See docs/changelogs/CHANGELOG_2026-11-27_GUARD_CALL_OFF_DATE.md.

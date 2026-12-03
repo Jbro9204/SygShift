@@ -1,4 +1,4 @@
-import { type FormEvent, useMemo, useRef, useState } from 'react'
+import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BadgeCheck,
@@ -19,6 +19,7 @@ import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
   AdminEmailRequestError,
+  EmployeeRecordRestoreError,
   adminEmailRequestReference,
   createEmployee,
   credentialsToCsv,
@@ -31,6 +32,7 @@ import {
   revokeEmployeeSecurityKey,
   revokeEmployeeTrustedDevices,
   removeSeparatedEmployee,
+  restoreRemovedEmployee,
   sendAllEmployeeLoginEmails,
   sendEmployeeLoginEmail,
   sendEmployeePasswordReset,
@@ -44,6 +46,8 @@ import {
   type EmploymentType,
   type EmployeeRemovalPreview,
   type ProvisioningCredential,
+  type RecentlyDeletedRecord,
+  type RestoreRemovedEmployeeResult,
 } from '../data/adminUsers'
 import { continentalUsTimeZones } from '../lib/usTimeZones'
 import type { SecurityKeySummary } from '../data/securityKeys'
@@ -1077,6 +1081,60 @@ function EmployeeRemovalModal({
   )
 }
 
+function EmployeeRecordRestoreDialog({
+  record,
+  onClose,
+  onRestored,
+}: {
+  record: RecentlyDeletedRecord
+  onClose: () => void
+  onRestored: (result: RestoreRemovedEmployeeResult) => Promise<void>
+}) {
+  const [reason, setReason] = useState('')
+  const reasonLabel = useId()
+  const submitting = useRef(false)
+  const restore = useMutation({
+    mutationFn: () => restoreRemovedEmployee(record.id, record.recordId, reason),
+    onSuccess: onRestored,
+    onSettled: () => { submitting.current = false },
+    retry: false,
+  })
+  const trimmedReason = reason.trim()
+  const validReason = trimmedReason.length >= 8 && trimmedReason.length <= 500
+  const unconfirmed = Boolean(restore.error && !(restore.error instanceof EmployeeRecordRestoreError && restore.error.outcome === 'unchanged'))
+
+  function confirmRestore(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!validReason || unconfirmed || submitting.current || restore.isPending || !record.canRestoreRecord) return
+    submitting.current = true
+    restore.mutate()
+  }
+
+  return (
+    <ModalDialog
+      busy={restore.isPending}
+      busyLabel="Restoring employee and refreshing the directory..."
+      description="This returns the employee record to the directory as Separated."
+      onClose={onClose}
+      title={`Restore ${record.displayName}?`}
+    >
+      <form className="employee-removal-workflow" onSubmit={confirmRestore}>
+        <p className="modal-warning">Login access stays disabled. This does not rehire the employee, return former permissions, or change schedule, timekeeping, payroll, or work history.</p>
+        <label>
+          <span id={reasonLabel}>Restore reason</span>
+          <textarea aria-describedby={`${reasonLabel}-hint`} aria-labelledby={reasonLabel} data-dialog-autofocus disabled={restore.isPending || unconfirmed} maxLength={500} minLength={8} onChange={(event) => setReason(event.target.value)} required rows={3} value={reason} />
+          <small id={`${reasonLabel}-hint`}>Required. Enter 8 to 500 characters.</small>
+        </label>
+        {restore.error ? <div className="inline-alert" role="alert">{restore.error instanceof EmployeeRecordRestoreError ? restore.error.message : 'Restore could not be confirmed. Close this dialog and refresh the page before trying again.'}</div> : null}
+        <div className="modal-actions">
+          <button className="secondary-button" disabled={restore.isPending} onClick={onClose} type="button">{unconfirmed ? 'Close' : 'Cancel'}</button>
+          <button className="primary-action" disabled={!validReason || unconfirmed || restore.isPending} type="submit"><RotateCcw aria-hidden="true" size={17} /> Restore record</button>
+        </div>
+      </form>
+    </ModalDialog>
+  )
+}
+
 export function UserAdminPage() {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState('')
@@ -1087,6 +1145,11 @@ export function UserAdminPage() {
   const [presence, setPresence] = useState<PresenceFilter>('all')
   const [creating, setCreating] = useState(false)
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
+  const [recordToRestore, setRecordToRestore] = useState<RecentlyDeletedRecord | null>(null)
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null)
+  const restoreNoticeRef = useRef<HTMLDivElement>(null)
+  const [restoreRefreshFailed, setRestoreRefreshFailed] = useState(false)
+  const [restoreRefreshing, setRestoreRefreshing] = useState(false)
   const [bulkCredentials, setBulkCredentials] = useState<ProvisioningCredential[]>([])
   const [bulkEmailMessage, setBulkEmailMessage] = useState<string | null>(null)
 
@@ -1140,6 +1203,43 @@ export function UserAdminPage() {
     queryFn: getRecentlyDeletedEmployees,
     queryKey: ['recently-deleted-employees'],
   })
+
+  async function refreshRestoredEmployeeLists() {
+    setRestoreRefreshing(true)
+    try {
+      const refreshed = await Promise.allSettled([
+        queryClient.invalidateQueries({ queryKey: ['admin-user-directory'], refetchType: 'active' }, { throwOnError: true }),
+        queryClient.invalidateQueries({ queryKey: ['recently-deleted-employees'], refetchType: 'active' }, { throwOnError: true }),
+        queryClient.invalidateQueries({ queryKey: ['access-control-center'], refetchType: 'active' }, { throwOnError: true }),
+        queryClient.invalidateQueries({ queryKey: ['employee-directory'], refetchType: 'active' }, { throwOnError: true }),
+        queryClient.invalidateQueries({ queryKey: ['licensing-center'], refetchType: 'active' }, { throwOnError: true }),
+      ])
+      setRestoreRefreshFailed(refreshed.some((result) => result.status === 'rejected'))
+    } finally {
+      setRestoreRefreshing(false)
+    }
+  }
+
+  async function acceptRestoredEmployee(result: RestoreRemovedEmployeeResult) {
+    await queryClient.cancelQueries({ queryKey: ['recently-deleted-employees'], exact: true })
+    queryClient.setQueryData<RecentlyDeletedRecord[]>(['recently-deleted-employees'], (records) =>
+      records?.filter((record) => record.id !== result.deletedId),
+    )
+    if (result.alreadyRestored) {
+      setRestoreNotice(`${result.displayName} was already restored. This request made no changes.`)
+    } else {
+      setStatus('separated')
+      setSearch('')
+      setRole('all')
+      setAccount('all')
+      setActivity('all')
+      setPresence('all')
+      setRestoreNotice(`${result.displayName} was restored to the Separated list. Login access was not enabled.`)
+    }
+    await refreshRestoredEmployeeLists()
+    setRecordToRestore(null)
+    window.requestAnimationFrame(() => restoreNoticeRef.current?.focus())
+  }
 
   const createMutation = useMutation({
     mutationFn: createEmployee,
@@ -1265,6 +1365,12 @@ export function UserAdminPage() {
         </div>
       </section>
 
+      {restoreNotice ? <div className="user-admin-success" ref={restoreNoticeRef} role="status" tabIndex={-1}><BadgeCheck aria-hidden="true" size={18} /><span>{restoreNotice}</span></div> : null}
+      {restoreRefreshFailed ? <div className="inline-alert" role="alert">
+        <p>The restore was confirmed, but one or more employee lists could not refresh.</p>
+        <button className="secondary-button secondary-button--small" disabled={restoreRefreshing} onClick={() => void refreshRestoredEmployeeLists()} type="button">{restoreRefreshing ? 'Refreshing lists…' : 'Refresh lists'}</button>
+      </div> : null}
+
       {directoryQuery.isPending ? (
         <DataStatePanel icon={UsersRound} title="Loading users">
           <p>Checking admin access and retrieving employee account records.</p>
@@ -1384,7 +1490,7 @@ export function UserAdminPage() {
                 <div>
                   <p className="eyebrow">Audit</p>
                   <h2 id="recently-deleted-users-title">Recently deleted users</h2>
-                  <p>Deleted user metadata is retained for 14 days.</p>
+                  <p>Review removals for 14 days. Eligible employee records can be restored to the Separated list.</p>
                 </div>
                 <span className="status-pill">14-day retention</span>
               </div>
@@ -1400,7 +1506,12 @@ export function UserAdminPage() {
                         <strong>{record.displayName}</strong>
                         <small>Deleted {new Date(record.deletedAt).toLocaleString()}</small>
                       </div>
-                      <span>Retained until {new Date(record.expiresAt).toLocaleDateString()}</span>
+                      <div className="recently-deleted-user-actions">
+                        <span>Retained until {new Date(record.expiresAt).toLocaleDateString()}</span>
+                        {record.recordType === 'employee' && record.canRestoreRecord === true ? (
+                          <button aria-label={`Restore record for ${record.displayName}`} className="secondary-button secondary-button--small" onClick={() => setRecordToRestore(record)} type="button"><RotateCcw aria-hidden="true" size={17} /> Restore record</button>
+                        ) : null}
+                      </div>
                     </article>
                   ))}
                 </div>
@@ -1414,6 +1525,10 @@ export function UserAdminPage() {
           ) : null}
         </>
       )}
+
+      {recordToRestore && canDeleteUsers ? (
+        <EmployeeRecordRestoreDialog key={recordToRestore.id} onClose={() => setRecordToRestore(null)} onRestored={acceptRestoredEmployee} record={recordToRestore} />
+      ) : null}
 
       {creating && canEditBasic ? (
         <ModalDialog
