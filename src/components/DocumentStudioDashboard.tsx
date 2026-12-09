@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, CheckCircle2, FileCheck2, FileCog, FilePenLine, FileSignature, FileStack, FolderInput, GraduationCap, Plus, Search, Send, Settings, ShieldAlert, ShieldCheck, UploadCloud, Users, Workflow, XCircle } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { ModalDialog } from './ModalDialog'
+import { isOrdinaryDocumentRecord } from './documentWorkspaceVisibility'
 import { DataStatePanel } from './DataStatePanel'
 import { HrDocumentLibrary } from './HrDocumentLibrary'
 import {
@@ -41,7 +42,7 @@ export function DocumentStudioDashboard({ documents, onFileEmployeeDocument, onU
     || (requestedManagementView === 'policies' && data.permissions.canManagePolicies)
     || (requestedManagementView === 'processing' && data.permissions.canManageSignatures)
   ) ? requestedManagementView : data.permissions.canManageTemplates ? 'templates' : data.permissions.canManagePolicies ? 'policies' : 'processing'
-  const availableDocumentCount = documents?.documents.filter((item) => item.version?.scanState === 'clean').length ?? 0
+  const availableDocumentCount = documents?.documents.filter((item) => isOrdinaryDocumentRecord(item) && item.version?.scanState === 'clean').length ?? 0
   const activePolicyCount = data.policies.filter((item) => item.active).length
   return (
     <section className="document-studio">
@@ -116,7 +117,7 @@ function PolicyModal({onClose,onSaved}:{onClose:()=>void;onSaved:()=>void}){
 }
 
 function TemplateModal({documents,policies,onClose,onSaved}:{documents:HrDocumentWorkspace;policies:Array<{id:string;name:string;active:boolean}>;onClose:()=>void;onSaved:()=>void}){
-  const availablePdfs=documents.documents.filter(item=>item.version?.scanState==='clean'&&item.version.mimeType==='application/pdf')
+  const availablePdfs=documents.documents.filter(item=>isOrdinaryDocumentRecord(item)&&item.version?.scanState==='clean'&&item.version.mimeType==='application/pdf')
   const [form,setForm]=useState({documentId:'',policyId:policies.find(item=>item.active)?.id??'',templateCode:'',name:'',description:'',category:'Employment document',changeReason:'Initial controlled template version.'})
   const mutation=useMutation({mutationFn:createDocumentTemplate,onSuccess:onSaved})
   return <ModalDialog busy={mutation.isPending} busyLabel="Creating template…" className="document-studio-modal" description="The source PDF and policy are pinned to this immutable template version." onClose={onClose} title="Create document template">
@@ -144,7 +145,7 @@ function TemplateFieldModal({template,onClose,onSaved}:{template:DocumentStudioT
 }
 
 function EnvelopeModal({documents,policies,templates,onClose,onSaved}:{documents:HrDocumentWorkspace;policies:Array<{id:string;name:string;active:boolean}>;templates:DocumentStudioTemplate[];onClose:()=>void;onSaved:()=>void}){
-  const availableDocuments=documents.documents.filter(item=>item.version?.scanState==='clean')
+  const availableDocuments=documents.documents.filter(item=>isOrdinaryDocumentRecord(item)&&item.version?.scanState==='clean')
   const activePolicies=policies.filter(item=>item.active)
   const [form,setForm]=useState({documentId:'',templateVersionId:'',policyId:policies.find(item=>item.active)?.id??'',title:'',message:'Please review and complete this protected document.',expiresAt:'',employeeId:'',recipientRole:'employee',requiredAction:'sign'})
   const mutation=useMutation({mutationFn:createSignatureEnvelope,onSuccess:onSaved})

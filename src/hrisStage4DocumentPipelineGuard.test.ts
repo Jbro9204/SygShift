@@ -2,11 +2,53 @@
 
 import { zipSync, strToU8 } from 'fflate'
 import { describe, expect, it } from 'vitest'
-import { recentAuthenticatorMfa, validateHrDocumentFile } from '../worker/index'
+import { parseHrDocumentMetadata, recentAuthenticatorMfa, validateHrDocumentFile } from '../worker/index'
 
 const encoder = new TextEncoder()
 
+function uploadMetadata(overrides: Record<string, unknown> = {}) {
+  const metadata = {
+    accessClassification: 'highly_restricted',
+    category: 'separation',
+    declaredMimeType: 'application/pdf',
+    employeeId: 'c020ac78-d485-4b8d-b175-505cffe23819',
+    idempotencyKey: 'db06f8f2-1244-4f98-bbbf-a93e2b7e11b0',
+    originalFilename: 'example.pdf',
+    title: 'Example letter',
+    vaultCode: 'hr-separation',
+    ...overrides,
+  }
+  return new Request('https://qa.example.invalid/api/v1/hr/documents/upload', {
+    headers: { 'x-sygshift-document-metadata': Buffer.from(JSON.stringify(metadata)).toString('base64url') },
+    method: 'PUT',
+  })
+}
+
 describe('HRIS Stage 4 protected document pipeline', () => {
+  it('routes Separation only as a highly restricted PDF belonging to an employee', () => {
+    expect(parseHrDocumentMetadata(uploadMetadata())).toMatchObject({
+      category: 'separation', declaredMimeType: 'application/pdf', vaultCode: 'hr-separation',
+    })
+
+    for (const overrides of [
+      { employeeId: null },
+      { accessClassification: 'confidential' },
+      { category: 'onboarding' },
+      { declaredMimeType: 'image/png' },
+    ]) {
+      expect(() => parseHrDocumentMetadata(uploadMetadata(overrides))).toThrow('File a Separation PDF')
+    }
+  })
+
+  it('rejects a Separation filing sent to an ordinary vault without changing ordinary metadata', () => {
+    expect(() => parseHrDocumentMetadata(uploadMetadata({ category: 'Separation', vaultCode: 'hr-general' })))
+      .toThrow('Separation PDFs must use the restricted Separation section.')
+    expect(parseHrDocumentMetadata(uploadMetadata({
+      accessClassification: 'confidential', category: 'Employment & Onboarding', declaredMimeType: 'image/png',
+      employeeId: null, vaultCode: 'hr-general',
+    }))).toMatchObject({ category: 'Employment & Onboarding', vaultCode: 'hr-general', employeeId: null })
+  })
+
   it('accepts only content whose extension, declared MIME type, and signature agree', () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DocumentSignatureWizard } from './DocumentSignatureWizard'
@@ -40,9 +40,9 @@ const policy = {
   active: true, authenticationTier: 'standard', category: 'Employment document', code: 'STANDARD_EMPLOYEE_ELECTRONIC_SIGNATURE', executionMethod: 'electronic', id: policyId, jurisdiction: 'US', name: 'Standard employee electronic signature', publishedAt: '2026-09-01T00:00:00Z', regulated: false, routingMode: 'sequential', versionNumber: 1,
 } satisfies DocumentStudioPolicy
 
-function renderWizard() {
+function renderWizard(inventory: HrDocumentWorkspace = workspace) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  return render(<QueryClientProvider client={client}><DocumentSignatureWizard onClose={vi.fn()} onCompleted={vi.fn().mockResolvedValue(undefined)} policies={[policy]} workspace={workspace}/></QueryClientProvider>)
+  return render(<QueryClientProvider client={client}><DocumentSignatureWizard onClose={vi.fn()} onCompleted={vi.fn().mockResolvedValue(undefined)} policies={[policy]} workspace={inventory}/></QueryClientProvider>)
 }
 
 describe('Document signature wizard', () => {
@@ -72,5 +72,25 @@ describe('Document signature wizard', () => {
     expect(mocks.uploadDocument).toHaveBeenCalledWith(expect.objectContaining({ title: 'Service proposal', vaultCode: 'hr-general' }), expect.any(Function))
     expect(mocks.createEnvelope).toHaveBeenCalledWith(expect.objectContaining({ documentId, policyId, templateVersionId: null, recipients: [expect.objectContaining({ employeeId, routingOrder: 1 })] }))
     await waitFor(() => expect(mocks.sendEnvelope).toHaveBeenCalledWith(envelopeId))
+  })
+
+  it('never offers Separation as a recipient workflow choice or automatic PDF fallback', async () => {
+    const user = userEvent.setup({ applyAccept: false })
+    const ordinaryVault = workspace.vaults[0]
+    const restricted = { ...ordinaryVault, code: 'hr-separation', name: 'Separation', classification: 'highly_restricted' } as const
+    const choice = renderWizard({ ...workspace, vaults: [restricted, ordinaryVault] })
+    await user.click(screen.getByText('Optional filing details'))
+    const selector = screen.getByRole('combobox', { name: 'Protected document area' })
+    expect(selector).toHaveValue('hr-general')
+    expect(within(selector).queryByRole('option', { name: 'Separation' })).not.toBeInTheDocument()
+    choice.unmount()
+    const restrictedOnly = renderWizard({ ...workspace, vaults: [restricted] })
+    const fileInput = restrictedOnly.container.querySelector<HTMLInputElement>('input[type="file"]')!
+    expect(fileInput).toHaveAttribute('accept', '')
+    await user.upload(fileInput, new File(['%PDF-test'], 'fixture.pdf', { type: 'application/pdf' }))
+    await user.click(screen.getByRole('button', { name: /Choose recipients/ }))
+    expect(screen.getByRole('alert')).toHaveTextContent('cannot be stored in an authorized document area')
+    expect(mocks.uploadDocument).not.toHaveBeenCalled()
+    expect(mocks.createEnvelope).not.toHaveBeenCalled()
   })
 })

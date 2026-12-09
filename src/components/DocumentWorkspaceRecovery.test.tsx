@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { HrisDocumentsPage } from '../pages/HrisDocumentsPage'
@@ -40,15 +40,31 @@ describe('Document Studio identity recovery', () => {
         releaseState: { documentPipeline: true, workspace: true, processing: true, signatures: true, advancedEditing: false, regulatedDocuments: false, externalSigners: false, organizationalSeal: false },
         permissions: { canUpload: true, canCreate: true, canManageTemplates: true, canRequestSignatures: true, canManageSignatures: true, canViewAudit: true, canManagePolicies: true, canManageRetention: true, canManageLegalHold: true },
         summary: { documents: 537, templates: 0, awaitingAction: 0, completed: 0, exceptions: 0, legalHolds: 0 },
-        templates: [], envelopes: [], policies: [], processing: [], pagination: { pageSize: 10, offset: 0 },
+        templates: [], envelopes: [], policies: [{
+          id: '10000000-0000-4000-8000-000000000005', active: true, name: 'General signature policy', code: 'EMPLOYEE_ACK',
+          authenticationTier: 'standard', category: 'Employment document', executionMethod: 'electronic',
+          jurisdiction: 'US', publishedAt: '2026-09-06T18:00:00Z', regulated: false, routingMode: 'sequential', versionNumber: 1,
+        }], processing: [], pagination: { pageSize: 10, offset: 0 },
       } : {
-        releaseState: 'released', actor: { canManageAny: true }, vaults: [], employees: [],
+        releaseState: 'released', actor: { canManageAny: true }, employees: [],
+        vaults: [
+          { code: 'hr-general', name: 'General HR', description: '', classification: 'confidential', canView: true,
+            canManage: true, maximumFileSizeBytes: 1_000_000, allowedMimeTypes: ['application/pdf'] },
+          { code: 'hr-separation', name: 'Separation', description: '', classification: 'highly_restricted', canView: true,
+            canManage: true, maximumFileSizeBytes: 1_000_000, allowedMimeTypes: ['application/pdf'] },
+        ],
         documents: [{
           id: '10000000-0000-4000-8000-000000000001', employeeId: null, employeeNumber: null, employeeLegalName: null,
           vaultCode: 'hr-general', title: 'Test HR reference PDF', category: 'HR library', description: null,
           accessClassification: 'confidential', effectiveDate: null, expirationDate: null, archivedAt: null,
           canManage: true, canPreview: true, canDownload: true,
           version: { id: '10000000-0000-4000-8000-000000000002', versionNumber: 1, filename: 'test-reference.pdf', mimeType: 'application/pdf', sizeBytes: 1024, uploadedAt: '2026-09-06T18:00:00Z', scanState: 'clean' },
+        }, {
+          id: '10000000-0000-4000-8000-000000000003', employeeId: null, employeeNumber: null, employeeLegalName: null,
+          vaultCode: 'hr-separation', title: 'Restricted fixture title', category: 'separation', description: null,
+          accessClassification: 'highly_restricted', effectiveDate: null, expirationDate: null, archivedAt: null,
+          canManage: true, canPreview: true, canDownload: true,
+          version: { id: '10000000-0000-4000-8000-000000000004', versionNumber: 1, filename: 'restricted-fixture.pdf', mimeType: 'application/pdf', sizeBytes: 1024, uploadedAt: '2026-09-06T18:00:00Z', scanState: 'clean' },
         }], pagination: { page: 1, pageSize: 10, totalCount: 537, totalPages: 54 },
       })
     }))
@@ -68,6 +84,22 @@ describe('Document Studio identity recovery', () => {
     expect(screen.queryByText('Document inventory unavailable')).not.toBeInTheDocument()
     expect(counts).toEqual({ studio: 2, inventory: 2 })
     expect(screen.getAllByText('537')).toHaveLength(1)
+    expect(screen.queryByText('Restricted fixture title')).not.toBeInTheDocument()
+    const vault = screen.getByRole('combobox', { name: 'Vault' })
+    expect(within(vault).getByRole('option', { name: 'General HR' })).toBeInTheDocument()
+    expect(within(vault).queryByRole('option', { name: 'Separation' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Manage system' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New template' }))
+    const source = await screen.findByRole('combobox', { name: 'Available PDF source' })
+    expect(within(source).getByRole('option', { name: /Test HR reference PDF/ })).toBeInTheDocument()
+    expect(within(source).queryByRole('option', { name: /Restricted fixture title/ })).not.toBeInTheDocument()
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Create document template' })).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Signature requests' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use existing document' }))
+    const envelope = await screen.findByRole('dialog', { name: 'New signature envelope' })
+    const document = within(envelope).getByRole('combobox', { name: 'Document' })
+    expect(within(document).getByRole('option', { name: 'Test HR reference PDF' })).toBeInTheDocument()
+    expect(within(document).queryByRole('option', { name: 'Restricted fixture title' })).not.toBeInTheDocument()
     client.clear()
   })
 

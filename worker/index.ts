@@ -2866,7 +2866,7 @@ function optionalText(value: unknown, field: string, maximumLength: number): str
   return value.trim() || null
 }
 
-function parseHrDocumentMetadata(request: Request): HrDocumentUploadMetadata {
+export function parseHrDocumentMetadata(request: Request): HrDocumentUploadMetadata {
   const encoded = request.headers.get('x-sygshift-document-metadata')?.trim() ?? ''
   if (!encoded || encoded.length > Math.ceil(maxHrDocumentMetadataBytes * 4 / 3) + 16) {
     throw new ApiError('invalid_document_metadata', 422, 'Secure document metadata is required.')
@@ -2892,18 +2892,27 @@ function parseHrDocumentMetadata(request: Request): HrDocumentUploadMetadata {
     throw new ApiError('invalid_document_metadata', 422, 'Employee, document, or upload request identifiers are invalid.')
   }
   const vaultCode = requiredText(data.vaultCode, 'Document vault', 40)
-  if (!['hr-general', 'hr-financial', 'hr-identity', 'hr-medical', 'hr-disciplinary', 'hr-legal-safety'].includes(vaultCode)) {
+  if (!['hr-general', 'hr-financial', 'hr-identity', 'hr-medical', 'hr-disciplinary', 'hr-legal-safety', 'hr-separation'].includes(vaultCode)) {
     throw new ApiError('invalid_document_metadata', 422, 'Choose a valid protected document vault.')
   }
   const accessClassification = requiredText(data.accessClassification, 'Access classification', 30)
   if (!['confidential', 'restricted', 'highly_restricted'].includes(accessClassification)) {
     throw new ApiError('invalid_document_metadata', 422, 'Choose a valid access classification.')
   }
+  const category = requiredText(data.category, 'Category', 100)
+  const declaredMimeType = normalizedMimeType(requiredText(data.declaredMimeType, 'File type', 160))
+  if (vaultCode === 'hr-separation') {
+    if (category !== 'separation' || !employeeId || accessClassification !== 'highly_restricted' || declaredMimeType !== 'application/pdf') {
+      throw new ApiError('invalid_document_metadata', 422, 'File a Separation PDF in the restricted section of one employee’s file.')
+    }
+  } else if (category.toLowerCase() === 'separation') {
+    throw new ApiError('invalid_document_metadata', 422, 'Separation PDFs must use the restricted Separation section.')
+  }
 
   return {
     accessClassification: accessClassification as HrDocumentUploadMetadata['accessClassification'],
-    category: requiredText(data.category, 'Category', 100),
-    declaredMimeType: normalizedMimeType(requiredText(data.declaredMimeType, 'File type', 160)),
+    category,
+    declaredMimeType,
     description: optionalText(data.description, 'Description', 2000) ?? '',
     documentId,
     employeeId,
@@ -4376,6 +4385,9 @@ async function handleHrDocumentUpload(
     config.serviceRoleKey,
   )
 
+  if ((metadata.vaultCode === 'hr-separation') !== (operation.bucket === 'hr-separation')) {
+    throw new ApiError('document_storage_unavailable', 503, 'Restricted Separation storage is unavailable. No file contents were stored.')
+  }
   if (operation.state === 'clean') {
     return json({
       documentId: operation.documentId,

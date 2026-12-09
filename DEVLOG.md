@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/09/2026 - Protected employee Separation filing candidate
+
+- Add a private employee-only Separation PDF vault without recategorizing old files, changing employee status, or assigning administrative designations. The app-facing vault is disabled until the shared backend and independent View-as exclusion are ready. See `docs/changelogs/CHANGELOG_2026-12-09_PROTECTED_HR_SEPARATION.md`.
+
 ## 12/03/2026 - Restore a recently removed employee record
 
 - Add a protected, record-only restore for an exact, unexpired administrative removal. The same employee returns to the Separated directory. No login, roles, schedule, time, or payroll state is changed; a private receipt retains the original removal. See docs/changelogs/CHANGELOG_2026-12-03_EMPLOYEE_RECORD_RESTORE.md.

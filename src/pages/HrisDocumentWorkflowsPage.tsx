@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, ClipboardList, FileSignature, Plus, XCircl
 import { Link } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
+import { isOrdinaryDocumentRecord, isOrdinaryDocumentVault } from '../components/documentWorkspaceVisibility'
 import { getHrDocumentWorkspace } from '../data/hrDocuments'
 import {
   cancelHrDocumentAssignment,
@@ -47,7 +48,7 @@ export function HrisDocumentWorkflowsPage() {
       <WorkflowList title="Employee assignments" count={workflowQuery.data.pagination.assignmentTotal} empty="No document assignments match this view.">{workflowQuery.data.assignments.map((item) => <AssignmentRow item={item} key={item.id} onCancel={() => setCancelTarget(item)}/>)}</WorkflowList>
     </div> : null}
     {workflowQuery.data ? <div className="hr-documents-pagination"><button className="secondary-button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} type="button">Previous</button><span>Page {page}</span><button className="secondary-button" disabled={workflowQuery.data.requests.length < pageSize && workflowQuery.data.assignments.length < pageSize} onClick={() => setPage((value) => value + 1)} type="button">Next</button></div> : null}
-    {composer ? <WorkflowComposer employees={inventoryQuery.data?.employees ?? []} documents={inventoryQuery.data?.documents.filter((item) => item.version?.scanState === 'clean') ?? []} mode={composer} onClose={() => setComposer(null)} onSaved={async () => { setComposer(null); await refresh() }} vaults={inventoryQuery.data?.vaults.filter((item) => item.canManage) ?? []}/> : null}
+    {composer ? <WorkflowComposer employees={inventoryQuery.data?.employees ?? []} documents={inventoryQuery.data?.documents.filter((item) => isOrdinaryDocumentRecord(item) && item.version?.scanState === 'clean') ?? []} mode={composer} onClose={() => setComposer(null)} onSaved={async () => { setComposer(null); await refresh() }} vaults={inventoryQuery.data?.vaults.filter((item) => isOrdinaryDocumentVault(item) && item.canManage) ?? []}/> : null}
     {reviewTarget ? <ReviewRequestModal item={reviewTarget} onClose={() => setReviewTarget(null)} onSaved={async () => { setReviewTarget(null); await refresh() }}/> : null}
     {cancelTarget ? <CancelAssignmentModal item={cancelTarget} onClose={() => setCancelTarget(null)} onSaved={async () => { setCancelTarget(null); await refresh() }}/> : null}
   </main>

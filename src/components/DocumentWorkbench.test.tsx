@@ -651,6 +651,25 @@ describe('DocumentWorkbench editor', () => {
     client.clear()
   })
 
+  it('never falls back to Separation for ordinary filing or exposing a Send action', async () => {
+    const source = new Uint8Array([37, 80, 68, 70])
+    const file = new File([source], 'ordinary-document.pdf', { type: 'application/pdf' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => source.buffer.slice(0) })
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false }, queries: { retry: false } } })
+    const inventory: HrDocumentWorkspace = { ...workspace, vaults: [{ ...workspace.vaults[0],
+      classification: 'highly_restricted', code: 'hr-separation', name: 'Separation',
+    }] }
+    render(<QueryClientProvider client={client}><DocumentWorkbench initialFile={file} onClose={vi.fn()} onSaved={vi.fn()} workspace={inventory} /></QueryClientProvider>)
+    await waitFor(() => expect(pdf.renderPage).toHaveBeenCalled())
+    expect(screen.queryByRole('tab', { name: 'Send' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'File' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save to company documents' }))
+    expect(await screen.findByText('No document filing area is available for this PDF.')).toBeInTheDocument()
+    expect(documentApi.upload).not.toHaveBeenCalled()
+    expect(studioApi.getWorkspace).not.toHaveBeenCalled()
+    client.clear()
+  })
+
   it('reports a completed filing immediately after the exact PDF is stored', async () => {
     const sourcePdf = await PDFDocument.create()
     sourcePdf.addPage([612, 792])

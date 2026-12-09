@@ -23,6 +23,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { DocumentStudioDashboard } from '../components/DocumentStudioDashboard'
 import { DocumentWorkbench } from '../components/DocumentWorkbench'
+import { isOrdinaryDocumentRecord, isOrdinaryDocumentVault } from '../components/documentWorkspaceVisibility'
 import { ModalDialog } from '../components/ModalDialog'
 import { SecurePdfViewer } from '../components/SecurePdfViewer'
 import {
@@ -90,13 +91,15 @@ export function HrisDocumentsPage() {
     queryKey: ['hr-documents', filters],
   })
   const workspace = workspaceQuery.data
+  const ordinaryRecords = workspace?.documents.filter(isOrdinaryDocumentRecord) ?? []
   const focusedEmployee = workspace?.employees.find((employee) => employee.id === filters.employeeId)
   const focusedEmployeeName = focusedEmployee?.legalName
-    ?? workspace?.documents.find((document) => document.employeeId === filters.employeeId)?.employeeLegalName
+    ?? ordinaryRecords.find((document) => document.employeeId === filters.employeeId)?.employeeLegalName
     ?? routeEmployeeName
     ?? 'Selected employee'
   const openForWork = useMutation({
     mutationFn: async (document: HrDocumentRecord) => {
+      if (!isOrdinaryDocumentRecord(document)) throw new Error('The protected document is not available in this workbench.')
       const result = await getHrDocumentBlob(document.id, 'download', 'Create an editable working copy.')
       return { file: new File([result.blob], result.filename || `${document.title}.pdf`, { type: result.blob.type || 'application/pdf' }), title: document.title }
     },
@@ -132,6 +135,7 @@ export function HrisDocumentsPage() {
   }
 
   function updateFilter(key: keyof HrDocumentWorkspaceFilters, value: string | number | boolean | undefined) {
+    if (key === 'vaultCode' && typeof value === 'string' && !isOrdinaryDocumentVault({ code: value })) return
     setExpandedDocumentId(null)
     setFilters((current) => ({ ...current, [key]: value, page: 1 }))
   }
@@ -221,7 +225,7 @@ export function HrisDocumentsPage() {
                 <button className="secondary-button" type="submit">Search</button>
               </form>
               {!filters.employeeId ? <label>Record owner<select onChange={(event) => updateEmployeeFilter(event.target.value || undefined)} value={filters.employeeId ?? ''}><option value="">Company and authorized employees</option>{workspace.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.legalName}{employee.employeeNumber ? ` · ${employee.employeeNumber}` : ''}</option>)}</select></label> : null}
-              <label>Vault<select onChange={(event) => updateFilter('vaultCode', event.target.value || undefined)} value={filters.vaultCode ?? ''}><option value="">All authorized vaults</option>{workspace.vaults.filter((vault) => vault.canView).map((vault) => <option key={vault.code} value={vault.code}>{vault.name}</option>)}</select></label>
+              <label>Vault<select onChange={(event) => updateFilter('vaultCode', event.target.value || undefined)} value={filters.vaultCode ?? ''}><option value="">All authorized vaults</option>{workspace.vaults.filter((vault) => isOrdinaryDocumentVault(vault) && vault.canView).map((vault) => <option key={vault.code} value={vault.code}>{vault.name}</option>)}</select></label>
               <label>Rows<select onChange={(event) => updateFilter('pageSize', Number(event.target.value) as PageSize)} value={filters.pageSize ?? 10}><option value={5}>5</option><option value={10}>10</option><option value={20}>20</option></select></label>
               <label className="hr-documents-archive-filter"><input checked={Boolean(filters.includeArchived)} onChange={(event) => updateFilter('includeArchived', event.target.checked)} type="checkbox" /><Archive aria-hidden="true" size={17} />Include archived</label>
             </div>
@@ -229,11 +233,11 @@ export function HrisDocumentsPage() {
 
           <section className="hr-documents-inventory">
             <div className="hr-documents-inventory__summary"><span><strong>{workspace.pagination.totalCount}</strong> matching records</span><span>Page {workspace.pagination.totalCount === 0 ? 0 : workspace.pagination.page} of {workspace.pagination.totalPages}</span></div>
-            {workspace.documents.length === 0 ? (
+            {ordinaryRecords.length === 0 ? (
               <DataStatePanel icon={Search} title={filters.employeeId ? `No documents filed to ${focusedEmployeeName}` : 'No saved records match these filters'}><p>{filters.employeeId ? 'Use Add document to place the first file on this employee record.' : 'Clear the search or choose another record owner or filing area.'}</p></DataStatePanel>
             ) : (
               <div className="hr-documents-list">
-                {workspace.documents.map((document) => {
+                {ordinaryRecords.map((document) => {
                   const isExpanded = expandedDocumentId === document.id
                   const detailsId = `hr-document-details-${document.id}`
                   // Employee-file records cannot be reusable company sources.

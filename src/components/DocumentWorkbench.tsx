@@ -36,6 +36,7 @@ import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTas
 import { StandardFontEmbedder, StandardFonts } from 'pdf-lib'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import { ModalDialog } from './ModalDialog'
+import { isOrdinaryDocumentVault } from './documentWorkspaceVisibility'
 import { SecurePdfViewer } from './SecurePdfViewer'
 import { createSignatureEnvelope, getDocumentStudioWorkspace, sendSignatureEnvelope } from '../data/documentStudio'
 import { uploadHrDocument, type HrDocumentWorkspace } from '../data/hrDocuments'
@@ -863,13 +864,13 @@ export function DocumentWorkbench({ employeeOnly = false, initialEmployeeId, ini
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
 
+  const manageableVaults = workspace.vaults.filter((vault) => isOrdinaryDocumentVault(vault) && vault.canManage && vault.allowedMimeTypes.includes('application/pdf'))
+  const selectedVault = manageableVaults.find((vault) => vault.code === 'hr-general') ?? manageableVaults[0]
   const studio = useQuery({
-    enabled: panel === 'send',
+    enabled: panel === 'send' && Boolean(selectedVault),
     queryFn: () => getDocumentStudioWorkspace(),
     queryKey: ['document-studio'],
   })
-  const manageableVaults = workspace.vaults.filter((vault) => vault.canManage && vault.allowedMimeTypes.includes('application/pdf'))
-  const selectedVault = manageableVaults.find((vault) => vault.code === 'hr-general') ?? manageableVaults[0]
   const filteredEmployees = useMemo(() => {
     const search = employeeSearch.trim().toLocaleLowerCase()
     return workspace.employees.filter((employee) => !search || `${employee.legalName} ${employee.employeeNumber ?? ''}`.toLocaleLowerCase().includes(search))
@@ -1822,7 +1823,7 @@ export function DocumentWorkbench({ employeeOnly = false, initialEmployeeId, ini
           <div className="document-workbench__side-tabs" role="tablist" aria-label="Document actions">
             <button aria-selected={panel === 'edit'} className={panel === 'edit' ? 'active' : ''} onClick={() => setPanel('edit')} role="tab" type="button"><FilePenLine size={17} />{templateFields.length && !advancedEditing ? 'Questions' : 'Edit PDF'}</button>
             <button aria-selected={panel === 'file'} className={panel === 'file' ? 'active' : ''} onClick={() => setPanel('file')} role="tab" type="button"><FolderInput size={17} />File</button>
-            <button aria-selected={panel === 'send'} className={panel === 'send' ? 'active' : ''} onClick={() => setPanel('send')} role="tab" type="button"><Send size={17} />Send</button>
+            {selectedVault ? <button aria-selected={panel === 'send'} className={panel === 'send' ? 'active' : ''} onClick={() => setPanel('send')} role="tab" type="button"><Send size={17} />Send</button> : null}
           </div>
 
           {panel === 'edit' ? <div className="document-workbench__panel">
@@ -1889,7 +1890,7 @@ export function DocumentWorkbench({ employeeOnly = false, initialEmployeeId, ini
             <button className="primary-action document-workbench__wide-action" disabled={!sourceBytes || fieldDetectionPending || !employeeId || !title.trim() || save.isPending || savedDocument?.fingerprint === documentFingerprint} onClick={() => save.mutate()} type="button"><FolderInput size={18} />{savedDocument?.fingerprint === documentFingerprint ? 'Saved' : employeeId === 'company' ? 'Save to company documents' : 'Add to employee file'}</button>
           </div> : null}
 
-          {panel === 'send' ? <div className="document-workbench__panel">
+          {panel === 'send' && selectedVault ? <div className="document-workbench__panel">
             <div><p className="eyebrow">Send from SygShift</p><h3>Who needs this document?</h3><p>Choose the people and what they need to do. SygShift handles the delivery details.</p></div>
             <label className="document-workbench__field">Action<select onChange={(event) => setRequiredAction(event.target.value as RequiredAction)} value={requiredAction}>{Object.entries(actionLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             <label className="document-workbench__field">Find recipients<div className="document-workbench__search"><Search size={17} /><input maxLength={120} onChange={(event) => setRecipientSearch(event.target.value)} placeholder="Search employees" value={recipientSearch} /></div></label>

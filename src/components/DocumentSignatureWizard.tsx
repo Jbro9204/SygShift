@@ -2,6 +2,7 @@ import { type DragEvent, type FormEvent, useEffect, useMemo, useRef, useState } 
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, CheckCircle2, ChevronLeft, ChevronRight, FileSignature, Search, ShieldCheck, UploadCloud, Users } from 'lucide-react'
 import { ModalDialog } from './ModalDialog'
+import { isOrdinaryDocumentVault } from './documentWorkspaceVisibility'
 import { createSignatureEnvelope, sendSignatureEnvelope, type DocumentStudioPolicy } from '../data/documentStudio'
 import {
   hrDocumentMimeType,
@@ -31,7 +32,7 @@ function formatFileSize(bytes: number): string {
 }
 
 function compatibleVaults(workspace: HrDocumentWorkspace, file: File | null): HrDocumentVault[] {
-  return workspace.vaults.filter((vault) => vault.canManage && (!file || (
+  return workspace.vaults.filter((vault) => isOrdinaryDocumentVault(vault) && vault.canManage && (!file || (
     Boolean(hrDocumentMimeType(file)) && vault.allowedMimeTypes.includes(hrDocumentMimeType(file)) && file.size <= vault.maximumFileSizeBytes
   )))
 }
@@ -80,7 +81,7 @@ export function DocumentSignatureWizard({
   const standardPolicy = policies.find((policy) => policy.active && policy.code === 'STANDARD_EMPLOYEE_ELECTRONIC_SIGNATURE')
     ?? policies.find((policy) => policy.active && policy.code === 'EMPLOYEE_ACK')
     ?? policies.find((policy) => policy.active && policy.executionMethod === 'electronic')
-  const selectedVault = workspace.vaults.find((vault) => vault.code === vaultCode && vault.canManage)
+  const selectedVault = compatibleVaults(workspace, null).find((vault) => vault.code === vaultCode)
   const eligibleEmployees = useMemo(() => workspace.employees.filter((employee) => ['active', 'leave'].includes(employee.status)), [workspace.employees])
   const filteredEmployees = useMemo(() => {
     const search = recipientSearch.trim().toLowerCase()
@@ -226,7 +227,7 @@ export function DocumentSignatureWizard({
       {step === 'document' ? <form className="document-signature-wizard__panel" onSubmit={continueFromDocument}>
         <header><UploadCloud aria-hidden="true"/><div><h3>Choose the document</h3><p>Upload a proposal, agreement, policy, or other supported outside document. SygShift files it securely and makes it available before anything is sent.</p></div></header>
         <div className={`document-signature-wizard__dropzone${dragActive ? ' active' : ''}`} onDragEnter={(event) => { event.preventDefault(); setDragActive(true) }} onDragLeave={() => setDragActive(false)} onDragOver={(event) => event.preventDefault()} onDrop={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setDragActive(false); chooseFile(event.dataTransfer.files.item(0)) }}>
-          <input accept={workspace.vaults.filter((vault) => vault.canManage).flatMap((vault) => vault.allowedMimeTypes).filter((value, index, all) => all.indexOf(value) === index).join(',')} hidden onChange={(event) => chooseFile(event.target.files?.item(0) ?? null)} ref={inputRef} type="file"/>
+          <input accept={compatibleVaults(workspace, null).flatMap((vault) => vault.allowedMimeTypes).filter((value, index, all) => all.indexOf(value) === index).join(',')} hidden onChange={(event) => chooseFile(event.target.files?.item(0) ?? null)} ref={inputRef} type="file"/>
           <FileSignature aria-hidden="true" size={34}/><strong>{file?.name ?? 'Drop the document here'}</strong><span>{file ? formatFileSize(file.size) : 'PDF, Word, image, spreadsheet, or text file within your authorized limit'}</span><button className="secondary-button" onClick={() => inputRef.current?.click()} type="button">{file ? 'Choose another file' : 'Choose file'}</button>
         </div>
         <div className="document-signature-wizard__grid"><label>Document title<input maxLength={160} onChange={(event) => setTitle(event.target.value)} required value={title}/></label><label>What kind of document is this?<select onChange={(event) => setCategory(event.target.value)} value={category}>{categoryOptions.map((option) => <option key={option}>{option}</option>)}</select></label></div>
