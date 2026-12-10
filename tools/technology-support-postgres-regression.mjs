@@ -44,8 +44,11 @@ const migration = read('migrations/20261124231044_sygilant_technology_ticket_wor
 assert.match(migration, /^begin;[\s\S]*\bcommit;\s*$/iu)
 const migrationBody = migration.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, '')
 assert(!/^(?:begin|commit|rollback);/imu.test(migrationBody), 'Unexpected transaction control inside migration')
-const sql = [
-  "begin; set local statement_timeout = '30s';",
+const triageMigration = read('migrations/20261210172000_it_ticket_workbench_read_model.sql')
+assert.match(triageMigration, /^begin;[\s\S]*\bcommit;\s*$/iu)
+const triageMigrationBody = triageMigration.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, '')
+assert(!/^(?:begin|commit|rollback);/imu.test(triageMigrationBody), 'Unexpected transaction control inside triage migration')
+const setup = [
   read('tests/technology_support_fixtures.sql'),
   migrations.base.slice(schemaStart, schemaEnd),
   'alter table public.support_tickets add column submission_key uuid;',
@@ -60,8 +63,19 @@ const sql = [
   sourceFunction(migrations.lifecycle, 'public.get_support_workspace'),
   sourceFunction(migrations.details, 'public.read_support_ticket'),
   migrationBody,
+  triageMigrationBody,
+]
+const triageSql = [
+  "begin; set local statement_timeout = '30s';",
+  ...setup,
+  read('tests/technology_support_triage_checks.sql'),
+  "rollback; select to_regprocedure('public.get_sygilant_technology_ticket_triage_v1(jsonb)') is null;",
+].join('\n')
+const sql = [
+  "begin; set local statement_timeout = '30s';",
+  ...setup,
   read('tests/technology_support_checks.sql'),
-  "rollback; select to_regclass('private.sygilant_technology_ticket_action_receipts') is null;",
+  "rollback; select to_regclass('private.sygilant_technology_ticket_action_receipts') is null and to_regprocedure('public.get_sygilant_technology_ticket_triage_v1(jsonb)') is null;",
 ].join('\n')
 let started = false
 let priorError
@@ -69,12 +83,24 @@ try {
   run('initdb', ['-D', data, '-U', 'postgres', '--auth-local=trust', '--auth-host=trust', '--encoding=UTF8', '--locale=C'])
   startIsolatedPostgres({ data, directory, port, run, utc: true })
   started = true
+  const triageResult = run('psql', ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', '-d', 'postgres',
+    '-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], { input: triageSql })
+  const triageLines = triageResult.split(/\r?\n/u)
+  const triageOutcome = JSON.parse(triageLines.findLast((line) => line.startsWith('{"triageChecks"')))
+  assert.equal(triageOutcome.triagePassed, true, JSON.stringify(triageOutcome.triageFailed))
+  assert.equal(triageLines.at(-1), 't', 'Triage schema and all fixture data must roll back')
   const result = run('psql', ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', '-d', 'postgres',
     '-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], { input: sql })
   const lines = result.split(/\r?\n/u)
   const outcome = JSON.parse(lines.findLast((line) => line.startsWith('{"checks"')))
   assert.equal(outcome.passed, true, JSON.stringify(outcome.failed))
   assert.equal(lines.at(-1), 't', 'Schema and all fixture data must roll back')
-  console.log(JSON.stringify({ ...outcome, syntheticOnly: true, rolledBack: true, productionConnections: 0 }))
+  console.log(JSON.stringify({
+    checks: outcome.checks + triageOutcome.triageChecks,
+    passed: outcome.passed && triageOutcome.triagePassed,
+    failed: [...outcome.failed, ...triageOutcome.triageFailed],
+    triageChecks: triageOutcome.triageChecks,
+    syntheticOnly: true, rolledBack: true, productionConnections: 0,
+  }))
 } catch (error) { priorError = error; throw error }
 finally { stopIsolatedPostgres({ data, run, started, priorError }) }

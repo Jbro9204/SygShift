@@ -1,5 +1,13 @@
 # SygShift Development Log
 
+## 12/10/2026 - IT ticket workbench candidate
+
+- Added a read-only, MFA-gated IT ticket triage RPC with authorized work buckets, scoped counts, rolling 30-day response/resolution measures, paging/search, and revocation-aware reminder readiness. The existing ticket workflow and stored records remain unchanged.
+- Added explicit, scoped owner reminders with private receipts, exact ticket links, a 15-minute cooldown, and 24-hour inbox expiry. No email or device push is sent for this source; other notifications retain their delivery.
+- The isolated native PostgreSQL suites passed 112/112 checks: 57 existing canonical ticket checks, 33 new workbench checks, and 22 reminder checks. All synthetic transactions rolled back without touching production.
+- Added a separate manager-only in-app assignee reminder with a 24-hour workbench link, 15-minute cooldown, exact retry, private receipt and audit evidence. It creates no email, ordinary ticket event, or device push; the guarded trigger excludes only this one source and preserves existing push delivery. Its isolated suite passed 22/22 checks, and the registered combined package gate passed 112 total.
+- Production activation, exact-source release gates, and signed-in IT acceptance remain pending. See `docs/changelogs/CHANGELOG_2026-12-10_IT_TICKET_WORKBENCH.md`.
+
 ## 12/09/2026 - Protected employee Separation filing
 
 - Released a private employee-record Separation PDF vault without recategorizing old files, changing employee status, or assigning administrative designations. The exact apps were verified before enabling the vault; the observed 497-entry inventory records the completed database rollout. See `docs/changelogs/CHANGELOG_2026-12-09_PROTECTED_HR_SEPARATION.md`.

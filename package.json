@@ -67,7 +67,7 @@
     "test:patrol-route-native": "node tools/patrol-route-builder-postgres-regression.mjs",
     "test:patrol-schedule-native": "node tools/patrol-schedule-lifecycle-postgres-regression.mjs && node tools/patrol-continuity-lock-postgres-regression.mjs && node tools/floating-patrol-post-policy-postgres-regression.mjs",
     "test:patrol-continuity-release": "node --test tools/patrol-continuity-release.test.mjs tools/capture-patrol-continuity-baseline.test.mjs",
-    "test:support-technology-native": "node tools/technology-support-postgres-regression.mjs",
+    "test:support-technology-native": "node tools/technology-support-postgres-regression.mjs && node tools/technology-support-reminder-postgres-regression.mjs",
     "database:retry:verify": "node tools/verify-postgres-retry-repair.mjs",
     "bootstrap:admin": "node tools/bootstrap-admin.mjs"
   },
