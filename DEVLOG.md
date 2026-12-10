@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/10/2026 - IT ticket escalation
+
+- Add IT-ticket-only Tech 1, Tech 2, and Senior permissions without granting them to any employee or role. The shared service verifies assignment, scope, and tier before any handoff, audit, or claim. See `docs/changelogs/CHANGELOG_2026-12-10_IT_TICKET_ESCALATION.md`.
+
 ## 12/10/2026 - IT ticket workbench candidate
 
 - Added a read-only, MFA-gated IT ticket triage RPC with authorized work buckets, scoped counts, rolling 30-day response/resolution measures, paging/search, and revocation-aware reminder readiness. The existing ticket workflow and stored records remain unchanged.
