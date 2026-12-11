@@ -7,4 +7,6 @@
 
 Verification: 162 assertions passed against a synthetic PostgreSQL database, including the inactive default, activation, rollback, expiration, rejection of ambiguous work addresses, and no replay. All 199 targeted Worker, email, timekeeping-policy and sign-in regressions passed against a mocked provider. The read-only postflight is `supabase/tests/operational_work_email_postflight.sql`.
 
+Full local `pnpm release:verify` passed on `31b0f6678d27125ffc46a67cd11eee5b1b918f3e`: 2,717 application tests passed (one skipped), all 42 desktop/mobile time-clock scenarios passed, and the fresh packaged asset check passed. These local tests are not an exact-main production release or signed-in production acceptance.
+
 Status: local candidate only; production migration, exact-source promotion, and signed-in checks are pending. No test emails were sent to real recipients.
