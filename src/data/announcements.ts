@@ -445,6 +445,20 @@ export async function changeAnnouncementBannerLifecycle(
   return announcementBannerManagerSchema.parse(data)
 }
 
+const workEmailDeliveryPilotSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('unavailable') }),
+  z.object({ state: z.literal('ready'), recipients: z.tuple([z.email(), z.email()]) }),
+  z.object({ state: z.literal('queued'), announcementId: z.string().uuid() }),
+])
+
+export async function workEmailDeliveryPilot(submit: boolean) {
+  const { data, error } = await getSupabaseClient().rpc('sygshift_work_email_delivery_pilot', {
+    target_submit: submit,
+  })
+  if (error) throw new Error('The work email pilot could not be verified. Refresh Announcements to check its status.')
+  return workEmailDeliveryPilotSchema.parse(data)
+}
+
 export function emptyFields(template: AnnouncementTemplate): Record<string, string> {
   return Object.fromEntries(template.requiredFields.map((field) => [field.key, '']))
 }

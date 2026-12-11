@@ -16,6 +16,7 @@ import {
   publishAnnouncementWorkItem,
   saveAnnouncementBanner,
   saveAnnouncementWorkItem,
+  workEmailDeliveryPilot,
   type AnnouncementAudienceMode,
   type AnnouncementBanner,
   type AnnouncementBannerAudience,
@@ -186,6 +187,31 @@ function BannerAlertRow({ banner, archived = false, onEdit, onLifecycle }: { ban
   </article>
 }
 
+function WorkEmailPilotDialog({ recipients, onClose }: { recipients: [string, string], onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const send = useMutation({
+    mutationFn: () => workEmailDeliveryPilot(true),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['work-email-delivery-pilot'] }),
+        queryClient.invalidateQueries({ queryKey: ['communications-workspace'] }),
+        queryClient.invalidateQueries({ queryKey: ['announcement-history'] }),
+        queryClient.invalidateQueries({ queryKey: ['notification-center'] }),
+      ])
+      onClose()
+    },
+  })
+
+  return <ModalDialog busy={send.isPending} busyLabel="Queueing test…" className="communications-modal communications-modal--confirm" description="Queue one announcement email for each approved work mailbox." onClose={onClose} title="Send work email test?">
+    <ul>{recipients.map((recipient) => <li key={recipient}>{recipient}</li>)}</ul>
+    {send.isError ? <div className="inline-alert" role="alert">{send.error.message}</div> : null}
+    <div className="communications-modal__actions">
+      <button className="secondary-button" onClick={onClose} type="button">Cancel</button>
+      <button className="primary-action" disabled={send.isPending} onClick={() => send.mutate()} type="button">Queue two test emails</button>
+    </div>
+  </ModalDialog>
+}
+
 export function AnnouncementsPage() {
   const queryClient = useQueryClient()
   const [tab, setTab] = useState<WorkspaceTab>('overview')
@@ -194,10 +220,18 @@ export function AnnouncementsPage() {
   const [bannerLifecycle, setBannerLifecycle] = useState<{ banner: AnnouncementBanner, action: 'cancel' | 'delete' } | null>(null)
   const [showArchivedBanners, setShowArchivedBanners] = useState(false)
   const [historyItem, setHistoryItem] = useState<AnnouncementHistoryItem | null>(null)
+  const [pilotRecipients, setPilotRecipients] = useState<[string, string] | null>(null)
   const [status, setStatus] = useState<WorkStatus>('all'); const [workSearch, setWorkSearch] = useState(''); const [workPage, setWorkPage] = useState(1); const [workPageSize, setWorkPageSize] = useState<5 | 10 | 20>(5)
   const [historySearch, setHistorySearch] = useState(''); const [historyPage, setHistoryPage] = useState(1); const [historyPageSize, setHistoryPageSize] = useState<5 | 10 | 20>(10)
   const workspaceQuery = useQuery({ queryKey: ['communications-workspace'], queryFn: getCommunicationWorkspace, enabled: isSupabaseConfigured })
   const workspace = workspaceQuery.data
+  const pilotQuery = useQuery({
+    queryKey: ['work-email-delivery-pilot'],
+    queryFn: () => workEmailDeliveryPilot(false),
+    enabled: Boolean(workspace?.permissions.canSend && workspace.permissions.hasMfa),
+    retry: false,
+  })
+  const pilot = pilotQuery.data
   const workQuery = useQuery({ queryKey: ['announcement-work-items', workPage, workPageSize, workSearch, status], queryFn: () => getAnnouncementWorkItems({ page: workPage, pageSize: workPageSize, search: workSearch, status }), enabled: Boolean(workspace?.permissions.canSend) })
   const historyQuery = useQuery({ queryKey: ['announcement-history', historyPage, historyPageSize, historySearch], queryFn: () => getAnnouncementHistory({ page: historyPage, pageSize: historyPageSize, search: historySearch }), enabled: Boolean(workspace) })
   const bannersQuery = useQuery({ queryKey: ['announcement-banner-manager'], queryFn: getAnnouncementBannerManager, enabled: Boolean(workspace?.permissions.canManageBanners && workspace.permissions.hasMfa) })
@@ -211,6 +245,8 @@ export function AnnouncementsPage() {
   return <div className="page page--announcements communications-workspace"><section className="page-intro communications-hero"><div><p className="eyebrow">Communication Center</p><h1>Announcements</h1><p className="page-summary">Create approved messages, target the right employees, and review delivery without long operational lists.</p></div><div className="communications-hero__actions">{workspace?.permissions.canManageBanners ? <button className="secondary-button" onClick={() => setBannerItem('new')} type="button"><BellRing size={18} />New banner alert</button> : null}{workspace?.permissions.canSend ? <button className="primary-action" onClick={() => setComposerItem('new')} type="button"><Plus size={19} />New announcement</button> : null}</div></section>
     {!isSupabaseConfigured ? <DataStatePanel icon={DatabaseZap} title="Communication tools need the secure connection" tone="setup"><p>Connect the protected data service before managing announcements.</p></DataStatePanel> : workspaceQuery.isPending ? <DataStatePanel icon={Megaphone} title="Loading communication center"><p>Getting approved templates, active messages, and work in progress.</p></DataStatePanel> : workspaceQuery.isError ? <DataStatePanel icon={ShieldAlert} title="Announcements unavailable" tone="error"><p>{workspaceQuery.error.message}</p></DataStatePanel> : workspace ? <>
       {!workspace.permissions.hasMfa && (workspace.permissions.canSend || workspace.permissions.canManageBanners) ? <div className="inline-alert" role="alert">MFA is required before publishing announcements or changing banner alerts.</div> : null}
+      {pilot?.state === 'ready' ? <section className="operations-panel communications-panel"><div className="section-heading"><div><h2>Work email delivery pilot</h2><p>Review the two work mailboxes before queueing the test.</p></div><button className="secondary-button" onClick={() => setPilotRecipients(pilot.recipients)} type="button">Review work email test</button></div></section> : null}
+      {pilot?.state === 'queued' ? <div className="inline-alert" role="status">Work email test queued. Check Exchange message trace for delivery.</div> : null}
       <section className="communications-summary"><article><span>Active messages</span><strong>{workspace.overview.active.length}</strong><small>Currently visible</small></article><article><span>Drafts & scheduled</span><strong>{workspace.summary.draftsScheduled}</strong><small>Work in progress</small></article><article className={workspace.summary.awaitingAcknowledgment ? 'communications-summary--attention' : ''}><span>Awaiting acknowledgment</span><strong>{workspace.summary.awaitingAcknowledgment}</strong><small>Employee receipts pending</small></article></section>
       <nav className="communications-tabs" aria-label="Announcement views"><button className={tab === 'overview' ? 'is-active' : ''} onClick={() => setTab('overview')} type="button">Overview</button><button className={tab === 'banners' ? 'is-active' : ''} onClick={() => setTab('banners')} type="button">Banner Alerts</button><button className={tab === 'history' ? 'is-active' : ''} onClick={() => setTab('history')} type="button">History & Acknowledgments</button></nav>
       {tab === 'overview' ? <div className="communications-overview-grid"><section className="operations-panel communications-panel"><div className="section-heading"><div><p className="eyebrow">Working Items</p><h2>Drafts and scheduled messages</h2><p>Five items at a time by default. Increase only when needed.</p></div></div><div className="communications-filters communications-filters--compact"><label className="communications-search"><span>Search</span><div><Search size={18} /><input onChange={(event) => updateFilter(() => setWorkSearch(event.target.value), 'work')} placeholder="Template or status" value={workSearch} /></div></label><label><span>Status</span><select onChange={(event) => updateFilter(() => setStatus(event.target.value as WorkStatus), 'work')} value={status}><option value="all">All</option><option value="draft">Draft</option><option value="scheduled">Scheduled</option><option value="failed">Failed</option></select></label></div>{workQuery.isError ? <div className="inline-alert">{workQuery.error.message}</div> : workQuery.data?.items.length ? <div className="communications-list">{workQuery.data.items.map((item) => <article className="communications-list__row communications-list__row--work" key={item.id}><div><strong>{item.templateName}</strong><span>Updated {formatOperationalDateTime(item.updatedAt)}</span></div><span className={statusClass(item.status)}>{titleCase(item.status)}</span><div><span>Audience</span><strong>{titleCase(item.audienceMode)}</strong></div><button className="secondary-button" onClick={() => setComposerItem(item)} type="button">Open</button>{item.status !== 'canceled' ? <button aria-label={`Cancel ${item.templateName}`} className="icon-button" disabled={cancelMutation.isPending} onClick={() => cancelMutation.mutate(item.id)} type="button"><XCircle size={18} /></button> : null}</article>)}</div> : <p className="empty-note">No work items match these filters.</p>}<Pagination page={workQuery.data?.page.number ?? workPage} pageSize={workPageSize} total={workQuery.data?.page.total ?? 0} totalPages={workQuery.data?.page.totalPages ?? 1} onPage={setWorkPage} onPageSize={setWorkPageSize} /></section><aside className="communications-overview-side"><MiniList title="Active now" items={workspace.overview.active.slice(0, 3).map((entry) => ({ id: entry.id, primary: entry.title, secondary: entry.expiresAt ? `Until ${formatOperationalDateTime(entry.expiresAt)}` : 'No expiration' }))} /><MiniList title="Recently published" items={workspace.overview.recent.slice(0, 3).map((entry) => ({ id: entry.id, primary: entry.title, secondary: formatOperationalDateTime(entry.publishedAt) }))} /></aside></div> : null}
@@ -227,6 +263,7 @@ export function AnnouncementsPage() {
       {tab === 'history' ? <section className="operations-panel communications-panel"><div className="section-heading"><div><p className="eyebrow">Audit History</p><h2>Published communications</h2><p>Recipient and acknowledgment totals stay grouped by announcement.</p></div></div><div className="communications-filters communications-filters--compact"><label className="communications-search"><span>Search history</span><div><Search size={18} /><input onChange={(event) => updateFilter(() => setHistorySearch(event.target.value), 'history')} placeholder="Title or message" value={historySearch} /></div></label></div>{historyQuery.isError ? <div className="inline-alert">{historyQuery.error.message}</div> : historyQuery.data?.items.length ? <div className="communications-list">{historyQuery.data.items.map((item) => <article className="communications-list__row" key={item.id}><div><strong>{item.title}</strong><span>{formatOperationalDateTime(item.publishedAt, { includeTimeZoneName: true })}</span></div><div><span>Recipients</span><strong>{item.recipientCount}</strong></div><div><span>Acknowledged</span><strong>{item.acknowledgedCount} / {item.recipientCount}</strong></div><button className="secondary-button" onClick={() => setHistoryItem(item)} type="button">View details</button></article>)}</div> : <p className="empty-note">No published announcements match this search.</p>}<Pagination page={historyQuery.data?.page.number ?? historyPage} pageSize={historyPageSize} total={historyQuery.data?.page.total ?? 0} totalPages={historyQuery.data?.page.totalPages ?? 1} onPage={setHistoryPage} onPageSize={setHistoryPageSize} /></section> : null}
     </> : null}
     {composerItem && workspace ? <ComposerModal item={composerItem === 'new' ? undefined : composerItem} onClose={() => setComposerItem(null)} workspace={workspace} /> : null}{bannerItem ? <BannerModal banner={bannerItem === 'new' ? undefined : bannerItem} onClose={() => setBannerItem(null)} /> : null}{bannerLifecycle ? <BannerLifecycleModal action={bannerLifecycle.action} banner={bannerLifecycle.banner} onClose={() => setBannerLifecycle(null)} /> : null}{historyItem ? <HistoryDetails item={historyItem} onClose={() => setHistoryItem(null)} /> : null}
+    {pilotRecipients ? <WorkEmailPilotDialog onClose={() => setPilotRecipients(null)} recipients={pilotRecipients} /> : null}
   </div>
 }
 

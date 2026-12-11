@@ -3,6 +3,7 @@
 ## 12/11/2026 - Temporary system mail to work addresses
 
 - Prepared a bounded, off-by-default route for new eligible operational notices to company addresses. Older messages, HR forms, credential delivery, and other existing mail routing are unchanged. See `docs/changelogs/CHANGELOG_2026-12-11_TEMPORARY_OPERATIONAL_WORK_EMAIL.md`.
+- Prepared an authorized one-run work email test using the ordinary announcement outbox and isolated, verified recipient bindings. See `docs/changelogs/CHANGELOG_2026-12-11_SYGSHIFT_WORK_EMAIL_DELIVERY_PILOT.md`.
 
 ## 12/11/2026 - SygShift HR forms pause candidate (held)
 

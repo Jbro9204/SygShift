@@ -26,6 +26,7 @@ const sql = source => run('psql', connection, source)
 const read = path => readFileSync(resolve(path), 'utf8').replaceAll('\r\n', '\n')
 const migration = read('supabase/migrations/20261112205236_operational_email_recipient_delivery_guard.sql')
 const workMailMigration = read('supabase/migrations/20261211182104_temporary_work_email_operational_routing.sql')
+const continuousWorkMailMigration = read('supabase/migrations/20261211232800_continuous_operational_work_email.sql')
 const service = source => sql(`set role service_role;set request.jwt.claim.role='service_role';${source}`)
 const id = n => `12000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 let checks = 0
@@ -293,6 +294,22 @@ try {
   const workDrift=spawnSync(join(bin,'psql'+extension),connection,{input:`begin;alter function private.operational_email_address(jsonb,uuid) set search_path='public';${workMailMigration.replace(/^begin;$/mu,'').replace(/^commit;$/mu,'rollback;')}`,encoding:'utf8',env:environment,windowsHide:true})
   check(workDrift.status!==0&&workDrift.stderr.includes('Operational work email dependency drift'),true,'Work email migration refuses to replace altered resolver')
   sql(workMailMigration)
+
+  const existingWorkRouting = () => sql(`select jsonb_object_agg(signature,pg_get_functiondef(signature::regprocedure))
+    from unnest(array['private.preferred_delivery_email(text,text)','private.operational_work_email_for_job(jsonb,uuid,text)',
+      'private.operational_email_address(jsonb,uuid)','public.service_claim_operational_email_recipient(uuid,text,uuid)',
+      'public.service_can_send_work_dispatch_alert(uuid)','private.prevent_backdated_operational_work_email_window()']) as inputs(signature);`)
+  const routingBeforeContinuous = existingWorkRouting()
+  sql(continuousWorkMailMigration.replace(/^commit;$/mu,'rollback;'))
+  check(sql("select to_regprocedure('private.guard_continuous_operational_work_email()') is null"),'t','Continuous work mail rehearsal fully rolls back')
+  const continuousDrift=spawnSync(join(bin,'psql'+extension),connection,{input:`begin;
+    alter function private.operational_work_email_window_contains(timestamptz) set search_path='public';
+    ${continuousWorkMailMigration.replace(/^begin;$/mu,'').replace(/^commit;$/mu,'rollback;')}`,
+    encoding:'utf8',env:environment,windowsHide:true})
+  check(continuousDrift.status!==0&&continuousDrift.stderr.includes('Continuous work email dependency drift'),true,'Continuous work mail refuses to replace an altered window predicate')
+  sql(continuousWorkMailMigration)
+  check(existingWorkRouting(),routingBeforeContinuous,'Continuous mode preserves the recipient, job, Dispatch, backdate, and claim rules')
+  check(sql(`select work_email_continuous from ${control} where id`),'f','Continuous work mail installs disabled')
   check(sql(read('supabase/tests/operational_work_email_postflight.sql')).endsWith('|f'),true,'Read-only work email postflight confirms inactive install')
   check(workAfter(),workBefore,'Installation preserves canonical resolver, queue, ledger, employees, accounts, time and payroll byte-for-byte')
   check(sql(`select work_email_since is null and work_email_until is null from ${control} where id`),'t','Work mail installs disabled')
@@ -384,6 +401,69 @@ try {
   windowOff()
   check(announcementClaim(600).state,'suppressed','Cleared window restores personal-first-only routing')
   check(dispatch(988),'f','Same private rollback stops Dispatch')
+
+  const continueWorkMail = `update ${control} set work_email_continuous=true,reason='Synthetic continuous work email activation' where id;`
+  const disableContinuous = `update ${control} set work_email_continuous=false,reason='Synthetic continuous work email rollback' where id;`
+  reject(continueWorkMail,'23514',false)
+  sql(`update ${control} set work_email_since=statement_timestamp()+interval '1 hour',work_email_until=statement_timestamp()+interval '2 hours' where id;`)
+  reject(continueWorkMail,'23514',false)
+  sql(`update ${control} set guarded_enabled=false,work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 hour' where id;`)
+  reject(continueWorkMail,'23514',false)
+  sql(`update ${control} set guarded_enabled=true where id;`)
+  windowOff()
+  seedJob(610,'announcement_published',105);resolveJob(610)
+  sql(`insert into public.attendance_accountability_events(id,event_type) values('${id(990)}','call_off');
+    update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 second' where id;
+    insert into private.notification_outbox(id,message_type,aggregate_id,attempt_count,attempted_at)
+      values('${id(611)}','announcement_published','${id(105)}',1,now());
+    insert into public.attendance_accountability_events(id,event_type) values('${id(991)}','call_off');
+    ${continueWorkMail}
+    select pg_sleep(1.05);`)
+  check(sql(`select work_email_continuous and statement_timestamp()>=work_email_until from ${control} where id`),'t','Current cohort stays active past the original window end')
+  check(sql(read('supabase/tests/operational_work_email_postflight.sql')).endsWith('|t|t'),true,'Read-only postflight confirms active continuous work mail after expiry')
+  check(claim(610,1).state,'suppressed','Continuous adoption does not authorize a queued pre-window announcement')
+  check(dispatch(990),'f','Continuous adoption does not authorize an older Dispatch event')
+  resolveJob(611)
+  const continuedClaim=claim(611,1)
+  check([continuedClaim.state,continuedClaim.workEmailApproved],['send',true],'Announcement queued during the current cohort can use work email after expiry')
+  check(claim(611,1).state,'held','Continuous adoption does not replay an outstanding provider claim')
+  finish(611,1,continuedClaim.attemptId,'accepted')
+  check(claim(611,1).state,'accepted','Continuous adoption does not replay a provider acceptance')
+  check(claim(580,1).state,'suppressed','Continuous adoption does not reopen previously suppressed delivery')
+  check(dispatch(991),'t','An eligible in-window Dispatch event still qualifies after expiry')
+  check(announcementClaim(612).workEmailApproved,true,'A fresh announcement still gets the existing work-address proof after expiry')
+
+  setEmail('personal@canary.example','person.work@guardianshipsecurity.net')
+  const continuedPersonal=announcementClaim(613)
+  check([continuedPersonal.email,continuedPersonal.workEmailApproved],['personal@canary.example',undefined],'Continuous mode leaves personal-first routing in force')
+  setEmail(null,'person.work@guardianshipsecurity.net')
+  seedJob(614,'document_signature_required',109,1);resolveJob(614)
+  check(claim(614,1).state,'suppressed','Continuous mode still excludes HR signature notifications')
+
+  sql(disableContinuous)
+  check(announcementClaim(615).state,'suppressed','Turning continuous mode off after expiry stops work email')
+  check(dispatch(991),'f','Turning continuous mode off after expiry stops Dispatch work email')
+  reject(continueWorkMail,'23514',false)
+  sql(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 hour',
+    work_email_continuous=true,reason='Synthetic continuous work email fresh cutoff' where id;`)
+  check(dispatch(991),'f','A fresh activation after expiry does not reopen the prior Dispatch cohort')
+  windowOff()
+  check(sql(`select work_email_continuous from ${control} where id`),'f','The existing clear-window rollback also clears continuous mode')
+
+  sql(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 hour',
+    work_email_continuous=true,reason='Synthetic window replacement check' where id;
+    update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '2 hours' where id;`)
+  check(sql(`select work_email_continuous from ${control} where id`),'f','Replacing a temporary window does not keep the previous continuous mode')
+  windowOff()
+
+  sql(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 second',
+    work_email_continuous=true,reason='Synthetic guarded rollback check' where id;
+    update ${control} set guarded_enabled=false where id;
+    select pg_sleep(1.05);
+    update ${control} set guarded_enabled=true where id;`)
+  check(sql(`select work_email_continuous from ${control} where id`),'f','Disabling and then restoring the guarded route does not restore continuous mode')
+  check(announcementClaim(616).state,'suppressed','Guard rollback followed by restoration leaves the expired temporary cutoff in force')
+  windowOff()
   setEmail('updated@example.test',null)
 
   sql(`insert into public.employees select ('22000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'active','guard' from generate_series(1,100000)n;
@@ -403,5 +483,17 @@ try {
   for(const name of ['operational_work_email_personal_contact_idx','operational_work_email_company_contact_idx']) {
     check(JSON.stringify(workLookup).includes(name),true,`Company ownership check uses ${name}`)
   }
-  console.log(JSON.stringify({checks,passed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
+  const enqueueSource = read('supabase/migrations/20260913175135_absence_coverage_workflow.sql')
+  const enqueueStart = enqueueSource.indexOf('create or replace function private.enqueue_published_announcement()')
+  assert.ok(enqueueStart >= 0)
+  const enqueueEnd = enqueueSource.indexOf('$$;', enqueueStart)
+  assert.ok(enqueueEnd > enqueueStart)
+  const pilotMigration = read('supabase/migrations/20261211235500_sygshift_work_email_delivery_pilot.sql')
+  assert.equal((pilotMigration.match(/^begin;$/gmu) ?? []).length, 1)
+  assert.equal((pilotMigration.match(/^commit;$/gmu) ?? []).length, 1)
+  const pilotSetup = enqueueSource.slice(enqueueStart, enqueueEnd + 3) + '\n' + pilotMigration.replace(/^begin;$|^commit;$/gmu, '')
+  const pilotRegression = read('supabase/tests/sygshift_work_email_delivery_pilot_regression.sql')
+  sql(`begin;\n${pilotRegression.replace('-- INSTALL REVIEWED PILOT SQL HERE', () => pilotSetup)}\nrollback;`)
+  check(sql("select to_regclass('private.sygshift_work_email_pilot') is null"), 't', 'Pilot regression rolled back all fixture changes')
+  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
 } catch(error) {failure=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError:failure})}

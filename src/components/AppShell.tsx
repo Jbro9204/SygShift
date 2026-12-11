@@ -120,6 +120,7 @@ const SESSION_SCOPED_QUERY_ROOTS = [
   'required-action-checkpoint',
   'sygsphere',
   'client-communications',
+  'work-email-delivery-pilot',
   'session-context',
 ] as const
 
