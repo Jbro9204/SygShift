@@ -77,7 +77,7 @@ describe('employee write-up and signature delivery', () => {
     expect(studio).toContain('Document work steps')
     expect(studio).toContain('Review &amp; finish')
     expect(studio).toContain('Use an outside PDF')
-    expect(studio).toContain('A reusable template is optional.')
+    expect(studio).toContain('No policy, template, filing section, or setup wizard is required.')
     expect(studio).toContain('File a finished employee record')
     expect(workbench).toContain('Send document')
     expect(workbench).toContain('createTypedSignaturePng')

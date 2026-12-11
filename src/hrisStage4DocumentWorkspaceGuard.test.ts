@@ -58,7 +58,7 @@ describe('HRIS Stage 4 protected document workspace', () => {
     expect(page).toContain('<option value={10}>10</option>')
     expect(page).toContain('<option value={20}>20</option>')
     expect(page).toContain('aria-expanded={isExpanded}')
-    expect(page).toContain('File a finished PDF')
+    expect(page).toContain('Open a PDF')
     expect(page).toContain('DocumentWorkbench')
     expect(page).toContain('getHrDocumentBlob(document.id, action)')
     expect(page).toContain('document-access-progress')

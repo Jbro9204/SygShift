@@ -52,7 +52,7 @@ describe('searchable HR document library', () => {
     expect(accessBoundary).toContain('from public, anon, authenticated, service_role')
   })
 
-  it('keeps the protected library implementation while omitting HR forms from SygShift discovery', () => {
+  it('provides compact discovery only inside the HR Document Studio', () => {
     expect(library).toContain("useState<HrDocumentLibraryFilters>({ page: 1, pageSize: 10")
     expect(library).toContain('<option value={5}>5</option>')
     expect(library).toContain('<option value={10}>10</option>')
@@ -64,7 +64,7 @@ describe('searchable HR document library', () => {
     expect(library).toContain("type LibraryCollection = 'all' | 'forms' | 'learning'")
     expect(employeePage).not.toContain('HrDocumentLibrary')
     expect(employeePage).not.toContain('Forms library')
-    expect(studio).not.toContain('<HrDocumentLibrary collection="forms"')
+    expect(studio).toContain('<HrDocumentLibrary collection="forms" mode="studio" onUseDocument={onUseDocument}/>')
     expect(studio).toContain('<HrDocumentLibrary collection="learning" mode="studio" onUseDocument={onUseDocument}/>')
     expect(studio).not.toContain('HrSystemRolloutPanel')
     expect(navigation).toContain("label: 'My Documents', path: '/my-documents'")

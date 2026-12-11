@@ -1,8 +1,8 @@
 # SygShift Development Log
 
-## 12/11/2026 - Pause SygShift HR forms
+## 12/11/2026 - SygShift HR forms pause candidate (held)
 
-- Remove the built-in HR form catalog and its launch paths from SygShift only. Preserve saved records, existing signature requests, approved document uploads, guides and training, and Sygilant's shared document service. See `docs/changelogs/CHANGELOG_2026-12-11_SYGSHIFT_HR_FORMS_PAUSE.md`.
+- The separate HR release candidate removes the built-in HR form catalog and its launch paths from SygShift only. It is preserved on `codex/sygshift-hr-forms-pause-20261211` and is not part of the operational work-email release. Existing live HR behavior and Sygilant's shared document service remain unchanged by the email release. See `docs/changelogs/CHANGELOG_2026-12-11_SYGSHIFT_HR_FORMS_PAUSE.md`.
 
 ## 12/10/2026 - IT ticket escalation
 

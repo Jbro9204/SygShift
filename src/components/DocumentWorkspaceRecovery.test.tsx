@@ -65,17 +65,6 @@ describe('Document Studio identity recovery', () => {
           accessClassification: 'highly_restricted', effectiveDate: null, expirationDate: null, archivedAt: null,
           canManage: true, canPreview: true, canDownload: true,
           version: { id: '10000000-0000-4000-8000-000000000004', versionNumber: 1, filename: 'restricted-fixture.pdf', mimeType: 'application/pdf', sizeBytes: 1024, uploadedAt: '2026-09-06T18:00:00Z', scanState: 'clean' },
-        }, {
-          id: '10000000-0000-4000-8000-000000000007', employeeId: null, employeeNumber: null, employeeLegalName: null,
-          vaultCode: 'hr-general', title: 'Built-in HR form fixture', category: 'HR library', description: null,
-          accessClassification: 'confidential', effectiveDate: null, expirationDate: null, archivedAt: null,
-          canManage: true, canPreview: true, canDownload: true,
-          sourceMetadata: {
-            code: 'TEST-HR-FORM', documentKind: 'hr_source', lifecycleStatus: 'adopted', purpose: 'Fixture',
-            recordClass: 'HR form', section: 'Hiring', sourceFilename: 'built-in-hr-form.pdf',
-            title: 'Built-in HR form fixture', sourceType: 'controlled_form',
-          },
-          version: { id: '10000000-0000-4000-8000-000000000008', versionNumber: 1, filename: 'built-in-hr-form.pdf', mimeType: 'application/pdf', sizeBytes: 1024, uploadedAt: '2026-09-06T18:00:00Z', scanState: 'clean' },
         }], pagination: { page: 1, pageSize: 10, totalCount: 537, totalPages: 54 },
       })
     }))
@@ -94,8 +83,7 @@ describe('Document Studio identity recovery', () => {
     expect(screen.queryByText('Document Studio unavailable')).not.toBeInTheDocument()
     expect(screen.queryByText('Document inventory unavailable')).not.toBeInTheDocument()
     expect(counts).toEqual({ studio: 2, inventory: 2 })
-    expect(screen.getByText('record on this page')).toBeInTheDocument()
-    expect(screen.queryByText('Built-in HR form fixture')).not.toBeInTheDocument()
+    expect(screen.getAllByText('537')).toHaveLength(1)
     expect(screen.queryByText('Restricted fixture title')).not.toBeInTheDocument()
     const vault = screen.getByRole('combobox', { name: 'Vault' })
     expect(within(vault).getByRole('option', { name: 'General HR' })).toBeInTheDocument()
@@ -105,7 +93,6 @@ describe('Document Studio identity recovery', () => {
     const source = await screen.findByRole('combobox', { name: 'Available PDF source' })
     expect(within(source).getByRole('option', { name: /Test HR reference PDF/ })).toBeInTheDocument()
     expect(within(source).queryByRole('option', { name: /Restricted fixture title/ })).not.toBeInTheDocument()
-    expect(within(source).queryByRole('option', { name: /Built-in HR form fixture/ })).not.toBeInTheDocument()
     fireEvent.click(within(screen.getByRole('dialog', { name: 'Create document template' })).getByRole('button', { name: 'Cancel' }))
     fireEvent.click(screen.getByRole('tab', { name: 'Signature requests' }))
     fireEvent.click(screen.getByRole('button', { name: 'Use existing document' }))
@@ -113,7 +100,6 @@ describe('Document Studio identity recovery', () => {
     const document = within(envelope).getByRole('combobox', { name: 'Document' })
     expect(within(document).getByRole('option', { name: 'Test HR reference PDF' })).toBeInTheDocument()
     expect(within(document).queryByRole('option', { name: 'Restricted fixture title' })).not.toBeInTheDocument()
-    expect(within(document).queryByRole('option', { name: 'Built-in HR form fixture' })).not.toBeInTheDocument()
     client.clear()
   })
 
