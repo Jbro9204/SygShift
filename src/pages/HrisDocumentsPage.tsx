@@ -23,7 +23,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { DocumentStudioDashboard } from '../components/DocumentStudioDashboard'
 import { DocumentWorkbench } from '../components/DocumentWorkbench'
-import { isOrdinaryDocumentRecord, isOrdinaryDocumentVault } from '../components/documentWorkspaceVisibility'
+import { isOrdinaryDocumentVault, isSygShiftDocumentWorkspaceRecord } from '../components/documentWorkspaceVisibility'
 import { ModalDialog } from '../components/ModalDialog'
 import { SecurePdfViewer } from '../components/SecurePdfViewer'
 import {
@@ -91,7 +91,7 @@ export function HrisDocumentsPage() {
     queryKey: ['hr-documents', filters],
   })
   const workspace = workspaceQuery.data
-  const ordinaryRecords = workspace?.documents.filter(isOrdinaryDocumentRecord) ?? []
+  const ordinaryRecords = workspace?.documents.filter(isSygShiftDocumentWorkspaceRecord) ?? []
   const focusedEmployee = workspace?.employees.find((employee) => employee.id === filters.employeeId)
   const focusedEmployeeName = focusedEmployee?.legalName
     ?? ordinaryRecords.find((document) => document.employeeId === filters.employeeId)?.employeeLegalName
@@ -99,7 +99,10 @@ export function HrisDocumentsPage() {
     ?? 'Selected employee'
   const openForWork = useMutation({
     mutationFn: async (document: HrDocumentRecord) => {
-      if (!isOrdinaryDocumentRecord(document)) throw new Error('The protected document is not available in this workbench.')
+      if (!isSygShiftDocumentWorkspaceRecord(document)) throw new Error('The protected document is not available in this workbench.')
+      if (!presentDocumentRecord(document, document.employeeId ? null : document.sourceMetadata).workingCopyAllowed) {
+        throw new Error('This document is available for reference only.')
+      }
       const result = await getHrDocumentBlob(document.id, 'download', 'Create an editable working copy.')
       return { file: new File([result.blob], result.filename || `${document.title}.pdf`, { type: result.blob.type || 'application/pdf' }), title: document.title }
     },
@@ -161,7 +164,7 @@ export function HrisDocumentsPage() {
         <div>
           <p className="eyebrow">HR &amp; Finance</p>
           <h1>Document Center</h1>
-          <p>Open a PDF, complete it, and then download, send, or add it directly to an employee file.</p>
+          <p>Manage saved documents, file finished PDFs, and track signature requests.</p>
         </div>
         <div className="hr-documents-hero__security">
           <ShieldCheck aria-hidden="true" size={24} />
@@ -215,7 +218,7 @@ export function HrisDocumentsPage() {
         <>
           <section className="hr-documents-toolbar">
             <div className="hr-documents-toolbar__heading">
-              <div><p className="eyebrow">Permanent files</p><h2>{filters.employeeId ? `Files for ${focusedEmployeeName}` : 'Saved document records'}</h2><p>{filters.employeeId ? 'Every current file assigned to this employee is shown below.' : 'Completed employee and company records stay here. Reusable controlled sources are clearly labeled and remain available from the libraries above.'}</p></div>
+              <div><p className="eyebrow">Permanent files</p><h2>{filters.employeeId ? `Files for ${focusedEmployeeName}` : 'Saved document records'}</h2><p>{filters.employeeId ? 'Every current file assigned to this employee is shown below.' : 'Completed employee and company records stay here.'}</p></div>
               {workspace.actor.canManageAny && !filters.employeeId ? <button className="primary-action" onClick={() => setWorkbench({})} type="button"><UploadCloud aria-hidden="true" size={18} />File a finished PDF</button> : null}
             </div>
             <div className="hr-documents-filters">
@@ -232,9 +235,9 @@ export function HrisDocumentsPage() {
           </section>
 
           <section className="hr-documents-inventory">
-            <div className="hr-documents-inventory__summary"><span><strong>{workspace.pagination.totalCount}</strong> matching records</span><span>Page {workspace.pagination.totalCount === 0 ? 0 : workspace.pagination.page} of {workspace.pagination.totalPages}</span></div>
+            <div className="hr-documents-inventory__summary"><span><strong>{ordinaryRecords.length}</strong> records on this page</span><span>Page {workspace.pagination.totalCount === 0 ? 0 : workspace.pagination.page} of {workspace.pagination.totalPages}</span></div>
             {ordinaryRecords.length === 0 ? (
-              <DataStatePanel icon={Search} title={filters.employeeId ? `No documents filed to ${focusedEmployeeName}` : 'No saved records match these filters'}><p>{filters.employeeId ? 'Use Add document to place the first file on this employee record.' : 'Clear the search or choose another record owner or filing area.'}</p></DataStatePanel>
+              <DataStatePanel icon={Search} title={filters.employeeId ? `No documents filed to ${focusedEmployeeName}` : 'No saved records on this page'}><p>{filters.employeeId ? 'Use Add document to place the first file on this employee record.' : 'Try another page, clear the search, or choose another record owner or filing area.'}</p></DataStatePanel>
             ) : (
               <div className="hr-documents-list">
                 {ordinaryRecords.map((document) => {

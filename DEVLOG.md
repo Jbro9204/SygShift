@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/11/2026 - Pause SygShift HR forms
+
+- Remove the built-in HR form catalog and its launch paths from SygShift only. Preserve saved records, existing signature requests, approved document uploads, guides and training, and Sygilant's shared document service. See `docs/changelogs/CHANGELOG_2026-12-11_SYGSHIFT_HR_FORMS_PAUSE.md`.
+
 ## 12/10/2026 - IT ticket escalation
 
 - Add IT-ticket-only Tech 1, Tech 2, and Senior permissions without granting them to any employee or role. The shared service verifies assignment, scope, and tier before any handoff, audit, or claim. See `docs/changelogs/CHANGELOG_2026-12-10_IT_TICKET_ESCALATION.md`.

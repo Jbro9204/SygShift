@@ -12,7 +12,6 @@ import {
   UserRoundCheck,
   XCircle,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
 import {
   cancelHrLifecycleCase,
   executeHrLifecycleCase,
@@ -159,8 +158,8 @@ export function HrLifecycleCaseDialog({ caseId, onClose, onUpdated, options }: {
       </section>
 
       <section className="hr-lifecycle-case__documents">
-        <div className="section-heading"><div><p className="eyebrow">Connected source documents</p><h3>HR source references</h3><p>These links point to the controlled source catalog. Adoption and availability are verified in Document Studio; no file or employee fact is copied into the case.</p></div></div>
-        <div>{data.documents.map((document) => <article key={document.id}><FileText aria-hidden="true" /><span><strong>{document.formCode} · {document.title}</strong><small>{displayStatus(document.sensitivity)} · {document.available ? 'Source available' : 'Indexed source awaiting approved upload'}</small></span><Link className="secondary-button secondary-button--small" to={`/hr/documents?library=${encodeURIComponent(document.formCode)}`}>Open Document Studio</Link></article>)}</div>
+        <div className="section-heading"><div><p className="eyebrow">Connected source documents</p><h3>HR source references</h3><p>These references remain part of the case. New HR forms are not available in SygShift.</p></div></div>
+        <div>{data.documents.map((document) => <article key={document.id}><FileText aria-hidden="true" /><span><strong>{document.formCode} · {document.title}</strong><small>{displayStatus(document.sensitivity)} · {document.available ? 'Source indexed' : 'Source not yet indexed'}</small></span></article>)}</div>
       </section>
 
       {data.case.canReview ? <section className="hr-lifecycle-case__decision"><div><UserRoundCheck aria-hidden="true" /><span><strong>Independent approval required</strong><small>Approval starts the checklist. It does not terminate employment or restore access.</small></span><button className="primary-action primary-action--small" onClick={() => setAction(action === 'review' ? null : 'review')} type="button">Review request</button></div>{action === 'review' ? <form onSubmit={(event: FormEvent) => { event.preventDefault(); reviewMutation.mutate({ caseId, decision: reviewDecision, reason: reviewReason.trim() }) }}><label><span>Decision</span><select onChange={(event) => setReviewDecision(event.target.value as typeof reviewDecision)} value={reviewDecision}><option value="approved">Approve and start checklist</option><option value="denied">Deny request</option></select></label><label><span>Required decision reason</span><textarea minLength={10} onChange={(event) => setReviewReason(event.target.value)} required rows={4} value={reviewReason} /></label>{reviewMutation.isError ? <p className="form-error" role="alert">{reviewMutation.error.message}</p> : null}<button className={reviewDecision === 'denied' ? 'danger-action' : 'primary-action'} disabled={reviewReason.trim().length < 10} type="submit">Record {reviewDecision === 'approved' ? 'approval' : 'denial'}</button></form> : null}</section> : null}

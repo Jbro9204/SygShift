@@ -70,7 +70,7 @@ describe('enterprise Document Studio safeguards', () => {
   it('ships real management and employee execution surfaces with a PDF renderer', () => {
     expect(studioPage).toContain('Signature requests')
     expect(studioPage).toContain('Use an outside PDF')
-    expect(studioPage).toContain('Forms & source catalog')
+    expect(studioPage).not.toContain('Forms & source catalog')
     expect(studioPage).toContain('Guides, policies & training')
     expect(workbench).toContain('Add to employee file')
     expect(workbench).toContain('createTypedSignaturePng')

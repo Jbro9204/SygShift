@@ -13,8 +13,8 @@ const appCss = readFileSync('src/App.css', 'utf8')
 const recoveryMigration = readFileSync('supabase/migrations/20261002190309_repair_document_library_usability.sql', 'utf8')
 
 describe('Document Center source and record usability', () => {
-  it('separates reusable sources, reference material, and permanent records', () => {
-    expect(dashboard).toContain("['forms', 'Forms & source catalog']")
+  it('keeps the built-in HR form catalog off in SygShift and preserves references and permanent records', () => {
+    expect(dashboard).not.toContain("['forms', 'Forms & source catalog']")
     expect(dashboard).toContain("['learning', 'Guides, policies & training']")
     expect(page).toContain('Saved document records')
     expect(page).not.toContain('Completed and uploaded documents')
