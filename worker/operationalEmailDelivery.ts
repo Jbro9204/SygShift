@@ -88,11 +88,15 @@ export async function deliverOperationalEmailJob(
     const approvedWorkRecipient = claimed.workEmailApproved === true
       && isCompanyWorkEmail(claimed.email) && permitsCompanyFallback(lane, job.messageType)
       ? claimed.email : undefined
+    const blocked = approvedWorkRecipient
+      ? dependencies.blocked(claimed.email, approvedWorkRecipient)
+      : dependencies.blocked(claimed.email)
     let outcome: 'accepted' | 'unknown' | 'suppressed' = 'unknown'
-    if (dependencies.blocked(claimed.email, approvedWorkRecipient)) outcome = 'suppressed'
+    if (blocked) outcome = 'suppressed'
     else {
       try {
-        await dependencies.send(claimed.email, approvedWorkRecipient)
+        if (approvedWorkRecipient) await dependencies.send(claimed.email, approvedWorkRecipient)
+        else await dependencies.send(claimed.email)
         outcome = 'accepted'
       } catch {
         // A provider exception does not prove that handoff failed. Keep this
