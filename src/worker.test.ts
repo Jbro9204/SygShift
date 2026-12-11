@@ -136,7 +136,7 @@ function withClearMaintenanceStatus(
   })
 }
 
-function operationalDeliveryFixture(job: { id: string; aggregateId: string; messageType: string; recipients: string[] }, onFinalize?: () => void) {
+function operationalDeliveryFixture(job: { id: string; aggregateId: string; messageType: string; recipients: string[]; workEmailApproved?: unknown }, onFinalize?: () => void) {
   let state = 'send'
   return (input: RequestInfo | URL, init?: RequestInit): Response | null => {
     const name = String(input).split('/rpc/')[1]
@@ -146,7 +146,7 @@ function operationalDeliveryFixture(job: { id: string; aggregateId: string; mess
     const proof = { jobId: job.id, lane: body.target_lane, messageType: job.messageType, aggregateId: job.aggregateId }
     let payload: Record<string, unknown>
     if (name === 'service_resolve_operational_email_recipients') payload = { ...proof, recipientEmployeeIds: [employeeId] }
-    else if (name === 'service_claim_operational_email_recipient') payload = { ...proof, employeeId, state, attemptId: '60000000-0000-4000-8000-000000000001', email: job.recipients[0].toLowerCase() }
+    else if (name === 'service_claim_operational_email_recipient') payload = { ...proof, employeeId, state, attemptId: '60000000-0000-4000-8000-000000000001', email: job.recipients[0].toLowerCase(), workEmailApproved: job.workEmailApproved }
     else if (name === 'service_record_operational_email_recipient_result') {
       state = body.target_outcome === 'accepted' ? 'accepted' : body.target_outcome === 'suppressed' ? 'suppressed' : 'held'
       payload = { ...proof, employeeId, state }
@@ -1600,6 +1600,118 @@ describe('Cloudflare Worker boundary', () => {
     expect(wrapperCalls).toContainEqual(expect.objectContaining({ target_outcome: 'suppressed', target_job_id: '20000000-0000-4000-8000-000000000002' }))
     expect(requestBodies).not.toContainEqual(expect.objectContaining({ delivered: true }))
     vi.unstubAllGlobals()
+  })
+
+  it.each([
+    { lane: 'general', messageType: 'schedule_published', proof: true, recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
+    { lane: 'general', messageType: 'schedule_published', proof: undefined, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false, blockOverride: 'another-blocked.example' },
+    { lane: 'general', messageType: 'schedule_published', proof: 'true', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'general', messageType: 'document_signature_required', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'time_off', messageType: 'time_off_decision', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'support', messageType: 'ticket_created', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'employee', messageType: 'direct_employee_notification', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'timekeeping', messageType: 'automatic_clock_out_employee', proof: true, recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
+    { lane: 'general', messageType: 'schedule_published', proof: true, recipient: 'employee@personal.example', send: true, linkOnly: false },
+    { lane: 'general', messageType: 'schedule_published', proof: true, recipient: 'employee@another-blocked.example', send: false, linkOnly: false, blockOverride: 'another-blocked.example' },
+  ])('enforces work-boundary proof for $messageType ($lane, $proof, $recipient)', async ({ lane, messageType, proof, recipient, send, linkOnly, blockOverride }) => {
+    const job = {
+      id: '20000000-0000-4000-8000-000000000002', aggregateId: '30000000-0000-4000-8000-000000000002',
+      messageType, recipients: ['untrusted-batch-address@personal.example'],
+      message: { subject: 'Ordinary notice', text: 'Protected operational detail' },
+    }
+    const operational = operationalDeliveryFixture({ ...job, recipients: [recipient], workEmailApproved: proof })
+    const emailSend = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('fetch', withClearMaintenanceStatus(async (input, init) => {
+      const exact = operational(input, init)
+      if (exact) return exact
+      if (isOperationalClaim(input, init, lane)) return Response.json([job])
+      if (String(input).includes('/rpc/service_claim_guarded_operational_email_batch')) return Response.json([])
+      if (String(input).includes('/rpc/service_log_email_delivery')) return Response.json(null)
+      return Response.json({
+        ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000002',
+        username: 'scheduler', display_name: 'Schedule User', role: 'scheduler', has_mfa: true, permissions: ['announcements.send'],
+      })
+    }))
+    try {
+      const response = await worker.fetch(new Request('https://app.sygshift.example/api/v1/admin/notifications/process', {
+        headers: { authorization: 'Bearer scheduler-token' }, method: 'POST',
+      }), environment(new Response('asset'), {
+        ...configuredEnvironment,
+        EMAIL: { send: emailSend },
+        SYGSHIFT_EMAIL_FROM: 'scheduling@sygilant.us',
+        ...(blockOverride ? { SYGSHIFT_BLOCKED_EMAIL_DOMAINS: blockOverride } : {}),
+      }))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({
+        delivered: send ? [job.id] : [], suppressed: send ? [] : [job.id], failed: [], held: [],
+      })
+      expect(emailSend).toHaveBeenCalledTimes(send ? 1 : 0)
+      if (send) {
+        expect(emailSend).toHaveBeenCalledWith(expect.objectContaining({
+          to: recipient,
+          text: expect.stringContaining(linkOnly ? 'Open SygShift to read this notification securely.' : job.message.text),
+        }))
+        if (linkOnly) expect(JSON.stringify(emailSend.mock.calls)).not.toContain(job.message.text)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([
+    { created: true, approval: true, sent: true },
+    { created: true, approval: false, sent: false },
+    { created: true, approval: 'true', sent: false },
+    { created: false, approval: true, sent: false },
+  ])('keeps Dispatch work email scoped to one new attendance event ($created, $approval, $sent)', async ({ created, approval, sent }) => {
+    const id = '20000000-0000-4000-8000-000000000003'
+    const note = 'Employee private note'
+    const mockedAudits: Record<string, unknown>[] = []
+    const fetchMock = withClearMaintenanceStatus(async (input, init) => {
+      const name = String(input).split('/rpc/')[1]
+      if (name === 'report_attendance_accountability_event') return Response.json({
+        id, created, employeeName: 'Test Guard', username: 'qa-guard', eventType: 'called_in_sick',
+        operationalDate: '2026-12-11', startsAt: '2026-12-11T20:00:00.000Z', endsAt: '2026-12-11T22:00:00.000Z',
+        timeZone: 'America/Denver', locationName: 'QA Site', note,
+      })
+      if (name === 'service_can_send_work_dispatch_alert') {
+        expect(init?.headers).toMatchObject({ authorization: 'Bearer service-role' })
+        expect(JSON.parse(String(init?.body))).toEqual({ target_event_id: id })
+        return Response.json(approval)
+      }
+      if (name === 'service_log_email_delivery' || name === 'service_mark_attendance_accountability_dispatch_result') {
+        mockedAudits.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return Response.json(null)
+      }
+      return Response.json({
+        ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000003',
+        username: 'qa-guard', display_name: 'Test Guard', role: 'guard', has_mfa: false, permissions: [],
+      })
+    })
+    const emailSend = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const response = await worker.fetch(new Request('https://app.sygshift.example/api/v1/time/attendance/report', {
+        headers: { authorization: 'Bearer guard-token', 'content-type': 'application/json' },
+        method: 'POST', body: JSON.stringify({ eventType: 'called_in_sick', note }),
+      }), environment(new Response('asset'), {
+        ...configuredEnvironment, EMAIL: { send: emailSend }, SYGSHIFT_EMAIL_FROM: 'scheduling@sygilant.us',
+      }))
+      expect(response.ok).toBe(true)
+      expect(await response.json()).toMatchObject({ dispatchNotified: sent })
+      expect(emailSend).toHaveBeenCalledTimes(sent ? 1 : 0)
+      expect(mockedAudits).toContainEqual(expect.objectContaining({ target_event_id: id, delivered: sent }))
+      expect(fetchMock.mock.calls.filter(([input]) => String(input).includes('/rpc/service_can_send_work_dispatch_alert'))).toHaveLength(created ? 1 : 0)
+      if (sent) {
+        expect(emailSend).toHaveBeenCalledWith(expect.objectContaining({
+          to: 'dispatch@guardianshipsecurity.net', subject: 'SygShift coverage alert',
+          text: expect.stringContaining('QA Site'),
+        }))
+        expect(JSON.stringify(emailSend.mock.calls)).not.toContain(note)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('runs one coordinated scheduled pipeline with timekeeping first', async () => {

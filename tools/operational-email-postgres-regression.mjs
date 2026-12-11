@@ -25,6 +25,7 @@ const connection = ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port)
 const sql = source => run('psql', connection, source)
 const read = path => readFileSync(resolve(path), 'utf8').replaceAll('\r\n', '\n')
 const migration = read('supabase/migrations/20261112205236_operational_email_recipient_delivery_guard.sql')
+const workMailMigration = read('supabase/migrations/20261211182104_temporary_work_email_operational_routing.sql')
 const service = source => sql(`set role service_role;set request.jwt.claim.role='service_role';${source}`)
 const id = n => `12000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 let checks = 0
@@ -267,6 +268,124 @@ try {
   reject(`delete from private.operational_email_delivery_ledger;`,'P0001',false)
   check(sql('select count(*) from public.time_events'),'1','Punch preserved')
   check(sql('select minutes from private.payroll_rows'),'480','Payroll preserved')
+
+  const control='private.operational_email_delivery_control'
+  const dispatch=(n)=>service(`select public.service_can_send_work_dispatch_alert('${id(n)}');`)
+  const announcementClaim=(n)=>{seedJob(n,'announcement_published',105);resolveJob(n);return claim(n,1)}
+  const setEmail=(personal,company)=>sql(`update private.employee_contacts set personal_email=${personal ? `'${personal}'` : 'null'},company_email=${company ? `'${company}'` : 'null'} where employee_id='${id(1)}';`)
+  const windowOff=()=>sql(`update ${control} set work_email_since=null,work_email_until=null where id;`)
+  const workBefore=sql(`select jsonb_build_object('legacyHelper',pg_get_functiondef('private.preferred_delivery_email(text,text)'::regprocedure),
+    'ledger',(select jsonb_agg(l order by id) from private.operational_email_delivery_ledger l),
+    'outbox',(select jsonb_agg(o order by id) from private.notification_outbox o),
+    'work',(select jsonb_agg(e order by id) from public.employees e),
+    'accounts',(select jsonb_agg(a order by employee_id) from private.employee_accounts a),
+    'time',(select jsonb_agg(t) from public.time_events t),'payroll',(select jsonb_agg(p) from private.payroll_rows p));`)
+  const workAfter=()=>sql(`select jsonb_build_object('legacyHelper',pg_get_functiondef('private.preferred_delivery_email(text,text)'::regprocedure),
+    'ledger',(select jsonb_agg(l order by id) from private.operational_email_delivery_ledger l),
+    'outbox',(select jsonb_agg(o order by id) from private.notification_outbox o),
+    'work',(select jsonb_agg(e order by id) from public.employees e),
+    'accounts',(select jsonb_agg(a order by employee_id) from private.employee_accounts a),
+    'time',(select jsonb_agg(t) from public.time_events t),'payroll',(select jsonb_agg(p) from private.payroll_rows p));`)
+  check((workMailMigration.match(/^begin;$/gmu)??[]).length,1,'Work mail migration has a single transaction start')
+  check((workMailMigration.match(/^commit;$/gmu)??[]).length,1,'Work mail migration has one transaction finish')
+  sql(workMailMigration.replace(/^commit;$/mu,'rollback;'))
+  check(sql("select to_regprocedure('public.service_can_send_work_dispatch_alert(uuid)') is null"),'t','Work mail rehearsal fully rolls back')
+  const workDrift=spawnSync(join(bin,'psql'+extension),connection,{input:`begin;alter function private.operational_email_address(jsonb,uuid) set search_path='public';${workMailMigration.replace(/^begin;$/mu,'').replace(/^commit;$/mu,'rollback;')}`,encoding:'utf8',env:environment,windowsHide:true})
+  check(workDrift.status!==0&&workDrift.stderr.includes('Operational work email dependency drift'),true,'Work email migration refuses to replace altered resolver')
+  sql(workMailMigration)
+  check(sql(read('supabase/tests/operational_work_email_postflight.sql')).endsWith('|f'),true,'Read-only work email postflight confirms inactive install')
+  check(workAfter(),workBefore,'Installation preserves canonical resolver, queue, ledger, employees, accounts, time and payroll byte-for-byte')
+  check(sql(`select work_email_since is null and work_email_until is null from ${control} where id`),'t','Work mail installs disabled')
+  for(const role of ['anon','authenticated','service_role']) {
+    check(sql(`select has_table_privilege('${role}','${control}','select,update')`),'f',`${role} cannot alter or read the private window`)
+    check(sql(`select has_function_privilege('${role}','public.service_can_send_work_dispatch_alert(uuid)','execute')`),role==='service_role'?'t':'f',`${role} dispatch proof privilege is exact`)
+  }
+  reject(`perform public.service_can_send_work_dispatch_alert('${id(980)}');`,'42501',false)
+  reject(`update ${control} set work_email_since=statement_timestamp() where id;`,'23514',false)
+  reject(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '25 hours' where id;`,'23514',false)
+  reject(`update ${control} set work_email_since=statement_timestamp()-interval '1 minute',work_email_until=statement_timestamp()+interval '1 hour' where id;`,'23514',false)
+  sql(`update private.employee_notification_preferences set announcements=true where employee_id='${id(1)}';`)
+  setEmail(null,' Person.Work@GuardianshipSecurity.Net ')
+  check(announcementClaim(580).state,'suppressed','Disabled window keeps work-only announcement blocked')
+  seedJob(581,'announcement_published',105);resolveJob(581)
+  seedJob(582,'announcement_published',105);resolveJob(582)
+  sql(`insert into public.attendance_accountability_events(id,event_type) values('${id(980)}','call_off');`)
+  check(dispatch(980),'f','Disabled window keeps Dispatch blocked')
+  sql(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 hour',reason='Isolated temporary work mail test' where id;`)
+  check(sql(read('supabase/tests/operational_work_email_postflight.sql')).endsWith('|t'),true,'Read-only work email postflight confirms active window')
+  check(claim(581,1).state,'suppressed','An already-pending pre-window job is not replayed to work')
+  check(claim(582,1).state,'suppressed','Retained audience from before activation cannot use the new route')
+  check(dispatch(980),'f','Pre-window Dispatch retry is not newly enabled')
+  const workClaim=announcementClaim(583)
+  check([workClaim.state,workClaim.email,workClaim.workEmailApproved],['send','person.work@guardianshipsecurity.net',true],'Fresh work-only announcement uses a normalized, explicitly approved company address')
+  check(claim(583,1).state,'held','Unresolved work claim is not replayed')
+  finish(583,1,workClaim.attemptId,'accepted');check(finalize(583).status,'delivered','Approved work delivery finalizes through the original ledger')
+  reject(`perform public.service_claim_operational_email_recipient('${id(583)}','general','${id(1)}');`,'22023')
+  check(claim(580,1).state,'suppressed','Previously suppressed work address cannot be reopened')
+  setEmail('personal@canary.example','person.work@guardianshipsecurity.net')
+  const personal=announcementClaim(584)
+  check([personal.email,personal.workEmailApproved],['personal@canary.example',undefined],'Personal wins and never carries the work proof')
+  sql(`update private.employee_contacts set personal_email='personal@canary.example' where employee_id='${id(6)}';`)
+  check(announcementClaim(585).state,'suppressed','Ambiguous preferred address remains denied, not rerouted to work')
+  setEmail(null,'person.work@guardianshipsecurity.net')
+  sql(`update private.employee_contacts set company_email=' PERSON.WORK@GUARDIANSHIPSECURITY.NET ' where employee_id='${id(6)}';`)
+  check(announcementClaim(586).state,'suppressed','Duplicate company mailbox blocks a work claim')
+  sql(`update private.employee_contacts set company_email=null,personal_email='person.work@guardianshipsecurity.net' where employee_id='${id(6)}';`)
+  check(announcementClaim(587).state,'suppressed','Company mailbox duplicated as another personal contact is blocked')
+  sql(`update private.employee_contacts set personal_email='person6@example.test' where employee_id='${id(6)}';`)
+  setEmail(null,'dispatch@guardianshipsecurity.net')
+  check(announcementClaim(588).state,'suppressed','Dedicated Dispatch mailbox is not an employee fallback')
+  setEmail('work.personal@guardianshipsecurity.net',null)
+  check(announcementClaim(589).state,'suppressed','A company mailbox in the personal field alone is not approved')
+  setEmail(null,'mal formed@guardianshipsecurity.net')
+  check(announcementClaim(590).state,'suppressed','Malformed work address is not approved')
+  setEmail(null,'person.work@guardianshipsecurity.net')
+  sql(`update private.employee_notification_preferences set announcements=false where employee_id='${id(1)}';`)
+  check(announcementClaim(591).state,'suppressed','Recipient preferences still block optional work mail')
+  sql(`update private.employee_notification_preferences set announcements=true where employee_id='${id(1)}';update private.employee_accounts set disabled_at=now() where employee_id='${id(1)}';`)
+  check(announcementClaim(592).state,'suppressed','Disabled access still blocks work mail')
+  sql(`update private.employee_accounts set disabled_at=null where employee_id='${id(1)}';`)
+  seedJob(601,'schedule_published',102);resolveJob(601)
+  check(claim(601,1).state,'suppressed','Schedule preferences still block work mail')
+  sql(`update private.employee_notification_preferences set schedule_published=true where employee_id='${id(1)}';`)
+  seedJob(593,'schedule_published',102);resolveJob(593)
+  check(claim(593,1).workEmailApproved,true,'Eligible schedule publication can use work fallback')
+  seedJob(594,'automatic_clock_out_employee',104);resolveJob(594,'timekeeping')
+  check(claim(594,1,'timekeeping').workEmailApproved,true,'Eligible automatic clock-out notice can use work fallback')
+  sql(`update public.employees set role='supervisor' where id='${id(1)}';
+    insert into public.call_off_reports(id,shift_id,employee_id,replacement_needed) values('${id(802)}','${id(112)}','${id(6)}',true);`)
+  seedJob(602,'call_off_supervisor_alert',802);resolveJob(602)
+  check(claim(602,1).workEmailApproved,true,'Eligible supervisor call-off notice can use work fallback')
+  seedJob(603,'call_off_supervisor_alert',802);resolveJob(603)
+  sql(`update public.call_off_reports set resolved_at=now() where id='${id(802)}';update public.employees set role='guard' where id='${id(1)}';`)
+  check(claim(603,1).state,'suppressed','Resolved/source-ineligible supervisor notices remain blocked')
+  seedJob(595,'document_signature_required',109,1);resolveJob(595)
+  check(claim(595,1).state,'suppressed','HR signature notices never use work fallback')
+  sql(`update private.employee_notification_preferences set time_off_decision=true where employee_id='${id(1)}';`)
+  seedJob(596,'time_off_decision',103,1);resolveJob(596,'time_off')
+  check(claim(596,1,'time_off').state,'suppressed','Time-off decisions never use work fallback')
+  sql(`insert into public.support_ticket_notifications(id,ticket_id,recipient_employee_id,message_type,attempt_count,attempted_at) values('${id(597)}','${id(107)}','${id(1)}','support_ticket_opened',1,now());`)
+  resolveJob(597,'support');check(claim(597,1,'support').state,'suppressed','Ticket details never use work fallback')
+  sql(`insert into public.employee_notifications(id,recipient_employee_id) values('${id(109)}','${id(1)}');
+    insert into public.employee_notification_email_deliveries(id,notification_id,recipient_employee_id,attempt_count,attempted_at) values('${id(598)}','${id(109)}','${id(1)}',1,now());`)
+  resolveJob(598,'employee');check(claim(598,1,'employee').state,'suppressed','Direct employee messages never use work fallback')
+  sql(`insert into public.attendance_accountability_events(id,event_type,status,dispatch_notified_at) values
+    ('${id(981)}','call_off','reported',null),('${id(982)}','called_in_sick','reported',null),
+    ('${id(983)}','call_off','voided',null),('${id(984)}','call_off','reported',now()),('${id(985)}','other','reported',null);`)
+  check([981,982,983,984,985,986].map(dispatch),['t','t','f','f','f','f'],'Only fresh, unnotified, non-voided Sick or Call-off events get the Dispatch proof')
+  sql(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '50 milliseconds' where id;
+    insert into public.attendance_accountability_events(id,event_type) values('${id(987)}','call_off');
+    select pg_sleep(0.1);`)
+  check(announcementClaim(599).state,'suppressed','Expired activation suppresses a later queued work claim')
+  check(dispatch(987),'f','Expired activation stops an in-window Dispatch event')
+  sql(`update ${control} set work_email_since=statement_timestamp(),work_email_until=statement_timestamp()+interval '1 hour' where id;
+    insert into public.attendance_accountability_events(id,event_type) values('${id(988)}','call_off');`)
+  check(dispatch(988),'t','Fresh Dispatch event eligible before explicit rollback')
+  windowOff()
+  check(announcementClaim(600).state,'suppressed','Cleared window restores personal-first-only routing')
+  check(dispatch(988),'f','Same private rollback stops Dispatch')
+  setEmail('updated@example.test',null)
+
   sql(`insert into public.employees select ('22000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'active','guard' from generate_series(1,100000)n;
     insert into private.employee_contacts select id,'scale-'||id||'@example.test',null from public.employees where id::text like '22000000%';analyze public.employees;analyze private.employee_contacts;`)
   const statement=`select 1 from public.employees e join private.employee_contacts c on c.employee_id=e.id where e.status in('active','leave') and private.preferred_delivery_email(c.personal_email,c.company_email)='updated@example.test' and e.id<>'${id(1)}'`
@@ -276,5 +395,13 @@ try {
   sql('create index operational_email_current_address_idx on private.employee_contacts(private.preferred_delivery_email(personal_email,company_email));analyze private.employee_contacts;')
   const afterPlan=JSON.parse(sql(`explain(analyze,format json,timing off) ${statement}`))[0]
   check(JSON.stringify(afterPlan).includes('operational_email_current_address_idx'),true,'Canonical address ambiguity lookup uses tested expression index')
-  console.log(JSON.stringify({checks,passed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time']}}))
+  sql(`update private.employee_contacts set company_email='person.work@guardianshipsecurity.net' where employee_id='${id(1)}';analyze private.employee_contacts;`)
+  const workLookup=JSON.parse(sql(`explain (analyze,format json,timing off) select 1 from private.employee_contacts c join public.employees e on e.id=c.employee_id
+    where c.employee_id<>'${id(6)}' and e.status in('active','leave') and (
+      (lower(split_part(btrim(c.company_email),'@',2))='guardianshipsecurity.net' and lower(btrim(c.company_email))='person.work@guardianshipsecurity.net')
+      or (lower(split_part(btrim(c.personal_email),'@',2))='guardianshipsecurity.net' and lower(btrim(c.personal_email))='person.work@guardianshipsecurity.net'));`))[0]
+  for(const name of ['operational_work_email_personal_contact_idx','operational_work_email_company_contact_idx']) {
+    check(JSON.stringify(workLookup).includes(name),true,`Company ownership check uses ${name}`)
+  }
+  console.log(JSON.stringify({checks,passed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
 } catch(error) {failure=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError:failure})}

@@ -15,13 +15,32 @@ export interface OperationalEmailDeliveryResult {
 
 interface DeliveryDependencies {
   rpc: (name: string, parameters: Record<string, unknown>) => Promise<unknown>
-  send: (email: string) => Promise<void>
-  blocked: (email: string) => boolean
+  send: (email: string, approvedWorkRecipient?: string) => Promise<void>
+  blocked: (email: string, approvedWorkRecipient?: string) => boolean
 }
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const maximumRecipients = 10_000
+
+export function isCompanyWorkEmail(email: string): boolean {
+  return /^[^\s@]+@guardianshipsecurity\.net$/i.test(email)
+}
+
+function permitsCompanyFallback(lane: OperationalEmailLane, messageType: string): boolean {
+  return (lane === 'timekeeping' && messageType === 'automatic_clock_out_employee')
+    || (lane === 'general' && ['announcement_published', 'schedule_published', 'call_off_supervisor_alert'].includes(messageType))
+}
+
+export function companyWorkNotice(messageType: string, defaultWorkspaceUrl: string): { subject: string; text: string } {
+  const subject = ({
+    announcement_published: 'New announcement in SygShift',
+    schedule_published: 'New schedule available in SygShift',
+    call_off_supervisor_alert: 'Coverage alert in SygShift',
+    automatic_clock_out_employee: 'Time clock update in SygShift',
+  } as Record<string, string>)[messageType] ?? 'New notification in SygShift'
+  return { subject, text: `Open SygShift to read this notification securely.\n\n${defaultWorkspaceUrl}` }
+}
 
 function invalidProof(): never {
   throw new Error('The operational email delivery result could not be verified.')
@@ -64,11 +83,16 @@ export async function deliverOperationalEmailJob(
       || claimed.email !== claimed.email.trim().toLowerCase() || !emailPattern.test(claimed.email)) return invalidProof()
 
     const resultParameters = { ...recipientParameters, target_attempt_id: claimed.attemptId }
+    // Only a service-role claim for this already-validated job, attempt, and
+    // recipient may attest to the exact work address. Legacy claims fail closed.
+    const approvedWorkRecipient = claimed.workEmailApproved === true
+      && isCompanyWorkEmail(claimed.email) && permitsCompanyFallback(lane, job.messageType)
+      ? claimed.email : undefined
     let outcome: 'accepted' | 'unknown' | 'suppressed' = 'unknown'
-    if (dependencies.blocked(claimed.email)) outcome = 'suppressed'
+    if (dependencies.blocked(claimed.email, approvedWorkRecipient)) outcome = 'suppressed'
     else {
       try {
-        await dependencies.send(claimed.email)
+        await dependencies.send(claimed.email, approvedWorkRecipient)
         outcome = 'accepted'
       } catch {
         // A provider exception does not prove that handoff failed. Keep this

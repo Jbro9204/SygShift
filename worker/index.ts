@@ -43,7 +43,7 @@ import { buildSygSphereCommsUsageResponse } from './comms/usageContract'
 import { parseSygSphereCommsCommand } from '../shared/sygsphere-communications/v1/contract'
 import { isHrDocumentSourceVersionTimestamp, normalizeHrDocumentLibraryTimestamps } from './hrDocumentLibraryPayload'
 import { cancelEmployeePasswordSet, confirmEmployeePasswordSet, readEmployeePasswordSet, setEmployeePassword, type PasswordSetActor } from './adminPasswordSet'
-import { deferOperationalEmailJob, deliverOperationalEmailJob, type OperationalEmailLane } from './operationalEmailDelivery'
+import { companyWorkNotice, deferOperationalEmailJob, deliverOperationalEmailJob, isCompanyWorkEmail, type OperationalEmailLane } from './operationalEmailDelivery'
 
 export { ReportWorkloadCoordinator, ScheduledRuntimeCoordinator, TenantCommsDurableObject }
 
@@ -1078,8 +1078,10 @@ function blockedEmailDomains(environment: Environment): Set<string> {
   )
 }
 
-function isBlockedEmailRecipient(environment: Environment, recipient: string): boolean {
-  const domain = recipient.trim().toLowerCase().split('@').at(-1) ?? ''
+function isBlockedEmailRecipient(environment: Environment, recipient: string, approvedWorkRecipient?: string): boolean {
+  const normalized = recipient.trim().toLowerCase()
+  if (isCompanyWorkEmail(normalized)) return normalized !== approvedWorkRecipient
+  const domain = normalized.split('@').at(-1) ?? ''
   return blockedEmailDomains(environment).has(domain)
 }
 
@@ -1143,6 +1145,7 @@ async function sendAuditedEmail(
   replyTo?: string,
   rpc: RpcInvoker = callRpc,
   auditMode: EmailAuditMode = 'inline',
+  approvedWorkRecipient?: string,
 ): Promise<EmailDeliveryResult> {
   if (!environment.EMAIL) throw new ApiError('email_not_configured', 503, 'Cloudflare Email Sending is not configured for this Worker.')
   const fromEmail = environment.SYGSHIFT_EMAIL_FROM?.trim()
@@ -1154,7 +1157,7 @@ async function sendAuditedEmail(
   const result: EmailDeliveryResult = { failed: [], sent: [], suppressed: [] }
 
   for (const recipient of uniqueRecipients) {
-    if (isBlockedEmailRecipient(environment, recipient)) {
+    if (isBlockedEmailRecipient(environment, recipient, approvedWorkRecipient)) {
       result.suppressed.push(recipient)
       if (auditMode === 'inline') {
         await logEmailDelivery(environment, recipient, 'suppressed_blocked_domain', context, 'Suppressed — Blocked Domain', rpc)
@@ -8954,12 +8957,39 @@ async function handleAttendanceReportApi(request: Request, environment: Environm
       '<p>This alert was sent automatically so Dispatch can review coverage immediately.</p>',
     ].join('')
 
+    // The work-mail exception is limited to a new event returned by the
+    // authenticated attendance RPC, not a retry of an old call-off.
+    const workDispatchApproved = report.created === true
+      && await callRpc<boolean>(
+        { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
+        'service_can_send_work_dispatch_alert',
+        { target_event_id: report.id },
+        session.config.serviceRoleKey,
+        undefined,
+        AbortSignal.timeout(scheduledSupabaseTimeoutMs),
+      ).catch(() => false) === true
+    const dispatchMessage = workDispatchApproved
+      ? {
+        subject: 'SygShift coverage alert',
+        text: [
+          `${report.employeeName} reported an absence in SygShift.`,
+          `Date: ${formatDate(report.operationalDate)}`,
+          `Location: ${location}`,
+          `Shift: ${formatReportDateTime(report.startsAt, report.timeZone)} - ${formatReportDateTime(report.endsAt, report.timeZone)}`,
+          '',
+          `Open SygShift to review the report securely: ${defaultAppUrl}`,
+        ].join('\n'),
+      }
+      : { html, subject, text }
     const delivery = await sendAuditedEmail(
       environment,
       dispatchAlertEmail,
-      { html, subject, text },
+      dispatchMessage,
       { notificationType: 'attendance_call_off', relatedRecordId: report.id, relatedRecordType: 'attendance_accountability_event' },
       defaultSupportEmail,
+      callRpc,
+      'inline',
+      workDispatchApproved ? dispatchAlertEmail : undefined,
     )
     dispatchNotified = delivery.sent.length > 0
     dispatchError = delivery.suppressed.length > 0
@@ -9232,9 +9262,10 @@ async function processNotificationJobs(
         rpc: (name, parameters) => rpc<unknown>(
           { serviceRoleKey: config.serviceRoleKey, url: config.url }, name, parameters, config.serviceRoleKey,
         ),
-        blocked: (email) => isBlockedEmailRecipient(environment, email),
-        send: async (email) => {
-          const result = await sendAuditedEmail(environment, email, job.message, context, undefined, rpc, 'deferred')
+        blocked: (email, approvedWorkRecipient) => isBlockedEmailRecipient(environment, email, approvedWorkRecipient),
+        send: async (email, approvedWorkRecipient) => {
+          const message = approvedWorkRecipient && job.messageType ? companyWorkNotice(job.messageType, defaultAppUrl) : job.message
+          const result = await sendAuditedEmail(environment, email, message, context, undefined, rpc, 'deferred', approvedWorkRecipient)
           audit.sent.push(...result.sent)
           audit.suppressed.push(...result.suppressed)
           audit.failed.push(...result.failed.map((failure) => ({ ...failure, error: 'The operational email provider outcome is unknown.' })))

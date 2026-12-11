@@ -19,6 +19,7 @@ create table public.events(id uuid primary key,requires_armed boolean);
 create function public.has_valid_credential(uuid,text,date)returns boolean language sql stable as $$select true$$;
 create table public.shift_assignments(id uuid primary key,shift_id uuid,employee_id uuid,status text);
 create table public.call_off_reports(id uuid primary key,shift_id uuid,canceled_at timestamptz,resolved_at timestamptz,duplicate_of_call_off_report_id uuid,replacement_needed boolean,employee_id uuid);
+create table public.attendance_accountability_events(id uuid primary key,event_type text not null,status text not null default 'reported',dispatch_notified_at timestamptz,created_at timestamptz not null default clock_timestamp());
 create table public.timekeeping_operational_exceptions(id uuid primary key,employee_id uuid,shift_id uuid,scheduled_end_at timestamptz);
 create table public.time_off_requests(id uuid primary key,employee_id uuid,request_type text,starts_on date,ends_on date,status text);
 create table private.announcement_recipient_snapshots(announcement_id uuid,employee_id uuid,email_enabled boolean,primary key(announcement_id,employee_id));
