@@ -160,6 +160,7 @@ returns boolean language sql stable security definer set search_path='' as $$
     where employee.id = private.current_employee_id()
       and employee.status in ('active','leave')
       and announcement.audience_mode <> 'work_email_pilot'
+      and not exists(select 1 from private.sygshift_work_email_pilot p where p.announcement_id=announcement.id)
       and announcement.published_at is not null
       and announcement.published_at <= clock_timestamp()
       and (announcement.expires_at is null or announcement.expires_at > clock_timestamp())
@@ -182,16 +183,19 @@ $$;
 create or replace function private.operational_email_address(job jsonb,target_employee_id uuid)
 returns text language plpgsql stable security definer set search_path='' as $$
 declare result text; company_address text; kind text:=job->>'messageType'; announcement_type public.announcement_kind;
-  announcement_audience text; source_announcement_id uuid;
+  announcement_audience text; source_announcement_id uuid; is_pilot_receipt boolean;
 begin
   if not coalesce(private.operational_email_source_member(job,target_employee_id),false) then return null; end if;
   if kind='announcement_published' then
     source_announcement_id:=(job->>'aggregateId')::uuid;
+    select exists(select 1 from private.sygshift_work_email_pilot p where p.announcement_id=source_announcement_id) into is_pilot_receipt;
     select a.kind,a.audience_mode into announcement_type,announcement_audience from public.announcements a where a.id=source_announcement_id;
-    if announcement_audience='work_email_pilot' then
-      if job->>'lane'='general' and exists (
-        select 1 from private.sygshift_work_email_pilot p where p.announcement_id=source_announcement_id
-      ) then return private.sygshift_work_email_pilot_recipient(target_employee_id); end if;
+    -- The private receipt remains authoritative when the editable public
+    -- announcement no longer matches its pilot marker. Never fall through.
+    if is_pilot_receipt or announcement_audience='work_email_pilot' then
+      if is_pilot_receipt and announcement_audience='work_email_pilot' and job->>'lane'='general' then
+        return private.sygshift_work_email_pilot_recipient(target_employee_id);
+      end if;
       return null;
     end if;
   end if;
@@ -233,7 +237,8 @@ begin
     and not exists (
       select 1 from private.notification_outbox o join public.announcements a on a.id=o.aggregate_id
       where target_lane='general' and o.id=target_job_id and o.message_type='announcement_published'
-        and a.audience_mode='work_email_pilot'
+        and (a.audience_mode='work_email_pilot'
+          or exists(select 1 from private.sygshift_work_email_pilot p where p.announcement_id=a.id))
     );
 end $$;
 

@@ -1,7 +1,7 @@
 {
   "formatVersion": 2,
-  "capturedAt": "2026-12-11T23:44:05.979Z",
-  "ledgerSha256": "7da11bdac1776187f8007f45ca401d37577ec99cce68e678acd198c1a21261b5",
+  "capturedAt": "2026-12-11T23:51:12.141Z",
+  "ledgerSha256": "8a2c91fd6995316c718e46f3fa10256ecea4a9f09798347f56715211d6b0f660",
   "purpose": "Read-only cross-repository ownership and source-recovery evidence; does not authorize replay or rewrite migration history.",
   "identityAuthority": "SygShift owns the shared workforce identity boundary; Sygilant owns client identities and its application objects.",
   "checksumNote": "Exact statement-array checksums preserve NULL versus empty arrays. Whole-file source and ordered ledger statements have different envelopes. A matching name or version does not prove SQL equivalence.",
@@ -12699,15 +12699,15 @@
           "filename": "20261211235500_sygshift_work_email_delivery_pilot.sql",
           "version": "20261211235500",
           "name": "sygshift_work_email_delivery_pilot",
-          "normalizedSourceSha256": "7aa49cdbe2d65d35d34b69251532d02d04c35f1dfc3911dc8899f1c5fbfd4269",
-          "rawSourceSha256": "7aa49cdbe2d65d35d34b69251532d02d04c35f1dfc3911dc8899f1c5fbfd4269",
+          "normalizedSourceSha256": "04ee2144327db5739e25c3ab7fefbeb68443c11629450eec1161f295a3b9f3c3",
+          "rawSourceSha256": "04ee2144327db5739e25c3ab7fefbeb68443c11629450eec1161f295a3b9f3c3",
           "disposition": "requires-ledger-reconciliation"
         }
       ],
       "statementCount": 21,
       "statementArrayState": "array",
-      "statementArraySha256": "501cd96354e8c541da86529751512577e8821f48d6a32a151b28885a44a3e5d2",
-      "orderedStatementsSha256": "d0bba6c80a0fd7a5d1b3e04e4cb26b6ae78588186a86a7c31a91f53260a783e5",
+      "statementArraySha256": "57eeceaf46448c222c47f7905a0674652d4e0fae83c189a2ae80c292167db261",
+      "orderedStatementsSha256": "36cf3fcaf2f02bc8032705fee462e48960f7577de12103c9be643a1e8d273846",
       "recoveryStatus": "captured-exact-statement-array",
       "replayAuthorization": "none-no-bulk-push"
     },
@@ -17074,8 +17074,8 @@
       "filename": "20261211235500_sygshift_work_email_delivery_pilot.sql",
       "version": "20261211235500",
       "name": "sygshift_work_email_delivery_pilot",
-      "normalizedSourceSha256": "7aa49cdbe2d65d35d34b69251532d02d04c35f1dfc3911dc8899f1c5fbfd4269",
-      "rawSourceSha256": "7aa49cdbe2d65d35d34b69251532d02d04c35f1dfc3911dc8899f1c5fbfd4269",
+      "normalizedSourceSha256": "04ee2144327db5739e25c3ab7fefbeb68443c11629450eec1161f295a3b9f3c3",
+      "rawSourceSha256": "04ee2144327db5739e25c3ab7fefbeb68443c11629450eec1161f295a3b9f3c3",
       "disposition": "applied-identity-source-checksum-review-required"
     },
     {

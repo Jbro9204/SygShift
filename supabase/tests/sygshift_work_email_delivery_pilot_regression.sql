@@ -147,6 +147,36 @@ begin
   assert exists(select 1 from private.audit_events where table_name='sygshift_work_email_pilot'
     and new_record->>'announcement_id'=pilot.announcement_id::text),'Audited run receipt exists';
 
+  begin
+    update public.announcements set audience_mode='roles' where id=pilot.announcement_id;
+    update private.operational_email_delivery_control set guarded_enabled=false,legacy_pause_until=null where id;
+    assert not private.operational_email_claim_allowed('general',queued.id),
+      'A changed public marker cannot make the legacy claimant accept a privately bound pilot';
+    update private.operational_email_delivery_control set guarded_enabled=true where id;
+
+    update private.notification_outbox set attempt_count=1,attempted_at=clock_timestamp() where id=queued.id;
+    perform public.service_resolve_operational_email_recipients(queued.id,'general');
+    claimed:=public.service_claim_operational_email_recipient(queued.id,'general',pilot.participant_employee_id);
+    assert claimed->>'state'='suppressed' and not claimed ? 'email',
+      'An edited pilot must not fall through to an ordinary personal-address claim';
+
+    delete from private.announcement_recipient_snapshots where announcement_id=pilot.announcement_id;
+    assert not (select private.announcement_visible_to_current_user(a) from public.announcements a where a.id=pilot.announcement_id),
+      'An edited pilot stays hidden even without snapshots for the role-visibility fallback';
+
+    -- Restore the untouched pilot for the ordinary successful-claim checks.
+    raise exception using errcode='P0220',message='Roll back isolated marker mutation';
+  exception when sqlstate 'P0220' then null;
+  end;
+
+  insert into public.announcements(id,kind,audience_mode,delivery_channels) values
+    ('23000000-0000-4000-8000-000000000101','general','work_email_pilot',array['email']::text[]);
+  insert into private.announcement_recipient_snapshots(announcement_id,employee_id,email_enabled)
+  values ('23000000-0000-4000-8000-000000000101',pilot.participant_employee_id,true);
+  assert private.operational_email_address(jsonb_build_object('aggregateId','23000000-0000-4000-8000-000000000101',
+    'messageType','announcement_published','lane','general'),pilot.participant_employee_id) is null,
+    'A pilot marker alone cannot authorize routing without its private receipt';
+
   update private.operational_email_delivery_control set guarded_enabled=false,legacy_pause_until=null where id;
   assert not private.operational_email_claim_allowed('general',queued.id),'The legacy role-expanding claimant cannot claim an unprocessed pilot';
   update private.operational_email_delivery_control set guarded_enabled=true where id;
