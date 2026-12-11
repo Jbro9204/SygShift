@@ -235,7 +235,7 @@ export function HrisDocumentsPage() {
           </section>
 
           <section className="hr-documents-inventory">
-            <div className="hr-documents-inventory__summary"><span><strong>{ordinaryRecords.length}</strong> records on this page</span><span>Page {workspace.pagination.totalCount === 0 ? 0 : workspace.pagination.page} of {workspace.pagination.totalPages}</span></div>
+            <div className="hr-documents-inventory__summary"><span><strong>{ordinaryRecords.length}</strong> {ordinaryRecords.length === 1 ? 'record' : 'records'} on this page</span><span>Page {workspace.pagination.totalCount === 0 ? 0 : workspace.pagination.page} of {workspace.pagination.totalPages}</span></div>
             {ordinaryRecords.length === 0 ? (
               <DataStatePanel icon={Search} title={filters.employeeId ? `No documents filed to ${focusedEmployeeName}` : 'No saved records on this page'}><p>{filters.employeeId ? 'Use Add document to place the first file on this employee record.' : 'Try another page, clear the search, or choose another record owner or filing area.'}</p></DataStatePanel>
             ) : (
