@@ -493,7 +493,28 @@ try {
   assert.equal((pilotMigration.match(/^commit;$/gmu) ?? []).length, 1)
   const pilotSetup = enqueueSource.slice(enqueueStart, enqueueEnd + 3) + '\n' + pilotMigration.replace(/^begin;$|^commit;$/gmu, '')
   const pilotRegression = read('supabase/tests/sygshift_work_email_delivery_pilot_regression.sql')
-  sql(`begin;\n${pilotRegression.replace('-- INSTALL REVIEWED PILOT SQL HERE', () => pilotSetup)}\nrollback;`)
+  const pilotFixture = pilotRegression.replace('-- INSTALL REVIEWED PILOT SQL HERE', () => pilotSetup)
+  sql(`begin;\n${pilotFixture}\nrollback;`)
   check(sql("select to_regclass('private.sygshift_work_email_pilot') is null"), 't', 'Pilot regression rolled back all fixture changes')
-  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
+
+  const workFirstMigration = read('supabase/migrations/20261212004300_operational_work_email_first.sql')
+  assert.equal((workFirstMigration.match(/^begin;$/gmu) ?? []).length, 1)
+  assert.equal((workFirstMigration.match(/^commit;$/gmu) ?? []).length, 1)
+  const workFirstSetup = workFirstMigration.replace(/^begin;$|^commit;$/gmu, '')
+  const workFirstDrift = spawnSync(join(bin,'psql'+extension), connection, {
+    input: `begin;\n${pilotFixture}\nalter function private.operational_email_address(jsonb,uuid) set search_path='public';\n${workFirstSetup}\nrollback;`,
+    encoding:'utf8',env:environment,windowsHide:true,
+  })
+  check(workFirstDrift.status !== 0 && workFirstDrift.stderr.includes('Operational work-first recipient resolver dependency drift'), true,
+    'Work-first migration refuses to replace an altered pilot resolver')
+  const workFirstRegression = read('supabase/tests/operational_work_email_first_regression.sql')
+  const workFirstPostflight = read('supabase/tests/operational_work_email_first_postflight.sql').replace(/^begin read only;$|^rollback;$/gmu, '')
+  const pilotCancellation = '  update private.sygshift_work_email_pilot set canceled_at=clock_timestamp() where id;'
+  const cancellationIndex = pilotFixture.indexOf(pilotCancellation)
+  assert.ok(cancellationIndex >= 0 && cancellationIndex === pilotFixture.lastIndexOf(pilotCancellation))
+  const activePilotFixture = pilotFixture.slice(0, cancellationIndex) + 'end $$;\n'
+  const workFirstResult = sql(`begin;\n${activePilotFixture}\n${workFirstSetup}\n${workFirstPostflight}\n${workFirstRegression}\nrollback;`)
+  check(workFirstResult.endsWith('|f'), true, 'Work-first postflight confirms inactive install')
+  check(sql("select to_regprocedure('private.guard_operational_work_first_cutoff()') is null"), 't', 'Work-first regression rolled back all fixture changes')
+  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,workFirstPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
 } catch(error) {failure=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError:failure})}

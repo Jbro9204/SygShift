@@ -1,0 +1,9 @@
+# 12/11/2026 — Prefer work email for operational notices
+
+Eligible new announcements, schedule publications, supervisor call-off alerts, and automatic clock-out notices can use an assigned, validated work address before the existing personal delivery route. A missing or ineligible work address falls back to the existing delivery route. Older jobs retain their previous address priority. Audience checks, opt-outs, delivery receipts, the fixed Dispatch route, and the one-run pilot rules are preserved. Account and protected notification types keep their current routing.
+
+The production roster comparison verified 11 active SygShift employees against enabled Entra members and active Exchange user mailboxes. Nine blank company email fields were filled through the protected User Accounts form. The 32 other active or on-leave roster entries had no verified work mailbox in this comparison.
+
+Migration `20261212004300` installs inactive. The existing private audited control holds the new-job cutoff. Activate it only under the current guarded work-email policy, using a fresh cutoff and recording the reason. Clearing the cutoff restores the earlier address priority while leaving the underlying work-email fallback available. Disabling the guard, replacing its window, or ending continuous delivery also clears the cutoff.
+
+The isolated PostgreSQL suite passed 193 harness checks and the integrated SQL assertions. Coverage includes inactive installation, cutoff and role constraints, previous and new jobs, recipient eligibility and opt-outs, pilot isolation, prior provider outcomes, and rollback. The release procedure requires the exact main quality checks, reviewed migration ledger, and the read-only `supabase/tests/operational_work_email_first_postflight.sql` before and after activation. This is a database-only release.
