@@ -136,7 +136,7 @@ function withClearMaintenanceStatus(
   })
 }
 
-function operationalDeliveryFixture(job: { id: string; aggregateId: string; messageType: string; recipients: string[]; workEmailApproved?: unknown }, onFinalize?: () => void) {
+function operationalDeliveryFixture(job: { id: string; aggregateId: string; messageType: string; recipients: string[]; workEmailApproved?: unknown; workEmailScope?: unknown }, onFinalize?: () => void) {
   let state = 'send'
   return (input: RequestInfo | URL, init?: RequestInit): Response | null => {
     const name = String(input).split('/rpc/')[1]
@@ -146,7 +146,7 @@ function operationalDeliveryFixture(job: { id: string; aggregateId: string; mess
     const proof = { jobId: job.id, lane: body.target_lane, messageType: job.messageType, aggregateId: job.aggregateId }
     let payload: Record<string, unknown>
     if (name === 'service_resolve_operational_email_recipients') payload = { ...proof, recipientEmployeeIds: [employeeId] }
-    else if (name === 'service_claim_operational_email_recipient') payload = { ...proof, employeeId, state, attemptId: '60000000-0000-4000-8000-000000000001', email: job.recipients[0].toLowerCase(), workEmailApproved: job.workEmailApproved }
+    else if (name === 'service_claim_operational_email_recipient') payload = { ...proof, employeeId, state, attemptId: '60000000-0000-4000-8000-000000000001', email: job.recipients[0].toLowerCase(), workEmailApproved: job.workEmailApproved, workEmailScope: job.workEmailScope }
     else if (name === 'service_record_operational_email_recipient_result') {
       state = body.target_outcome === 'accepted' ? 'accepted' : body.target_outcome === 'suppressed' ? 'suppressed' : 'held'
       payload = { ...proof, employeeId, state }
@@ -1610,16 +1610,23 @@ describe('Cloudflare Worker boundary', () => {
     { lane: 'time_off', messageType: 'time_off_decision', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
     { lane: 'support', messageType: 'ticket_created', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
     { lane: 'employee', messageType: 'direct_employee_notification', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'employee', messageType: 'direct_employee_notification', proof: true, scope: 'sygtasks', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
+    { lane: 'employee', messageType: 'direct_employee_notification', proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'employee', messageType: 'direct_employee_notification', proof: false, scope: 'sygtasks', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'support', messageType: 'support_ticket_message', proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
+    { lane: 'support', messageType: 'support_ticket_message', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'support', messageType: 'ticket_created', proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
+    { lane: 'general', messageType: 'announcement_published', proof: true, scope: 'operational', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
     { lane: 'timekeeping', messageType: 'automatic_clock_out_employee', proof: true, recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
     { lane: 'general', messageType: 'schedule_published', proof: true, recipient: 'employee@personal.example', send: true, linkOnly: false },
     { lane: 'general', messageType: 'schedule_published', proof: true, recipient: 'employee@another-blocked.example', send: false, linkOnly: false, blockOverride: 'another-blocked.example' },
-  ])('enforces work-boundary proof for $messageType ($lane, $proof, $recipient)', async ({ lane, messageType, proof, recipient, send, linkOnly, blockOverride }) => {
+  ])('enforces work-boundary proof for $messageType ($lane, $proof, $recipient, $scope)', async ({ lane, messageType, proof, recipient, send, linkOnly, blockOverride, scope }) => {
     const job = {
       id: '20000000-0000-4000-8000-000000000002', aggregateId: '30000000-0000-4000-8000-000000000002',
       messageType, recipients: ['untrusted-batch-address@personal.example'],
       message: { subject: 'Ordinary notice', text: 'Protected operational detail' },
     }
-    const operational = operationalDeliveryFixture({ ...job, recipients: [recipient], workEmailApproved: proof })
+    const operational = operationalDeliveryFixture({ ...job, recipients: [recipient], workEmailApproved: proof, workEmailScope: scope })
     const emailSend = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('fetch', withClearMaintenanceStatus(async (input, init) => {
       const exact = operational(input, init)

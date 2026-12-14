@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/14/2026 - Work-first system notices
+
+- Prepared a separately activated cutoff for stricter routing of operational notices, SygTasks and routine support mail. See `docs/changelogs/CHANGELOG_2026-12-14_SYSTEM_WORK_EMAIL_FIRST.md`.
+
 ## 12/11/2026 - Temporary system mail to work addresses
 
 - Prepared a bounded, off-by-default route for new eligible operational notices to company addresses. Older messages, HR forms, credential delivery, and other existing mail routing are unchanged. See `docs/changelogs/CHANGELOG_2026-12-11_TEMPORARY_OPERATIONAL_WORK_EMAIL.md`.

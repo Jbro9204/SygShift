@@ -516,5 +516,24 @@ try {
   const workFirstResult = sql(`begin;\n${activePilotFixture}\n${workFirstSetup}\n${workFirstPostflight}\n${workFirstRegression}\nrollback;`)
   check(workFirstResult.endsWith('|f'), true, 'Work-first postflight confirms inactive install')
   check(sql("select to_regprocedure('private.guard_operational_work_first_cutoff()') is null"), 't', 'Work-first regression rolled back all fixture changes')
-  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,workFirstPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
+  const systemMigration = read('supabase/migrations/20261214193000_system_work_email_first.sql')
+  assert.equal((systemMigration.match(/^begin;$/gmu) ?? []).length, 1)
+  assert.equal((systemMigration.match(/^commit;$/gmu) ?? []).length, 1)
+  const systemSetup = systemMigration.replace(/^begin;$|^commit;$/gmu, '')
+  const systemPostflight = read('supabase/tests/system_work_email_first_postflight.sql').replace(/^begin read only;$|^rollback;$/gmu, '')
+  const systemRegression = read('supabase/tests/system_work_email_first_regression.sql')
+  const previous = [activePilotFixture, workFirstSetup, workFirstRegression].join('\n')
+  const systemDrift = spawnSync(join(bin,'psql'+extension),connection,{
+    input: `begin;\n${previous}\nalter function private.operational_work_email_for_job(jsonb,uuid,text) set search_path='public';\n${systemSetup}\nrollback;`,
+    encoding:'utf8',env:environment,windowsHide:true,
+  })
+  check(systemDrift.status !== 0 && systemDrift.stderr.includes('System work email dependency drift'), true,
+    'System work routing rejects changed validator privileges')
+  const rehearsal = ['begin;', previous, systemSetup, systemPostflight, systemRegression, systemPostflight, 'rollback;'].join('\n')
+  assert.equal((rehearsal.match(/^begin;$/gimu) ?? []).length, 1)
+  assert.equal((rehearsal.match(/^commit;$/gimu) ?? []).length, 0)
+  assert.equal((rehearsal.match(/^rollback;$/gimu) ?? []).length, 1)
+  check(sql(rehearsal).split(/\r?\n/u).map(row => row.split('|').at(-1)), ['f','t'], 'System work mail installs inactive and passes scoped activation checks')
+  check(sql("select to_regprocedure('private.system_work_email_scope(jsonb,uuid)') is null"), 't', 'System routing rehearsal rolled back')
+  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,workFirstPassed:true,systemWorkFirstPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
 } catch(error) {failure=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError:failure})}

@@ -120,7 +120,7 @@ PostgreSQL is the final authorization boundary. Roles are Guard, Supervisor, and
 - A call-off queues a supervisor alert but does not claim delivery. A supervisor with MFA must review it and publish the replacement opening.
 - Publishing a replacement opening cancels the original assignment, opens the shift, creates the announcement, and queues qualified delivery atomically.
 - Notification records distinguish queued, attempted, delivered, and failed states. The interface must never describe a queued message as sent.
-- Employee email routing is personal-first. Database queues exclude the temporarily blocked `@guardianshipsecurity.net` domain, and the Worker independently suppresses that domain before the provider is called.
+- Guarded operational mail uses the current employee contact at claim time. After the strict cutoff, announcements, schedule publications, supervisor call-off alerts, automatic clock-outs, SygTasks and routine support events use work first and personal only when work is absent. Source-specific database authorization and an independent Worker check keep the company-domain block on other mail. Protected and direct manual mail keep their existing routing.
 
 ## Login password recovery
 
@@ -188,7 +188,7 @@ PostgreSQL is the final authorization boundary. Roles are Guard, Supervisor, and
 - Reminder definitions and recipient occurrences are private server-authoritative records tied to one task. A reminder fires once; an alarm remains active until its recipient stops, snoozes, completes the task when authorized, or the task/reminder lifecycle cancels it. Opening the task does not silence the alarm.
 - Employees may create private reminders for themselves. Authorized task editors may target the task's current assignees. Recipient expansion, active-account checks, task access, deduplication, cancellation and due-date recalculation are enforced in PostgreSQL rather than trusted to the browser.
 - Relative reminders follow the current task due date. Task completion, cancellation, archive, assignment removal, or loss of eligible account access cancels future occurrences without deleting audit history.
-- The scheduled Worker claims due occurrences with bounded, skip-locked service processing. It creates one SygTasks notification per occurrence, optionally queues the approved personal-first email route, and sends only a private Realtime invalidation signal.
+- The scheduled Worker claims due occurrences with bounded, skip-locked service processing. It creates one SygTasks notification per occurrence, optionally queues guarded employee email, and sends only a private Realtime invalidation signal.
 - The SygTasks launcher owns a badge independent from SygSphere. A visible authorized shell displays the active alarm and uses a one-tab lease so multiple tabs do not overlap audio. Each cycle plays the complete custom sound, waits exactly three seconds, and repeats until a terminating lifecycle action; background or closed-browser delivery remains subject to browser and device notification behavior.
 - Device sound preferences separate task-alarm volume from ordinary login and notification volume. Scheduling or receiving an active alarm automatically enables nonzero alarm audio on that device, subject to the browser's audio permission. Server acknowledgment and snooze persist across sessions and devices; opening a task neither silences the browser nor records a false acknowledgment.
 

@@ -27,7 +27,16 @@ export function isCompanyWorkEmail(email: string): boolean {
   return /^[^\s@]+@guardianshipsecurity\.net$/i.test(email)
 }
 
-function permitsCompanyFallback(lane: OperationalEmailLane, messageType: string): boolean {
+function permitsCompanyDelivery(lane: OperationalEmailLane, messageType: string, scope: unknown): boolean {
+  // The employee queue also carries manual campaigns and protected HR
+  // notices. Only the source classification on the exact claim is trusted.
+  if (lane === 'employee') return scope === 'sygtasks' && messageType === 'direct_employee_notification'
+  if (lane === 'support') {
+    return scope === 'support' && [
+      'support_ticket_opened', 'support_ticket_message', 'support_ticket_status', 'support_ticket_assigned',
+    ].includes(messageType)
+  }
+  if (scope !== undefined && scope !== 'operational') return false
   return (lane === 'timekeeping' && messageType === 'automatic_clock_out_employee')
     || (lane === 'general' && ['announcement_published', 'schedule_published', 'call_off_supervisor_alert'].includes(messageType))
 }
@@ -86,7 +95,7 @@ export async function deliverOperationalEmailJob(
     // Only a service-role claim for this already-validated job, attempt, and
     // recipient may attest to the exact work address. Legacy claims fail closed.
     const approvedWorkRecipient = claimed.workEmailApproved === true
-      && isCompanyWorkEmail(claimed.email) && permitsCompanyFallback(lane, job.messageType)
+      && isCompanyWorkEmail(claimed.email) && permitsCompanyDelivery(lane, job.messageType, claimed.workEmailScope)
       ? claimed.email : undefined
     const blocked = approvedWorkRecipient
       ? dependencies.blocked(claimed.email, approvedWorkRecipient)

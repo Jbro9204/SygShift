@@ -220,7 +220,7 @@ Trust model:
 ### Notifications and announcements
 
 - Queued, attempted, delivered, and failed are different states. Never label a queued email as sent.
-- Prefer a valid personal employee email for every delivery. Until the company-domain block is formally removed, do not send to `@guardianshipsecurity.net`; enforce this in recipient selection and again at the Worker provider boundary.
+- For new routine system notices after the `system_work_first_since` cutoff, use the assigned, validated work mailbox. Only a missing work address allows personal delivery. Do not redirect a rejected address, failed attempt, or uncertain result. Keep the company-domain block in the database and Worker except for explicitly approved per-recipient claims and the separate fixed Dispatch route. See `docs/changelogs/CHANGELOG_2026-12-14_SYSTEM_WORK_EMAIL_FIRST.md`.
 - Login-instruction delivery eligibility must be checked before creating an account or resetting a temporary password.
 - Onboarding uses two separate messages: one Welcome email and exactly one Login Instructions email. The login message is either standard or MFA setup—not both.
 - MFA onboarding language must use the same effective-access calculation as the authenticated session: base system role, assigned access roles, and person-specific MFA-sensitive permission grants.
