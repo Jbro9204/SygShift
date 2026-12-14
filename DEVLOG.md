@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/14/2026 - Inline email logo
+
+- Prepared SygShift's transparent logo for inline delivery with a responsive email header and login details. Older emails retain the public image. See `docs/changelogs/CHANGELOG_2026-12-14_SYGSHIFT_INLINE_EMAIL_LOGO.md`.
+
 ## 12/14/2026 - Work-first system notices
 
 - Prepared a separately activated cutoff for stricter routing of operational notices, SygTasks and routine support mail. See `docs/changelogs/CHANGELOG_2026-12-14_SYSTEM_WORK_EMAIL_FIRST.md`.

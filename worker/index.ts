@@ -11,6 +11,7 @@ import {
 } from '@simplewebauthn/server'
 import { strFromU8, unzipSync } from 'fflate'
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
+import { emailLogoId, inlineEmailLogo } from './emailLogo'
 import { deliverPushBatch, validPushHook } from './webPush'
 import { handleSphereFiles } from './sygsphereFiles'
 import { handleSharedIdentityRequest } from './sharedIdentity'
@@ -1166,6 +1167,7 @@ async function sendAuditedEmail(
     }
     try {
       await environment.EMAIL.send({
+        attachments: [inlineEmailLogo()],
         from: { email: fromEmail, name: environment.SYGSHIFT_EMAIL_FROM_NAME?.trim() || 'SygShift' },
         html: brandedEmailHtml(message, environment.SYGSHIFT_PUBLIC_APP_URL),
         replyTo,
@@ -7186,7 +7188,7 @@ export function buildLoginInstructionsEmail(
           <p style="margin:0 0 8px; font-size:17px; font-weight:800;">Before you begin</p>
           <p style="margin:0;">Install <strong>Microsoft Authenticator</strong> or <strong>Google Authenticator</strong> on your phone. The six-digit verification code is generated inside the authenticator app. It is <strong>not</strong> sent by email or text message.</p>
         </div>
-        <table role="presentation" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin:18px 0; width:100%; max-width:520px;">
+        <table role="presentation" class="login-details" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin:18px 0; width:100%; max-width:520px; table-layout:fixed;">
           <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">SygShift</td><td style="padding:10px 12px; border:1px solid #e4ddcf;"><a href="${safeUrl}">${safeUrl}</a></td></tr>
           <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Username</td><td style="padding:10px 12px; border:1px solid #e4ddcf;">${safeUsername}</td></tr>
           <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Temporary password</td><td style="padding:10px 12px; border:1px solid #e4ddcf; font-family:Consolas, Menlo, monospace;">${safePassword}</td></tr>
@@ -7229,7 +7231,7 @@ export function buildLoginInstructionsEmail(
     html: `
       <p>Hello ${safeFirstName},</p>
       <p>Your SygShift account is ready.</p>
-      <table role="presentation" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin:18px 0; width:100%; max-width:520px;">
+      <table role="presentation" class="login-details" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin:18px 0; width:100%; max-width:520px; table-layout:fixed;">
         <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">SygShift</td><td style="padding:10px 12px; border:1px solid #e4ddcf;"><a href="${safeUrl}">${safeUrl}</a></td></tr>
         <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Username</td><td style="padding:10px 12px; border:1px solid #e4ddcf;">${safeUsername}</td></tr>
         <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Temporary password</td><td style="padding:10px 12px; border:1px solid #e4ddcf; font-family:Consolas, Menlo, monospace;">${safePassword}</td></tr>
@@ -8812,33 +8814,40 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
   const normalizedAppUrl = appUrl.replace(/\/+$/, '')
   const body = message.html?.trim() || textToHtml(message.text)
   const title = escapeHtml(message.subject)
-  const logoUrl = `${normalizedAppUrl}/brand/sygshift-email-logo.png`
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en" xmlns:o="urn:schemas-microsoft-com:office:office">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="x-apple-disable-message-reformatting">
+    <meta name="color-scheme" content="light only">
+    <meta name="supported-color-schemes" content="light only">
     <title>${title}</title>
+    <!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
+    <style>
+      @media only screen and (max-width:480px) {
+        .login-details td { display:block!important; box-sizing:border-box!important; width:100%!important; }
+        .email-action { width:100%!important; }
+      }
+    </style>
   </head>
   <body style="margin:0; padding:0; background:#f3f0ea; color:#1b1814; font-family:Arial, Helvetica, sans-serif; -webkit-text-size-adjust:100%;">
-    <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent;">
+    <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent; mso-hide:all;">
       ${escapeHtml(message.text).slice(0, 180)}
     </div>
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; background:#f3f0ea;">
       <tr>
         <td align="center" style="padding:22px 12px 64px;">
+          <!--[if mso]><table role="presentation" width="640" cellspacing="0" cellpadding="0" border="0"><tr><td><![endif]-->
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%; max-width:640px; border-collapse:collapse; table-layout:fixed;">
             <tr>
-              <td align="center" style="padding:24px 18px 20px; background-color:#070706; background-image:linear-gradient(135deg, #171511 0%, #080706 42%, #242018 43%, #0b0a08 64%, #15130f 100%); border-radius:16px 16px 0 0; border-bottom:3px solid #d6b15f;">
-                <img src="${logoUrl}" width="280" height="222" alt="SygShift" style="display:block; width:280px; max-width:88%; height:auto; margin:0 auto; border:0;">
-                <div style="margin-top:14px; color:#d6b15f; font-size:11px; line-height:1.4; letter-spacing:1.8px; text-transform:uppercase; font-weight:800; text-align:center;">
-                  Smart schedules. Stronger coverage.
-                </div>
+              <td align="center" bgcolor="#101113" style="padding:16px 18px; background-color:#101113; border-radius:16px 16px 0 0; border-bottom:3px solid #d6b15f;">
+                <img src="cid:${emailLogoId}" width="280" height="222" alt="SygShift" style="display:block; width:280px; max-width:100%; height:auto; margin:0 auto; border:0; color:#e3c870; font-size:24px; font-weight:bold;">
               </td>
             </tr>
             <tr>
-              <td style="padding:26px 22px 10px; background:#fffdf8; border-left:1px solid #e4ddcf; border-right:1px solid #e4ddcf; word-break:break-word;">
+              <td style="padding:26px 22px 10px; background:#fffdf8; border-left:1px solid #e4ddcf; border-right:1px solid #e4ddcf; word-break:break-word; overflow-wrap:anywhere;">
                 <div style="color:#7b5a1e; font-size:12px; line-height:1.4; letter-spacing:1.5px; text-transform:uppercase; font-weight:800;">
                   SygShift notification
                 </div>
@@ -8852,9 +8861,13 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
             </tr>
             <tr>
               <td style="padding:18px 22px 52px; background:#fffdf8; border-left:1px solid #e4ddcf; border-right:1px solid #e4ddcf; border-bottom:1px solid #e4ddcf; border-radius:0 0 16px 16px;">
-                <a href="${normalizedAppUrl}" style="display:inline-block; padding:12px 18px; color:#11100e; background:#d6b15f; border-radius:10px; font-size:15px; line-height:1; font-weight:800; text-decoration:none;">
-                  Open SygShift
-                </a>
+                <table role="presentation" class="email-action" cellspacing="0" cellpadding="0" border="0">
+                  <tr><td align="center" bgcolor="#0b1a1d" style="background-color:#0b1a1d; border-radius:6px; mso-padding-alt:15px 20px;">
+                    <a href="${escapeHtml(normalizedAppUrl)}" style="display:block; padding:15px 20px; color:#ffffff; font-size:15px; line-height:18px; font-weight:700; text-decoration:none;">
+                      Open SygShift
+                    </a>
+                  </td></tr>
+                </table>
                 <p style="margin:18px 0 0; color:#6d665c; font-size:13px; line-height:1.5;">
                   This operational message was sent by SygShift for Sygilant scheduling and workforce coordination.
                 </p>
@@ -8862,6 +8875,7 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
               </td>
             </tr>
           </table>
+          <!--[if mso]></td></tr></table><![endif]-->
         </td>
       </tr>
     </table>

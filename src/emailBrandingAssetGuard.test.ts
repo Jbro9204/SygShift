@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { inlineEmailLogo } from '../worker/emailLogo'
 
 const emailLogoPath = '/brand/sygshift-email-logo.png'
 const readPublicFile = (relativePath: string) => readFileSync(resolve('public', relativePath))
@@ -36,6 +37,15 @@ describe('public email brand asset', () => {
     expect(image.toString('ascii', 12, 16)).toBe('IHDR')
     expect(image.readUInt32BE(16)).toBe(560)
     expect(image.readUInt32BE(20)).toBe(443)
+    expect(image[25]).toBe(6) // PNG truecolor with alpha
     expect(image.length).toBeLessThan(160 * 1024)
+  })
+
+  it('embeds the public artwork without sharing a mutable buffer between sends', () => {
+    const first = inlineEmailLogo()
+    new Uint8Array(first.content).fill(0)
+    const next = inlineEmailLogo()
+    expect(next.content).not.toBe(first.content)
+    expect(readPublicFile(emailLogoPath.slice(1)).equals(new Uint8Array(next.content))).toBe(true)
   })
 })

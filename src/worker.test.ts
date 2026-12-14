@@ -14,6 +14,22 @@ import worker, {
 
 const sourceCommit = 'a'.repeat(40)
 
+function expectInlineLogo(message: Parameters<SendEmail['send']>[0]) {
+  expect(message.attachments).toHaveLength(1)
+  const logo = message.attachments![0]
+  expect(logo).toMatchObject({
+    contentId: 'sygshift-logo@sygilant.us',
+    disposition: 'inline',
+    filename: 'sygshift.png',
+    type: 'image/png',
+  })
+  expect(createHash('sha256').update(new Uint8Array(logo.content)).digest('hex'))
+    .toBe('3a6d92210d5595d9961284e4885a1b81c9ac704338a2710737b95efc5c25281c')
+  const document = new DOMParser().parseFromString(message.html!, 'text/html')
+  expect(Array.from(document.images, (image) => image.getAttribute('src'))).toEqual([`cid:${logo.contentId}`])
+  expect(message.text).not.toContain('cid:')
+}
+
 function healthyScheduledRuntimeSnapshot() {
   return {
     consecutiveFailures: 0,
@@ -775,6 +791,7 @@ describe('Cloudflare Worker boundary', () => {
     expect(send).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(send.mock.calls[0]?.[0]).toMatchObject({ to: 'employee@example.com' })
+    expectInlineLogo(send.mock.calls[0][0])
     vi.unstubAllGlobals()
   })
 
@@ -1045,6 +1062,7 @@ describe('Cloudflare Worker boundary', () => {
     expect(send.mock.calls[0]?.[0].html).toContain('https://app.sygilant.us/password-recovery#token_hash=aaaaaaaa')
     expect(send.mock.calls[0]?.[0].html).not.toContain('example.supabase.co/auth/v1/verify')
     expect(send.mock.calls[0]?.[0].html).toContain('We received a request')
+    expectInlineLogo(send.mock.calls[0][0])
     const fingerprintBytes = await crypto.subtle.digest(
       'SHA-256',
       new TextEncoder().encode(`password-reset-request:sygilant:${bridge.fingerprint}`),
@@ -2310,6 +2328,7 @@ describe('Cloudflare Worker boundary', () => {
 
     await expect(Promise.all(scheduledWork)).resolves.toBeDefined()
     expect(emailSend).toHaveBeenCalledTimes(1)
+    expectInlineLogo(emailSend.mock.calls[0][0])
     const calledUrls = fetchMock.mock.calls.map(([input]) => String(input))
     const callIndex = (rpc: string) => calledUrls.findIndex((url) => url.includes(`/rpc/${rpc}`))
     expect(callIndex('service_run_timekeeping_automation')).toBeGreaterThanOrEqual(0)
@@ -2839,10 +2858,14 @@ describe('Cloudflare Worker boundary', () => {
       text: 'A shift is available.\nPlease review it.',
     }, 'https://shift.sygilant.us/')
 
-    expect(html).toContain('https://shift.sygilant.us/brand/sygshift-email-logo.png')
+    expect(html).toContain('src="cid:sygshift-logo@sygilant.us"')
+    expect(html).not.toContain('sygshift-email-logo.png')
+    expect(html).toContain('href="https://shift.sygilant.us"')
     expect(html).toContain('width="280" height="222" alt="SygShift"')
     expect(html).toContain('align="center"')
-    expect(html).toContain('background-image:linear-gradient')
+    expect(html).toContain('bgcolor="#101113"')
+    expect(html).toContain('<o:PixelsPerInch>96</o:PixelsPerInch>')
+    expect(html).toContain('max-width:100%; height:auto;')
     expect(html).toContain('SygShift notification')
     expect(html).toContain('Open SygShift')
     expect(html).toContain('A shift is available.<br>Please review it.')
@@ -2895,6 +2918,7 @@ describe('Cloudflare Worker boundary', () => {
     expect(message.text).not.toContain('Authenticator')
     expect(message.text).not.toContain('multi-factor')
     expect(message.html).not.toContain('Authenticator')
+    expect(message.html).toContain('class="login-details"')
   })
 
   it('builds authenticator setup instructions only for employees whose effective access requires MFA', () => {
@@ -2917,6 +2941,7 @@ describe('Cloudflare Worker boundary', () => {
     expect(message.text).toContain('Do not scan it with your regular phone camera.')
     expect(message.text).toContain('use your phone’s app switcher')
     expect(message.html).toContain('Start Authenticator Setup')
+    expect(message.html).toContain('class="login-details"')
     expect(message.html).toContain('mailto:jbrown@guardianshipsecurity.net')
   })
 })

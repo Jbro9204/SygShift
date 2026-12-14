@@ -88,8 +88,20 @@ declare module 'cloudflare:workers' {
   }
 }
 
+declare module '*.png?inline' {
+  const dataUrl: string
+  export default dataUrl
+}
+
 interface SendEmail {
   send(message: {
+    attachments?: {
+      content: ArrayBuffer
+      contentId: string
+      disposition: 'inline'
+      filename: string
+      type: 'image/png'
+    }[]
     to: string | string[]
     from: { email: string, name?: string }
     replyTo?: string
