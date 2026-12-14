@@ -8,3 +8,8 @@
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
   X-Robots-Tag: noindex, nofollow, noarchive
+
+# This public PNG is embedded by email clients on other origins.
+/brand/sygshift-email-logo.png
+  ! Cross-Origin-Resource-Policy
+  Cross-Origin-Resource-Policy: cross-origin

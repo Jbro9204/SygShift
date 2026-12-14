@@ -2840,6 +2840,7 @@ describe('Cloudflare Worker boundary', () => {
     }, 'https://shift.sygilant.us/')
 
     expect(html).toContain('https://shift.sygilant.us/brand/sygshift-email-logo.png')
+    expect(html).toContain('width="280" height="222" alt="SygShift"')
     expect(html).toContain('align="center"')
     expect(html).toContain('background-image:linear-gradient')
     expect(html).toContain('SygShift notification')
