@@ -1620,7 +1620,10 @@ describe('Cloudflare Worker boundary', () => {
     vi.unstubAllGlobals()
   })
 
-  it.each([
+  it.each<{
+    lane: string; messageType: string; proof: unknown; scope?: string; recipient: string
+    send: boolean; linkOnly: boolean; blockOverride?: string
+  }>([
     { lane: 'general', messageType: 'schedule_published', proof: true, recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
     { lane: 'general', messageType: 'schedule_published', proof: undefined, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false, blockOverride: 'another-blocked.example' },
     { lane: 'general', messageType: 'schedule_published', proof: 'true', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
@@ -1631,7 +1634,11 @@ describe('Cloudflare Worker boundary', () => {
     { lane: 'employee', messageType: 'direct_employee_notification', proof: true, scope: 'sygtasks', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
     { lane: 'employee', messageType: 'direct_employee_notification', proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
     { lane: 'employee', messageType: 'direct_employee_notification', proof: false, scope: 'sygtasks', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
-    { lane: 'support', messageType: 'support_ticket_message', proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
+    ...['opened', 'received', 'queue_alert', 'message', 'status', 'assigned'].flatMap(event => [
+      { lane: 'support', messageType: 'support_ticket_' + event, proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
+      { lane: 'support', messageType: 'support_ticket_' + event, proof: undefined, scope: undefined, recipient: 'employee@personal.example', send: true, linkOnly: true },
+    ]),
+    { lane: 'support', messageType: 'support_ticket_assigned', proof: true, scope: 'sygtasks', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
     { lane: 'support', messageType: 'support_ticket_message', proof: true, recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
     { lane: 'support', messageType: 'ticket_created', proof: true, scope: 'support', recipient: 'employee@guardianshipsecurity.net', send: false, linkOnly: false },
     { lane: 'general', messageType: 'announcement_published', proof: true, scope: 'operational', recipient: 'employee@guardianshipsecurity.net', send: true, linkOnly: true },
@@ -1642,7 +1649,16 @@ describe('Cloudflare Worker boundary', () => {
     const job = {
       id: '20000000-0000-4000-8000-000000000002', aggregateId: '30000000-0000-4000-8000-000000000002',
       messageType, recipients: ['untrusted-batch-address@personal.example'],
-      message: { subject: 'Ordinary notice', text: 'Protected operational detail' },
+      message: {
+        subject: 'Ordinary notice', text: 'Protected operational detail',
+        ...(lane === 'support' ? {
+          html: '<p>Protected HTML</p><a href="https://untrusted.invalid">Open</a>',
+          supportTicket: {
+            ticketNumber: messageType === 'support_ticket_queue_alert' ? 'TKT-123456\nPrivate' : 'TKT-123456',
+            subject: 'Private employee', preview: 'Private HR reply', link: 'https://untrusted.invalid',
+          },
+        } : {}),
+      },
     }
     const operational = operationalDeliveryFixture({ ...job, recipients: [recipient], workEmailApproved: proof, workEmailScope: scope })
     const emailSend = vi.fn().mockResolvedValue(undefined)
@@ -1671,7 +1687,19 @@ describe('Cloudflare Worker boundary', () => {
         delivered: send ? [job.id] : [], suppressed: send ? [] : [job.id], failed: [], held: [],
       })
       expect(emailSend).toHaveBeenCalledTimes(send ? 1 : 0)
-      if (send) {
+      if (send && lane === 'support') {
+        const url = 'https://sygilant.us/support?ticket=' + job.aggregateId
+        const mail = emailSend.mock.calls[0][0] as { to: string; subject: string; html: string; text: string; attachments: { contentId: string }[] }
+        expect(mail.to).toBe(recipient)
+        expect(mail.subject).toBe((messageType === 'support_ticket_queue_alert' ? '' : '[TKT-123456] ') + 'Sygilant ticket update')
+        expect(mail.text).toBe('Sign in to Sygilant to review this ticket.\n\n' + url)
+        expect(mail.attachments.map(attachment => attachment.contentId)).toEqual(['sygshift-logo@sygilant.us'])
+        expect([...mail.html.matchAll(/href="([^"]+)"/g)].map(match => match[1])).toEqual([url])
+        expect(mail.html).toContain('Open ticket in Sygilant')
+        expect(mail.html).toContain('cid:sygshift-logo@sygilant.us')
+        expect(mail.html).toContain('class="email-action"')
+        expect(mail.subject + mail.text + mail.html).not.toMatch(/Protected|Private|Ordinary notice|untrusted|Open SygShift|app\.sygilant\.us/i)
+      } else if (send) {
         expect(emailSend).toHaveBeenCalledWith(expect.objectContaining({
           to: recipient,
           text: expect.stringContaining(linkOnly ? 'Open SygShift to read this notification securely.' : job.message.text),

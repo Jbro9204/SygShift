@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/16/2026 - Protected ticket email routing
+
+- Use the exact native Sygilant ticket link and generic copy for work and personal delivery. See `docs/changelogs/CHANGELOG_2026-12-16_SECURE_TICKET_MAIL.md` for tests, paired release and rollback boundaries.
+
 ## 12/16/2026 - Learning migration ownership
 
 - Include Sygilant's separate learning SQL in release inventory checks without adding it to the replay chain. See `docs/changelogs/CHANGELOG_2026-12-16_LEARNING_MIGRATION_OWNERSHIP.md`.

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { deferOperationalEmailJob, deliverOperationalEmailJob, type OperationalEmailLane } from '../worker/operationalEmailDelivery'
+import { deferOperationalEmailJob, deliverOperationalEmailJob, supportTicketNotice, ticketAction, type OperationalEmailLane } from '../worker/operationalEmailDelivery'
 
 const job = { id: '10000000-0000-4000-8000-000000000001', aggregateId: '20000000-0000-4000-8000-000000000001', messageType: 'announcement_published' }
 const employeeA = '30000000-0000-4000-8000-000000000001'
@@ -45,6 +45,25 @@ function ledger(ids = [employeeA], selectedLane: OperationalEmailLane = lane) {
 }
 
 describe('operational email delivery recipient boundary', () => {
+  it('builds a generic ticket link from only a valid, single ticket identifier', () => {
+    for (const id of [undefined, '', 'https://untrusted.invalid', job.aggregateId + '&ticket=' + employeeA]) {
+      expect(() => supportTicketNotice(id, 'TKT-123456')).toThrow('could not be verified')
+    }
+    const notice = supportTicketNotice(job.aggregateId, undefined)
+    expect(notice[ticketAction]).toBe('https://sygilant.us/support?ticket=' + job.aggregateId)
+    expect(notice.subject).toBe('Sygilant ticket update')
+  })
+
+  it('never sends a link when a support claim does not match the exact ticket', async () => {
+    const ticket = { ...job, messageType: 'support_ticket_received' }
+    const dependencies = ledger([employeeA], 'support')
+    dependencies.rpc.mockResolvedValueOnce(proof({ messageType: ticket.messageType, recipientEmployeeIds: [employeeA] }, 'support'))
+      .mockResolvedValueOnce(proof({ messageType: ticket.messageType, aggregateId: employeeB, employeeId: employeeA,
+        state: 'send', attemptId: attempt, email: 'employee@example.test' }, 'support'))
+    await expect(deliverOperationalEmailJob(ticket, 'support', dependencies)).rejects.toThrow('could not be verified')
+    expect(dependencies.send).not.toHaveBeenCalled()
+  })
+
   it.each(['delivered', 'suppressed', 'held', 'deferred'] as const)('retains the exact authoritative %s result when deferring an uncertain job', async (status) => {
     const rpc = vi.fn().mockResolvedValue(proof({ status }))
     expect(await deferOperationalEmailJob(job, lane, rpc)).toBe(status)

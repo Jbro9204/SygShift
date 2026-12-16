@@ -34,6 +34,7 @@ function permitsCompanyDelivery(lane: OperationalEmailLane, messageType: string,
   if (lane === 'support') {
     return scope === 'support' && [
       'support_ticket_opened', 'support_ticket_message', 'support_ticket_status', 'support_ticket_assigned',
+      'support_ticket_queue_alert', 'support_ticket_received',
     ].includes(messageType)
   }
   if (scope !== undefined && scope !== 'operational') return false
@@ -49,6 +50,24 @@ export function companyWorkNotice(messageType: string, defaultWorkspaceUrl: stri
     automatic_clock_out_employee: 'Time clock update in SygShift',
   } as Record<string, string>)[messageType] ?? 'New notification in SygShift'
   return { subject, text: `Open SygShift to read this notification securely.\n\n${defaultWorkspaceUrl}` }
+}
+
+// The database may still supply an older, detailed payload. Neither a personal
+// address nor an older job may expose that payload, including the inbox preview.
+// A JSON message cannot supply this symbol or override the branded action URL.
+export const ticketAction = Symbol('ticketAction')
+
+export function supportTicketNotice(id: string | undefined, number: unknown) {
+  if (typeof id !== 'string' || !uuidPattern.test(id)) return invalidProof()
+  const url = 'https://sygilant.us/support?ticket=' + id.toLowerCase()
+  const prefix = typeof number === 'string' && /^TKT-[0-9]{6}$/.test(number) ? '[' + number + '] ' : ''
+  const instruction = 'Sign in to Sygilant to review this ticket.'
+  return {
+    subject: prefix + 'Sygilant ticket update',
+    text: instruction + '\n\n' + url,
+    html: '<p>' + instruction + '</p>',
+    [ticketAction]: url,
+  }
 }
 
 function invalidProof(): never {

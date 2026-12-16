@@ -44,7 +44,7 @@ import { buildSygSphereCommsUsageResponse } from './comms/usageContract'
 import { parseSygSphereCommsCommand } from '../shared/sygsphere-communications/v1/contract'
 import { isHrDocumentSourceVersionTimestamp, normalizeHrDocumentLibraryTimestamps } from './hrDocumentLibraryPayload'
 import { cancelEmployeePasswordSet, confirmEmployeePasswordSet, readEmployeePasswordSet, setEmployeePassword, type PasswordSetActor } from './adminPasswordSet'
-import { companyWorkNotice, deferOperationalEmailJob, deliverOperationalEmailJob, isCompanyWorkEmail, type OperationalEmailLane } from './operationalEmailDelivery'
+import { companyWorkNotice, deferOperationalEmailJob, deliverOperationalEmailJob, isCompanyWorkEmail, supportTicketNotice, ticketAction, type OperationalEmailLane } from './operationalEmailDelivery'
 
 export { ReportWorkloadCoordinator, ScheduledRuntimeCoordinator, TenantCommsDurableObject }
 
@@ -438,6 +438,8 @@ interface NotificationJob {
     subject: string
     text: string
     html?: string
+    supportTicket?: { ticketNumber?: unknown }
+    [ticketAction]?: string
   }
 }
 
@@ -8811,7 +8813,8 @@ function attendanceEventLabel(eventType: AttendanceReportPayload['eventType']): 
 }
 
 export function brandedEmailHtml(message: NotificationJob['message'], appUrl = defaultAppUrl): string {
-  const normalizedAppUrl = appUrl.replace(/\/+$/, '')
+  const ticketUrl = message[ticketAction]
+  const normalizedAppUrl = ticketUrl ?? appUrl.replace(/\/+$/, '')
   const body = message.html?.trim() || textToHtml(message.text)
   const title = escapeHtml(message.subject)
 
@@ -8834,7 +8837,7 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
   </head>
   <body style="margin:0; padding:0; background:#f3f0ea; color:#1b1814; font-family:Arial, Helvetica, sans-serif; -webkit-text-size-adjust:100%;">
     <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent; mso-hide:all;">
-      ${escapeHtml(message.text).slice(0, 180)}
+      ${escapeHtml(ticketUrl ? message.text.split('\n')[0] : message.text).slice(0, 180)}
     </div>
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; background:#f3f0ea;">
       <tr>
@@ -8849,7 +8852,7 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
             <tr>
               <td style="padding:26px 22px 10px; background:#fffdf8; border-left:1px solid #e4ddcf; border-right:1px solid #e4ddcf; word-break:break-word; overflow-wrap:anywhere;">
                 <div style="color:#7b5a1e; font-size:12px; line-height:1.4; letter-spacing:1.5px; text-transform:uppercase; font-weight:800;">
-                  SygShift notification
+                  ${ticketUrl ? 'Sygilant Requests Center' : 'SygShift notification'}
                 </div>
                 <h1 style="margin:8px 0 18px; color:#181511; font-size:26px; line-height:1.18; font-weight:800; letter-spacing:-0.02em;">
                   ${title}
@@ -8864,12 +8867,12 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
                 <table role="presentation" class="email-action" cellspacing="0" cellpadding="0" border="0">
                   <tr><td align="center" bgcolor="#0b1a1d" style="background-color:#0b1a1d; border-radius:6px; mso-padding-alt:15px 20px;">
                     <a href="${escapeHtml(normalizedAppUrl)}" style="display:block; padding:15px 20px; color:#ffffff; font-size:15px; line-height:18px; font-weight:700; text-decoration:none;">
-                      Open SygShift
+                      ${ticketUrl ? 'Open ticket in Sygilant' : 'Open SygShift'}
                     </a>
                   </td></tr>
                 </table>
                 <p style="margin:18px 0 0; color:#6d665c; font-size:13px; line-height:1.5;">
-                  This operational message was sent by SygShift for Sygilant scheduling and workforce coordination.
+                  ${ticketUrl ? 'Ticket details are available only after sign-in. Please reply in Sygilant.' : 'This operational message was sent by SygShift for Sygilant scheduling and workforce coordination.'}
                 </p>
                 <div style="height:24px; line-height:24px; font-size:24px;">&nbsp;</div>
               </td>
@@ -9270,6 +9273,7 @@ async function processNotificationJobs(
     if (!job.message || typeof job.message.subject !== 'string' || typeof job.message.text !== 'string') {
       throw new Error('The operational email content could not be verified.')
     }
+    const ticketNotice = lane === 'support' ? supportTicketNotice(job.aggregateId, job.message.supportTicket?.ticketNumber) : null
     const audit: EmailDeliveryResult = { failed: [], sent: [], suppressed: [] }
     try {
       return await deliverOperationalEmailJob(job, lane, {
@@ -9278,7 +9282,7 @@ async function processNotificationJobs(
         ),
         blocked: (email, approvedWorkRecipient) => isBlockedEmailRecipient(environment, email, approvedWorkRecipient),
         send: async (email, approvedWorkRecipient) => {
-          const message = approvedWorkRecipient && job.messageType ? companyWorkNotice(job.messageType, defaultAppUrl) : job.message
+          const message = ticketNotice ?? (approvedWorkRecipient && job.messageType ? companyWorkNotice(job.messageType, defaultAppUrl) : job.message)
           const result = await sendAuditedEmail(environment, email, message, context, undefined, rpc, 'deferred', approvedWorkRecipient)
           audit.sent.push(...result.sent)
           audit.suppressed.push(...result.suppressed)
