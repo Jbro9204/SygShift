@@ -150,18 +150,45 @@ test('the audit recognizes separately governed hosted HR SQL as a Sygilant ownin
   ])
 })
 
-test('only Sygilant scans the exact canonical HR directory without traversing other folders', (t) => {
+test('canonical learning ownership detects changed or removed SQL without authorizing replay', (t) => {
+  const root = scanFixture(t)
+  const folder = join(root, 'supabase', 'canonical-learning', 'migrations')
+  mkdirSync(folder, { recursive: true })
+  const file = join(folder, '55_renewal.sql')
+  const rows = [{ version: '55', name: 'renewal', statements: ['select 1'] }]
+  const scan = () => manifest(rows, readSourceTree(root, 'Sygilant'))
+  writeFileSync(file, 'select 1;\n')
+  const reviewed = scan()
+  const [entry] = reviewed.entries
+  assert.equal(entry.owner, 'Sygilant')
+  assert.equal(entry.sourceMatch, 'exact-version-and-name')
+  assert.equal(entry.sourceCandidates[0].path, file)
+  assert.equal(entry.replayAuthorization, 'none-no-bulk-push')
+  assert.equal(verifyOwnershipBaseline(scan(), reviewed).accepted, true)
+  writeFileSync(file, 'select 2;\n')
+  assert.deepEqual(verifyOwnershipBaseline(scan(), reviewed).driftErrors, [
+    'Owning-source checksum changed: Sygilant/55_renewal.sql',
+  ])
+  rmSync(file)
+  assert.ok(verifyOwnershipBaseline(scan(), reviewed).driftErrors.includes('Owning source removed: Sygilant/55_renewal.sql'))
+})
+
+test('only Sygilant scans the exact canonical HR and learning directories without traversing other folders', (t) => {
   const root = scanFixture(t)
   for (const [directory, file] of [
     ['migrations', '11_one.sql'],
     ['guided-hr-canonical', '22_canonical.sql'],
     ['guided-hr-canonical/nested', '33_nested.sql'],
     ['other-shared-sql', '44_unreviewed.sql'],
+    ['canonical-learning/migrations', '55_renewal.sql'],
+    ['canonical-learning', '66_unreviewed.sql'],
+    ['canonical-learning/migrations/nested', '77_nested.sql'],
+    ['canonical-learning/tests', '88_test.sql'],
   ]) {
     const folder = join(root, 'supabase', directory)
     mkdirSync(folder, { recursive: true })
     writeFileSync(join(folder, file), 'select 1;\n')
   }
   assert.deepEqual(readSourceTree(root, 'SygShift').map(({ filename }) => filename), ['11_one.sql'])
-  assert.deepEqual(readSourceTree(root, 'Sygilant').map(({ filename }) => filename), ['11_one.sql', '22_canonical.sql'])
+  assert.deepEqual(readSourceTree(root, 'Sygilant').map(({ filename }) => filename), ['11_one.sql', '22_canonical.sql', '55_renewal.sql'])
 })

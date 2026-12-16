@@ -12,12 +12,13 @@ export function readSourceTree(root, owner) {
   const migrations = join(supabase, 'migrations')
   const files = readdirSync(migrations).map((file) => ({ folder: migrations, file }))
   if (owner === 'Sygilant') {
-    // Audit separately governed shared HR sources without adding them to the CLI replay chain.
-    const canonicalHr = join(supabase, 'guided-hr-canonical')
-    try {
-      files.push(...readdirSync(canonicalHr).map((file) => ({ folder: canonicalHr, file })))
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error
+    // Audit canonical HR and learning SQL without adding it to the CLI replay chain.
+    for (const folder of [join(supabase, 'guided-hr-canonical'), join(supabase, 'canonical-learning', 'migrations')]) {
+      try {
+        files.push(...readdirSync(folder).map((file) => ({ folder, file })))
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
     }
   }
   return files.filter(({ file }) => file.endsWith('.sql')).map(({ folder, file }) => {

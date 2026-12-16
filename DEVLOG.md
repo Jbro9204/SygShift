@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/16/2026 - Learning migration ownership
+
+- Include Sygilant's separate learning SQL in release inventory checks without adding it to the replay chain. See `docs/changelogs/CHANGELOG_2026-12-16_LEARNING_MIGRATION_OWNERSHIP.md`.
+
 ## 12/16/2026 - Action Center training renewals
 
 - Prepared a protected handoff for dated or interactive assignments to My Learning in Sygilant. Existing undated training keeps its SygShift review workflow. See `docs/changelogs/CHANGELOG_2026-12-16_ACTION_CENTER_LEARNING.md` for verification and release dependencies.
