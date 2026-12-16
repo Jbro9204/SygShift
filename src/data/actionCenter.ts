@@ -21,6 +21,8 @@ const trainingActionSchema = z.object({
   id: z.string().uuid(),
   courseId: z.string().uuid(),
   versionId: z.string().uuid(),
+  cycleOn: z.iso.date().nullish(),
+  interactive: z.boolean().nullish(),
   version: z.number().int().positive(),
   title: z.string(),
   description: z.string().nullable(),
@@ -204,7 +206,7 @@ const reportRecordSchema = z.object({
 const complianceReportSchema = z.object({
   serverTimestamp: z.string(),
   announcements: z.array(reportRecordSchema),
-  training: z.array(reportRecordSchema),
+  training: z.array(reportRecordSchema.extend({ cycleOn: z.iso.date().nullish() })),
   schedules: z.array(reportRecordSchema),
 })
 
@@ -391,8 +393,15 @@ function csvValue(value: unknown): string {
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
+// Cycle dates are calendar days, not instants in the viewer's time zone.
+export function trainingCalendarDate(day: string): string {
+  return day.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3/$1')
+}
+
 export function trainingComplianceCsv(report: EmployeeActionComplianceReport): string {
+  const includeCycles = report.training.some(record => record.cycleOn)
   const header = ['Employee', 'Training', 'Version', 'Assigned', 'Due', 'Completed', 'Status', 'Acknowledgment']
+  if (includeCycles) header.push('Cycle start')
   const rows = report.training.map((record) => [
     record.employeeName,
     record.title,
@@ -402,6 +411,7 @@ export function trainingComplianceCsv(report: EmployeeActionComplianceReport): s
     record.completedAt,
     record.status,
     record.attestation,
+    ...(includeCycles ? [record.cycleOn ? trainingCalendarDate(record.cycleOn) : ''] : []),
   ])
   return [header, ...rows].map((row) => row.map(csvValue).join(',')).join('\n')
 }

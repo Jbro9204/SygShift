@@ -29,6 +29,7 @@ import {
   getTrainingCatalog,
   markEmployeeActionViewed,
   publishTrainingVersion,
+  trainingCalendarDate,
   trainingComplianceCsv,
   type EmployeeActionCenter,
   type EmployeeActionHistoryItem,
@@ -138,6 +139,10 @@ function CorrectiveActionItems({ items, onOpen }: { items: EmployeeCorrectiveAct
   )
 }
 
+function opensInMyLearning(item: TrainingAction) {
+  return Boolean(item.cycleOn || item.interactive)
+}
+
 function TrainingMaterial({ item }: { item: TrainingAction }) {
   if (!item.contentUrl) return null
   const protectedMatch = item.contentUrl.match(/^\/api\/v1\/training\/documents\/([0-9a-f-]{36})$/i)
@@ -206,24 +211,35 @@ function EmployeeActions({ data, busyId, emptyCopy, onOpen, onComplete, showEmpt
         <section className="panel action-section">
           <div className="section-heading"><div><p className="eyebrow">Training</p><h2>Assigned training</h2></div></div>
           <div className="action-item-list">
-            {data.training.map((item) => (
-              <article className="action-item" key={item.id} onClick={() => onOpen('training', item.id)}>
-                <div className="action-item__icon"><BookOpenCheck aria-hidden="true" size={22} /></div>
-                <div className="action-item__body">
-                  <div className="action-item__title"><h3>{item.title}</h3><ActionStatus status={item.status} /></div>
-                  {item.description ? <p>{item.description}</p> : null}
-                  {item.instructions ? <div className="action-instructions">{item.instructions}</div> : null}
-                  <small>Version {item.version} · Effective {formatDate(item.effectiveOn)} · Due {formatDate(item.dueAt)}</small>
-                  <TrainingMaterial item={item} />
-                </div>
-                <button className="primary-action" disabled={busyId === item.id} onClick={(event) => {
-                  event.stopPropagation()
-                  onComplete('training', item.id, 'I completed and reviewed this training.')
-                }} type="button">
-                  {busyId === item.id ? 'Saving…' : 'I completed and reviewed this training.'}
-                </button>
-              </article>
-            ))}
+            {data.training.map((item) => {
+              const inLearning = opensInMyLearning(item)
+              return (
+                <article className="action-item action-item--training" key={item.id} onClick={inLearning ? undefined : () => onOpen('training', item.id)}>
+                  <div className="action-item__icon"><BookOpenCheck aria-hidden="true" size={22} /></div>
+                  <div className="action-item__body">
+                    <div className="action-item__title"><h3>{item.title}</h3><ActionStatus status={item.status} /></div>
+                    {item.description ? <p>{item.description}</p> : null}
+                    {inLearning ? <p>Open My Learning and select this course to continue.</p>
+                      : item.instructions ? <div className="action-instructions">{item.instructions}</div> : null}
+                    <small>
+                      Version {item.version} · {item.cycleOn ? 'Cycle ' + trainingCalendarDate(item.cycleOn) : 'Effective ' + trainingCalendarDate(item.effectiveOn)}
+                      {' · '}{item.dueAt ? 'Due ' + formatDate(item.dueAt) : 'No due date'}
+                    </small>
+                    {!inLearning ? <TrainingMaterial item={item} /> : null}
+                  </div>
+                  {inLearning ? (
+                    <a className="primary-action" href="https://sygilant.us/hr/learning" target="_blank" rel="noopener noreferrer" aria-label={`Open in Sygilant: ${item.title} (new tab)`}>
+                      Open in Sygilant <ExternalLink aria-hidden="true" size={16} />
+                    </a>
+                  ) : <button className="primary-action" disabled={busyId === item.id} onClick={(event) => {
+                    event.stopPropagation()
+                    onComplete('training', item.id, 'I completed and reviewed this training.')
+                  }} type="button">
+                    {busyId === item.id ? 'Saving…' : 'I completed and reviewed this training.'}
+                  </button>}
+                </article>
+              )
+            })}
           </div>
         </section>
       ) : null}
@@ -323,6 +339,7 @@ function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
   const [selected, setSelected] = useState<EmployeeActionHistoryItem | null>(null)
   const historyQuery = useQuery({
     queryKey: ['employee-action-history', page, pageSize, search, actionType, status, fromDate, throughDate, scope],
+    refetchOnMount: 'always',
     queryFn: () => getEmployeeActionHistory({ page, pageSize, search, actionType, status, fromDate, throughDate, scope }),
   })
   const updateFilter = (callback: () => void) => { callback(); setPage(1) }
@@ -453,13 +470,20 @@ export function ActionCenterPage() {
   const [hrCompletionNote, setHrCompletionNote] = useState('')
   const [hrTaskError, setHrTaskError] = useState<string | null>(null)
   const sessionQuery = useQuery({ queryKey: ['session-context'], queryFn: getSessionContext, enabled: isSupabaseConfigured })
-  const actionQuery = useQuery({ queryKey: ['employee-action-center'], queryFn: getEmployeeActionCenter, enabled: isSupabaseConfigured && sessionQuery.isSuccess })
+  const actionQuery = useQuery({
+    queryKey: ['employee-action-center'], queryFn: getEmployeeActionCenter, enabled: isSupabaseConfigured && sessionQuery.isSuccess,
+    // A second tab may have completed a course even inside our normal 30-second cache window.
+    refetchOnWindowFocus: query => query.state.data?.training.some(opensInMyLearning) ? 'always' : false,
+  })
   const hrTasksQuery = useQuery({ queryKey: ['hr-automation-actions'], queryFn: getMyHrAutomationTasks, enabled: isSupabaseConfigured && sessionQuery.isSuccess })
   const correctiveQuery = useQuery({ queryKey: ['my-guided-corrective-actions'], queryFn: getMyGuidedCorrectiveActions, enabled: isSupabaseConfigured && sessionQuery.isSuccess })
   const canManage = Boolean(sessionQuery.data?.permissions.includes('training.manage'))
   const canReport = Boolean(sessionQuery.data?.permissions.some((permission) => ['training.export', 'schedule.acknowledgments.manage', 'announcements.acknowledgments.manage'].includes(permission)))
   const canViewTeamHistory = Boolean(sessionQuery.data?.hasMfa && sessionQuery.data.permissions.some((permission) => ['announcements.acknowledgments.manage', 'training.manage', 'schedule.acknowledgments.manage', 'hr.automation.manage'].includes(permission)))
-  const reportQuery = useQuery({ queryKey: ['employee-action-report'], queryFn: getEmployeeActionComplianceReport, enabled: isSupabaseConfigured && canReport })
+  const reportQuery = useQuery({
+    queryKey: ['employee-action-report'], queryFn: getEmployeeActionComplianceReport, enabled: isSupabaseConfigured && canReport,
+    refetchOnWindowFocus: actionQuery.data?.training.some(opensInMyLearning) ? 'always' : false,
+  })
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const mutation = useMutation({

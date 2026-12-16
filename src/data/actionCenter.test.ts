@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   completeEmployeeAction,
   getEmployeeActionCenter,
+  getEmployeeActionComplianceReport,
   getEmployeeActionHistory,
   getRequiredActionCheckpoint,
   getRequiredActionCheckpointReport,
@@ -82,6 +83,36 @@ describe('employee action-center data contracts', () => {
     expect(result.summary).toEqual({ announcementCount: 1, scheduleCount: 1, trainingCount: 1 })
     expect(result.schedules[0].shifts[0].siteCode).toBe('ADMIN')
     expect(result.training[0].version).toBe(3)
+  })
+
+  it('preserves a renewal cycle and interactive flag without reinterpreting a legacy assignment', async () => {
+    const task = actionCenter.training[0]
+    rpc.mockResolvedValue({ data: {
+      ...actionCenter, training: [task, { ...task, cycleOn: '2026-12-16', interactive: true }],
+    }, error: null })
+    const { training } = await getEmployeeActionCenter()
+    expect(training[0]).toEqual(task)
+    expect(training[1]).toMatchObject({ cycleOn: '2026-12-16', interactive: true })
+    for (const invalid of [{ cycleOn: '2026-02-29' }, { interactive: 'false' }]) {
+      rpc.mockResolvedValue({ data: { ...actionCenter, training: [{ ...task, ...invalid }] }, error: null })
+      await expect(getEmployeeActionCenter()).rejects.toThrow()
+    }
+  })
+
+  it('includes the calendar cycle on mixed reports and leaves legacy-only exports unchanged', async () => {
+    const record = {
+      id: '20000000-0000-4000-8000-000000000001',
+      employeeId: '30000000-0000-4000-8000-000000000001',
+      employeeName: 'Test Guard', title: 'Annual review', version: 1, status: 'completed',
+    }
+    const report = { serverTimestamp: actionCenter.serverTimestamp, announcements: [], schedules: [] }
+    rpc.mockResolvedValue({ data: { ...report, training: [record, { ...record, cycleOn: '2027-01-01' }] }, error: null })
+    const rows = trainingComplianceCsv(await getEmployeeActionComplianceReport()).split('\n')
+    expect(rows[0]).toMatch(/Acknowledgment,Cycle start$/)
+    expect(rows[1]).toMatch(/completed,,$/)
+    expect(rows[2]).toMatch(/completed,,01\/01\/2027$/)
+    rpc.mockResolvedValue({ data: { ...report, training: [{ ...record, cycleOn: null }] }, error: null })
+    expect(trainingComplianceCsv(await getEmployeeActionComplianceReport())).not.toContain('Cycle start')
   })
 
   it('sends an explicit attestation when completing training', async () => {

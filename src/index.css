@@ -135,6 +135,8 @@ select:focus-visible,
 .action-item__icon { align-items: center; background: light-dark(#f8ecd5, #342817); border-radius: 12px; color: light-dark(#8b5b08, #e0b65a); display: flex; height: 44px; justify-content: center; width: 44px; }
 .action-item__title { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .action-item__title h3 { margin: 0; }
+.action-item--training .action-item__body { min-width: 0; overflow-wrap: anywhere; }
+.action-item--training .action-item__title { flex-wrap: wrap; gap: 8px; }
 .action-item__body > p { white-space: pre-wrap; }
 .action-item__body small { color: var(--muted, light-dark(#6d665c, #b9b2a7)); display: block; margin: 10px 0; }
 .action-status { border: 1px solid light-dark(#d8c9ad, #806026); border-radius: 999px; color: light-dark(#684714, #e0b65a); font-size: .75rem; font-weight: 800; padding: 4px 9px; text-transform: capitalize; white-space: nowrap; }
@@ -315,6 +317,8 @@ select:focus-visible,
 }
 
 @media (max-width: 520px) {
+  .action-item--training { gap: 12px; grid-template-columns: minmax(0, 1fr); padding: 16px 8px; }
+  .action-item--training .action-item__icon { display: none; }
   .action-history-filters { grid-template-columns: 1fr; }
   .action-history-search { grid-column: auto; }
   .action-history-list article { grid-template-columns: 1fr; }
