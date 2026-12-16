@@ -7,3 +7,5 @@ Paired Sygilant migrations 20261216170722 and 20261216170723 protect the destina
 12 pre-fix test failures reproduced. 192 focused tests, lint and type check passed, including fake-provider work and personal messages, single trusted links, suppression, protected claim validation and CID artwork. No real messages sent by testing.
 
 Candidate log: production requires clean pre-push, exact GitHub quality and CodeQL, live ledger parity, the clock suite, a fresh build and guarded Worker promotion. Rollback to the release tool's verified predecessor if required, retaining the source-side mail redaction. Do not replay the queue or remove the shared delivery guard.
+
+Transition check: 24/24 real renderer cases with synthetic provider passed. The predecessor does not approve two new work-email event types. Use the reviewed 526-entry pre-mail inventory after the queue migration, then promote the Worker before activating the final mail migration and verifying all 527 entries against the final inventory. If a rollback becomes necessary, hold support dispatch first to avoid partial delivery.
