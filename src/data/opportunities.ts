@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { shiftDisplayTitle } from '../lib/shiftDisplay'
 import { getSupabaseClient } from '../lib/supabase'
+import { visibleShiftNotes } from './sourceNotes'
 
 const requestSchema = z.object({
   id: z.string().uuid(),
@@ -129,7 +130,7 @@ export function opportunityCoverageLabel(opportunity: Opportunity): string {
 }
 
 export function opportunityDescription(opportunity: Opportunity): string | null {
-  const text = opportunity.notes?.trim()
+  const text = visibleShiftNotes(opportunity.notes).trim()
   if (!text) return null
 
   const cleanLines = text

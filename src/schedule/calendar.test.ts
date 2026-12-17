@@ -21,6 +21,15 @@ const shift: ScheduleShift = {
 }
 
 describe('schedule calendar export', () => {
+  it('exports real dates and instructions without the old worksheet or cell', () => {
+    const notes = 'Call on arrival\nSource sheet: Aug 2nd to Aug 8th\nSource time cell: D18\nCheck door B12'
+    const calendar = buildScheduleCalendar({ revision: 4, shifts: [{ ...shift, notes }], week_starts_on: '2026-09-20' })
+      .replace(/\r\n /g, '')
+    expect(calendar).toContain('DTSTART:20260922T140000Z')
+    expect(calendar).toContain('Call on arrival\\nCheck door B12')
+    expect(calendar).not.toMatch(/Aug 2nd|D18|Source sheet|Source time cell/)
+  })
+
   it('creates an Apple and Google compatible calendar with stable shift identity', () => {
     const calendar = buildScheduleCalendar({ revision: 4, shifts: [shift], week_starts_on: '2026-09-20' })
     const unfoldedCalendar = calendar.replace(/\r\n /g, '')

@@ -66,9 +66,23 @@ export function parseImportedScheduleNote(notes: string | null | undefined): Imp
   }
 }
 
-export function sourceReferenceLabel(source: Pick<ImportedScheduleNote, 'sheet' | 'timeCell'>): string | null {
-  if (source.sheet && source.timeCell) return `${source.sheet}, cell ${source.timeCell}`
-  if (source.sheet) return source.sheet
-  if (source.timeCell) return `Cell ${source.timeCell}`
-  return null
+// Only the importer's two labelled lines are spreadsheet references. Dates
+// and cell-like text in ordinary shift instructions are operational content.
+function isSpreadsheetReference(line: string): boolean {
+  return /^\s*source\s+(?:sheet|time\s+cell)\s*:/i.test(line)
+}
+
+export function visibleShiftNotes(notes: string | null | undefined): string {
+  return (notes ?? '').split(/\r\n?|\n/).filter(line => !isSpreadsheetReference(line)).join('\n')
+}
+
+export function restoreShiftNoteReferences(original: string | null, edited: string): string {
+  if (edited === visibleShiftNotes(original)) return original ?? ''
+  const lines = edited ? edited.split(/\r\n?|\n/) : []
+  // Do not let an edit of the visible text erase or replace the stored source.
+  const result = lines.filter(line => !isSpreadsheetReference(line))
+  original?.split(/\r\n?|\n/).forEach((line, index) => {
+    if (isSpreadsheetReference(line)) result.splice(index, 0, line)
+  })
+  return result.join(original?.includes('\r\n') ? '\r\n' : '\n')
 }

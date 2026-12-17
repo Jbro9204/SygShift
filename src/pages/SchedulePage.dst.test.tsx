@@ -40,6 +40,15 @@ function shift(startsAt = '2026-11-01T06:30:00.000Z'): ScheduleShift {
 function schedule(shifts: ScheduleShift[] = []): WeeklySchedule {
   return { id: '22222222-2222-4222-8222-222222222222', week_starts_on: '2026-11-01', revision: 1, status: 'draft', published_at: null, shifts }
 }
+const importedNotes = [
+  'Imported schedule assignee: Sam Example',
+  'Imported schedule context: West Test Campus - Unarmed',
+  'Source sheet: Aug 2nd to Aug 8th',
+  'Source time cell: D18',
+  'Qualification source: unarmed',
+  'Assignment status: needs supervisor review before payroll reliance.',
+  'Meet at gate 3.',
+]
 function mount() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return { ...render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/scheduler?week=2026-11-01']}><SchedulePage mode="scheduler" /></MemoryRouter></QueryClientProvider>), queryClient }
@@ -97,6 +106,34 @@ describe('Schedule repeated-hour save safeguards', () => {
     expect(confirm).not.toBeChecked()
     expect(within(dialog).getByRole('button', { name: 'Save open draft shift' })).toBeDisabled()
     expect(mocks.createBatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the operational review on copied shifts without the original worksheet or cell', async () => {
+    mocks.getWeeklySchedule.mockResolvedValue(schedule([{ ...shift(), notes: importedNotes.join('\n') }]))
+    const { container } = mount()
+    const card = await screen.findByTitle('Edit this schedule block')
+    expect(card).toHaveTextContent('Original assignee: Sam Example')
+    expect(card).toHaveTextContent('Schedule context: West Test Campus - Unarmed')
+    expect(card).toHaveTextContent('Qualification: unarmed')
+    expect(within(card).getByText('Review needed')).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Resolve assignment' })).toBeEnabled()
+    expect(container).not.toHaveTextContent(/Aug 2nd to Aug 8th|D18/i)
+  })
+
+  it('omits worksheet lines from the editor but retains them exactly once when editing a shift note', async () => {
+    mocks.getWeeklySchedule.mockResolvedValue(schedule([{ ...shift(), notes: importedNotes.join('\n') }]))
+    mount()
+    fireEvent.click(await screen.findByTitle('Edit this schedule block'))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit DST Test Site' })
+    const notes = within(dialog).getByLabelText('Notes')
+    const visible = importedNotes.filter((line) => !line.startsWith('Source ')).join('\n')
+    expect(notes).toHaveValue(visible)
+    fireEvent.change(notes, { target: { value: visible.replace('gate 3', 'gate 4') } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save draft shift' }))
+    await waitFor(() => expect(mocks.updateShift).toHaveBeenCalledOnce())
+    const submitted = mocks.updateShift.mock.calls[0][0]
+    expect(submitted).toMatchObject({ shiftDate: '2026-11-01', startTime: '01:30', endTime: '03:00', expectedVersionToken: 'version-one' })
+    expect(submitted.notes.split('\n').sort()).toEqual(importedNotes.map((line) => line.replace('gate 3', 'gate 4')).sort())
   })
 
   it('keeps an existing second-fold range unchanged when only notes are edited', async () => {

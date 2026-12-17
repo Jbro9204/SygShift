@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseImportedScheduleNote, sourceReferenceLabel } from './sourceNotes'
+import { parseImportedScheduleNote, restoreShiftNoteReferences, visibleShiftNotes } from './sourceNotes'
 
 describe('imported schedule note parsing', () => {
   it('extracts supervisor review fields from promoted imported shifts', () => {
@@ -20,7 +20,6 @@ describe('imported schedule note parsing', () => {
       qualification: 'armed',
       reviewNeeded: true,
     })
-    expect(sourceReferenceLabel(source)).toBe('July 5th to July 11th, cell C12')
   })
 
   it('does not flag exact matched assignments for review', () => {
@@ -66,5 +65,27 @@ describe('imported schedule note parsing', () => {
 
     expect(source.reviewNeeded).toBe(false)
     expect(source.assignee).toBe('Jordan Brown')
+  })
+})
+
+describe('operational shift notes', () => {
+  const raw = 'Check D18 on Aug 2nd\r\nSource sheet: Aug 2nd to Aug 8th\r\nSource time cell: D18\r\nQualification source: armed'
+  it('hides source lines only and retains the original string on unrelated changes', () => {
+    const visible = visibleShiftNotes(raw)
+    expect(visible).toBe('Check D18 on Aug 2nd\nQualification source: armed')
+    expect(restoreShiftNoteReferences(raw, visible)).toBe(raw)
+    expect(visibleShiftNotes('  SOURCE SHEET: Future week\nBring radio\nsource TIME cell: ZZ900')).toBe('Bring radio')
+    expect(visibleShiftNotes('Source sheet: another week')).toBe('')
+    expect(visibleShiftNotes('Source time cell: B3')).toBe('')
+    expect(visibleShiftNotes(null)).toBe('')
+    expect(restoreShiftNoteReferences(null, 'Call dispatch')).toBe('Call dispatch')
+  })
+
+  it('preserves original references when operational notes change or are cleared', () => {
+    expect(restoreShiftNoteReferences(raw, 'New note\nQualification source: armed')).toBe(raw.replace('Check D18 on Aug 2nd', 'New note'))
+    const sourceOnly = 'Source sheet: Aug 2nd to Aug 8th\r\nSource time cell: D18'
+    expect(restoreShiftNoteReferences(raw, '')).toBe(sourceOnly)
+    expect(restoreShiftNoteReferences(sourceOnly, 'Added')).toBe(sourceOnly + '\r\nAdded')
+    expect(restoreShiftNoteReferences(raw, 'Source time cell: C2\nSource sheet: Other')).toBe(sourceOnly)
   })
 })

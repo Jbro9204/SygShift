@@ -17917,14 +17917,6 @@ a.home-metric-card:focus-visible {
   border-color: light-dark(#e2bea0, #806026);
 }
 
-.source-cell-reference {
-  display: block;
-  margin-top: 8px;
-  color: light-dark(#79736a, #b9b2a7);
-  font-size: 12px;
-  font-weight: 750;
-}
-
 .source-schedule-banner {
   display: flex;
   align-items: center;

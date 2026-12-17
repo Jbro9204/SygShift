@@ -1,4 +1,5 @@
 import type { ScheduleShift, WeeklySchedule } from '../data/schedule'
+import { visibleShiftNotes } from '../data/sourceNotes'
 import { scheduleTimeBasisLabel } from './timeBasis'
 
 function escapeCalendarText(value: string): string {
@@ -53,7 +54,7 @@ export function buildScheduleCalendar(
       shift.requires_armed ? 'Armed assignment' : 'Unarmed assignment',
       assignees ? `Assigned: ${assignees}` : 'Open assignment',
       `Schedule time basis: ${scheduleTimeBasisLabel(shift.time_zone_source, shift.time_zone)}`,
-      shift.notes?.trim() || null,
+      visibleShiftNotes(shift.notes).trim() || null,
     ].filter(Boolean).join('\n')
     lines.push(
       'BEGIN:VEVENT',

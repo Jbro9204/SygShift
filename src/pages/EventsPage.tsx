@@ -15,7 +15,7 @@ import {
   withdrawOpportunityRequest,
   type Opportunity,
 } from '../data/opportunities'
-import { parseImportedScheduleNote, sourceReferenceLabel } from '../data/sourceNotes'
+import { parseImportedScheduleNote } from '../data/sourceNotes'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatDualTimeRange } from '../lib/time'
 
@@ -51,7 +51,6 @@ function OpportunityCard({
   const openSlots = Math.max(opportunity.headcount_required - opportunity.assignments.length, 0)
   const busy = mutation.isPending && mutation.variables?.opportunityId === opportunity.id
   const source = parseImportedScheduleNote(opportunity.notes)
-  const sourceReference = sourceReferenceLabel(source)
   const availability = opportunityAvailability(opportunity)
 
   return (
@@ -91,7 +90,6 @@ function OpportunityCard({
           {source.assignee ? <span><strong>Original assignee:</strong> {source.assignee}</span> : null}
           {source.context ? <span><strong>Schedule context:</strong> {source.context}</span> : null}
           {source.qualification ? <span><strong>Qualification:</strong> {source.qualification}</span> : null}
-          {sourceReference ? <small>{sourceReference}</small> : null}
         </div>
       ) : null}
       <footer>

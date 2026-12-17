@@ -54,7 +54,7 @@ import {
   getVacancyPatrolRecoveryMap,
   type VacancyPatrolRecoveryMapItem,
 } from '../data/vacancyPatrolRecovery'
-import { parseImportedScheduleNote, sourceReferenceLabel } from '../data/sourceNotes'
+import { parseImportedScheduleNote, restoreShiftNoteReferences, visibleShiftNotes } from '../data/sourceNotes'
 import { shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase'
 import { formatDualClockTime, formatDualTime, operationalToday } from '../lib/time'
@@ -538,7 +538,7 @@ function vacancyPatrolStageLabel(stage: VacancyPatrolRecoveryMapItem['displaySta
 }
 
 function cleanOperationalShiftNotes(notes: string | null | undefined): string | null {
-  const text = notes?.trim()
+  const text = visibleShiftNotes(notes).trim()
   if (!text) return null
 
   const source = parseImportedScheduleNote(text)
@@ -695,7 +695,6 @@ function ShiftCard({
   const location = shift.post?.site.name ?? shift.event?.location_name ?? shift.event?.site?.name ?? null
   const openSlots = operationalOpenSlots(shift)
   const source = parseImportedScheduleNote(shift.notes)
-  const sourceReference = sourceReferenceLabel(source)
   const showSourceReview = source.reviewNeeded || (openSlots > 0 && Boolean(source.assignee))
 
   return (
@@ -773,7 +772,6 @@ function ShiftCard({
           {source.assignee ? <span><strong>Original assignee:</strong> {source.assignee}</span> : null}
           {source.context ? <span><strong>Schedule context:</strong> {source.context}</span> : null}
           {source.qualification ? <span><strong>Qualification:</strong> {source.qualification}</span> : null}
-          {sourceReference ? <small>{sourceReference}</small> : null}
           {source.reviewNeeded && canResolve ? (
             <button className="text-button shift-card__resolve" onClick={(event) => {
               event.stopPropagation()
@@ -1029,7 +1027,8 @@ function EditShiftDialog({
   const [confirmedRepeatedTimeKey, setConfirmedRepeatedTimeKey] = useState<string | null>(null)
   const [repeatedTimeError, setRepeatedTimeError] = useState<string | null>(null)
   const [headcount, setHeadcount] = useState(String(shift.headcount_required))
-  const [notes, setNotes] = useState(shift.notes ?? '')
+  const originalVisibleNotes = visibleShiftNotes(shift.notes)
+  const [notes, setNotes] = useState(originalVisibleNotes)
   const [isOpen, setIsOpen] = useState(shift.is_open)
   const [isOvertime, setIsOvertime] = useState(shift.is_overtime)
   const [workType, setWorkType] = useState<'post' | 'training'>(shift.work_type ?? 'post')
@@ -1125,7 +1124,7 @@ function EditShiftDialog({
     || startTime !== shiftLocalTimeValue(shift, shift.starts_at)
     || endTime !== shiftLocalTimeValue(shift, shift.ends_at)
     || headcount !== String(shift.headcount_required)
-    || notes !== (shift.notes ?? '')
+    || notes !== originalVisibleNotes
     || isOpen !== shift.is_open
     || isOvertime !== shift.is_overtime
     || workType !== (shift.work_type ?? 'post')
@@ -1167,7 +1166,7 @@ function EditShiftDialog({
       headcount: Number.parseInt(headcount, 10),
       isOpen,
       isOvertime,
-      notes,
+      notes: restoreShiftNoteReferences(shift.notes, notes),
       employeeId: String(form.get('employeeId') ?? '') || null,
       availabilityOverrideNote: availabilityConflict ? overrideNote : null,
       credentialOverrideNote: credentialOverrideRequired ? credentialOverrideNote : null,
@@ -1602,7 +1601,6 @@ function SchedulerShiftModal({
   const openSlots = operationalOpenSlots(shift)
   const title = shiftPostLabel(shift)
   const location = shift.post?.site.name ?? shift.event?.location_name ?? shift.event?.site?.name ?? 'Unassigned location'
-  const sourceReference = sourceReferenceLabel(source)
   const [manualEmployeeId, setManualEmployeeId] = useState('')
   const [manualEmployeeSearch, setManualEmployeeSearch] = useState('')
   const [overrideNote, setOverrideNote] = useState('')
@@ -1759,7 +1757,6 @@ function SchedulerShiftModal({
               <strong>{source.reviewNeeded ? 'Review needed' : 'Schedule note'}</strong>
               {source.assignee ? <span>Original assignee: {source.assignee}</span> : null}
               {source.context ? <span>Schedule context: {source.context}</span> : null}
-              {sourceReference ? <small>{sourceReference}</small> : null}
             </div>
             </section>
           ) : null}
@@ -2417,9 +2414,6 @@ function ImportedShiftCard({ shift }: { shift: ImportedScheduleShift }) {
         </span>
         <span className="shift-tag">Historical schedule</span>
       </div>
-      <small className="source-cell-reference">
-        Cell {shift.sourceTimeAddress ?? shift.candidateKey}
-      </small>
     </article>
   )
 }
@@ -3215,8 +3209,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             shift.event?.name,
             source.assignee,
             source.context,
-            source.sheet,
-            source.timeCell,
             ...shift.assignments.map(assignmentName),
           ]
             .filter(Boolean)
@@ -3251,7 +3243,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             shift.event?.name,
             shift.event?.location_name,
             source.context,
-            source.sheet,
           ]
             .filter(Boolean)
             .join(' ')
@@ -3327,7 +3318,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         row,
         shift,
         source: parseImportedScheduleNote(shift.notes),
-        sourceReference: sourceReferenceLabel(parseImportedScheduleNote(shift.notes)),
       })),
   ).sort((left, right) => left.shift.starts_at.localeCompare(right.shift.starts_at)), [currentOperationalDateKey, rows])
   const armedReviewCount = useMemo(
@@ -4770,7 +4760,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     {item.source.assignee ? `Original assignee: ${item.source.assignee}` : 'Original assignee not named'}
                     {item.source.context ? ` · Schedule context: ${item.source.context}` : ''}
                   </p>
-                  {item.sourceReference ? <small>{item.sourceReference}</small> : null}
                 </div>
                 <button
                   className="primary-action"
@@ -5240,7 +5229,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         <section className="source-schedule-banner" aria-label="Schedule status">
           <div>
             <p className="eyebrow">Historical schedule preview</p>
-            <strong>{importedPreviewQuery.data.sourceSheetName ?? 'Schedule week'}</strong>
+            <strong>Week of {format(weekStart, 'MM/dd/yyyy')}</strong>
             <span>
               No published operational revision exists for this selected week yet. Create a reviewed revision before relying on this week.
             </span>
