@@ -1,3 +1,5 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
+import { useSygTasksCreation } from '../hooks/useSygTasksCreation'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { ClipboardList, Plus, RefreshCw, Settings2 } from 'lucide-react'
@@ -82,14 +84,12 @@ export function SygTasksPage() {
   const taskId = params.get('task')
   const [mode, setMode] = useState<SygTasksMode>(boardId ? 'boards' : 'my-work')
   const [view, setView] = useStoredBoardView()
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('SygTasksPage')
   const deferredSearch = useDeferredValue(search.trim())
   const [statusFilter, setStatusFilter] = useState<SygTaskStatus | 'all'>('all')
   const [priorityFilter, setPriorityFilter] = useState<SygTaskPriority | 'all'>('all')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<5 | 10 | 20 | 50>(20)
-  const [createBoardOpen, setCreateBoardOpen] = useState(false)
-  const [createTaskOpen, setCreateTaskOpen] = useState(false)
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
 
@@ -102,6 +102,9 @@ export function SygTasksPage() {
     refetchOnWindowFocus: true,
   })
   const workspace = workspaceQuery.data?.pages[0]
+  const creation = useSygTasksCreation(workspace, boardId, taskId)
+  const createBoardOpen = creation.kind === 'board'
+  const createTaskOpen = creation.kind === 'task'
   const activeBoardId = boardId ?? (mode === 'boards' ? workspace?.selectedBoard?.id ?? null : null)
   const canLoadWorklist = Boolean(workspace && (mode === 'my-work' || activeBoardId))
   const worklistQuery = useQuery({
@@ -199,8 +202,8 @@ export function SygTasksPage() {
     : null
 
   const clearFilters = () => { setSearch(''); setStatusFilter('all'); setPriorityFilter('all'); setPage(1) }
-  const openCreateBoard = () => { action.reset(); setCreateBoardOpen(true) }
-  const openCreateTask = () => { createTaskAction.reset(); createRecurringAction.reset(); setCreateTaskOpen(true) }
+  const openCreateBoard = () => { action.reset(); creation.open('board') }
+  const openCreateTask = () => { createTaskAction.reset(); createRecurringAction.reset(); creation.open('task') }
   const openBoardSettings = () => { action.reset(); setBoardSettingsOpen(true) }
   const switchMode = (next: SygTasksMode) => {
     setSuccess(null)
@@ -257,8 +260,17 @@ export function SygTasksPage() {
           </>}
         </section>
       </div>
-      {createBoardOpen ? <CreateBoardDialog allowShared={workspace.permissions.manageShared} busy={action.isPending} error={action.error} onClose={() => { setCreateBoardOpen(false); action.reset() }} onSubmit={(input, clientRequestId) => { setSuccess(null); void action.mutateAsync({ kind: 'create_board', payload: input, clientRequestId }).then((result) => { const createdBoardId = typeof result.boardId === 'string' ? result.boardId : null; setCreateBoardOpen(false); setSuccess('Board created successfully.'); setMode('boards'); if (createdBoardId) navigate(sygTaskPath(createdBoardId)) }).catch(() => undefined) }} /> : null}
-      {createTaskOpen && selectedBoard ? <CreateTaskDialog boardName={selectedBoard.name} members={createTaskMembers} employeeId={workspace.employeeId} canAssignOthers={workspace.permissions.manageShared} busy={createTaskAction.isPending || createRecurringAction.isPending} error={createTaskAction.error ?? createRecurringAction.error} onClose={() => { setCreateTaskOpen(false); createTaskAction.reset(); createRecurringAction.reset() }} onSubmit={(input, clientRequestId, recurrence) => {
+      {createBoardOpen ? <CreateBoardDialog
+        key={creation.scope}
+        recovered={creation.restored?.kind === 'board' ? creation.restored : undefined}
+        saveDraft={creation.save}
+        allowShared={workspace.permissions.manageShared} busy={action.isPending} error={action.error} onClose={() => { creation.discard(); creation.finish(); action.reset() }} onSubmit={(input, clientRequestId) => { creation.discard(); setSuccess(null); void action.mutateAsync({ kind: 'create_board', payload: input, clientRequestId }).then((result) => { const createdBoardId = typeof result.boardId === 'string' ? result.boardId : null; creation.finish(); setSuccess('Board created successfully.'); setMode('boards'); if (createdBoardId) navigate(sygTaskPath(createdBoardId)) }).catch(() => undefined) }} /> : null}
+      {createTaskOpen && selectedBoard?.canCreateTask ? <CreateTaskDialog
+        key={creation.scope}
+        recovered={creation.restored?.kind === 'task' ? creation.restored : undefined}
+        saveDraft={creation.save}
+        boardName={selectedBoard.name} members={createTaskMembers} employeeId={workspace.employeeId} canAssignOthers={workspace.permissions.manageShared} busy={createTaskAction.isPending || createRecurringAction.isPending} error={createTaskAction.error ?? createRecurringAction.error} onClose={() => { creation.discard(); creation.finish(); createTaskAction.reset(); createRecurringAction.reset() }} onSubmit={(input, clientRequestId, recurrence) => {
+        creation.discard()
         const request = recurrence
           ? createRecurringAction.mutateAsync({ input: {
               boardId: selectedBoard.id,
@@ -270,7 +282,7 @@ export function SygTasksPage() {
               ...recurrence,
             }, clientRequestId })
           : createTaskAction.mutateAsync({ input: { ...input, boardId: selectedBoard.id }, clientRequestId })
-        void request.then(() => { setCreateTaskOpen(false); setSuccess(recurrence ? 'Recurring task created. The first occurrence is ready.' : 'Task created and the board is up to date.') }).catch(() => undefined)
+        void request.then(() => { creation.finish(); setSuccess(recurrence ? 'Recurring task created. The first occurrence is ready.' : 'Task created and the board is up to date.') }).catch(() => undefined)
       }} /> : null}
       {taskId && workspaceForDetail?.taskDetail ? <TaskDetailDialog key={`${workspaceForDetail.taskDetail.id}:${workspaceForDetail.taskDetail.version}`} workspace={workspaceForDetail} detail={workspaceForDetail.taskDetail} referenceTime={trustedReferenceTime} busy={action.isPending} error={action.error} canLoadMoreCandidates={Boolean(workspaceQuery.hasNextPage)} loadingMoreCandidates={workspaceQuery.isFetchingNextPage} onLoadMoreCandidates={() => { void workspaceQuery.fetchNextPage() }} onClose={() => { action.reset(); navigate(sygTaskPath(workspaceForDetail.taskDetail!.boardId)) }} act={act} /> : null}
       {boardSettingsOpen ? <BoardSettingsDialog workspace={workspace} busy={action.isPending} error={action.error} onClose={() => { setBoardSettingsOpen(false); action.reset() }} onArchived={() => { setBoardSettingsOpen(false); setMode('my-work'); setSuccess('Board archived. Its history remains preserved.'); navigate('/tasks') }} act={act} /> : null}

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query'
 import { CheckCircle2, Clock3, Inbox, LifeBuoy, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, UserRoundCheck } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { SupportProgress } from '../components/SupportProgress'
 import { supportLifecycle } from '../lib/supportLifecycle'
-import { SupportTicketForm } from '../components/SupportTicketForm'
-import { addSupportTicketMessage, getSupportTicket, getSupportTicketAssignees, getSupportWorkspace, markSupportTicketRead, updateSupportTicket, type SupportTicketPriority, type SupportTicketStatus } from '../data/support'
+import { SupportHelpButton } from '../components/SupportHelpButton'
+import { addSupportTicketMessage, getSupportTicket, getSupportTicketAssignees, getSupportWorkspace, markSupportTicketRead, updateSupportTicket, type SupportTicketDetail, type SupportTicketPriority, type SupportTicketStatus } from '../data/support'
+import { useRecoveredSearch, useScopedRecovery } from '../hooks/useScopedRecovery'
+import { canRecoverSupportText, recoverReply } from '../lib/supportTicketRecovery'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
 
@@ -14,23 +16,23 @@ const categoryLabel = (value: string) => value.replaceAll('_', ' ').replace(/\b\
 const statusLabel = (value: string) => value === 'closed' ? 'Resolved' : categoryLabel(value)
 const statusClass = (value: string) => value === 'closed' || value === 'resolved' ? 'status-badge status-badge--active' : value === 'waiting_on_employee' ? 'status-badge status-badge--leave' : 'status-badge'
 
+type ReplyInput = { ticketId: string; body: string; internal: boolean }
+
 export function SupportTicketsPage() {
   const queryClient = useQueryClient()
+  const { scopeKey } = useScopedRecovery()
   const [params, setParams] = useSearchParams()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<5 | 10 | 20>(10)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('support-tickets')
   const [status, setStatus] = useState('open')
-  const [showForm, setShowForm] = useState(false)
-  const [reply, setReply] = useState('')
-  const [internal, setInternal] = useState(false)
   const selectedId = params.get('ticket')
   const queryInput = useMemo(() => ({ page, pageSize, search, status }), [page, pageSize, search, status])
   const workspaceQuery = useQuery({ enabled: isSupabaseConfigured, queryFn: () => getSupportWorkspace(queryInput), queryKey: ['support', 'workspace', queryInput], refetchInterval: 30_000, refetchOnWindowFocus: true })
   const detailQuery = useQuery({ enabled: isSupabaseConfigured && Boolean(selectedId), queryFn: () => getSupportTicket(selectedId!), queryKey: ['support', 'ticket', selectedId], refetchInterval: 30_000, refetchOnWindowFocus: true })
   const assigneesQuery = useQuery({ enabled: Boolean(detailQuery.data?.canManage && selectedId), queryFn: () => getSupportTicketAssignees(selectedId!), queryKey: ['support', 'assignees', selectedId] })
   const refresh = async () => Promise.all([queryClient.invalidateQueries({ queryKey: ['support', 'workspace'] }), queryClient.invalidateQueries({ queryKey: ['support', 'ticket', selectedId] }), queryClient.invalidateQueries({ queryKey: ['my-notifications'] })])
-  const replyMutation = useMutation({ mutationFn: (input: { ticketId: string; body: string; internal: boolean }) => addSupportTicketMessage(input.ticketId, input.body, input.internal), onSuccess: async () => { setReply(''); setInternal(false); await refresh() } })
+  const replyMutation = useMutation({ mutationFn: (input: ReplyInput) => addSupportTicketMessage(input.ticketId, input.body, input.internal), onSuccess: refresh })
   const updateMutation = useMutation({ mutationFn: (changes: { status?: SupportTicketStatus; priority?: SupportTicketPriority; assignedTo?: string | null }) => updateSupportTicket(selectedId!, changes), onSuccess: refresh })
   const workspace = workspaceQuery.data
   const ticket = detailQuery.data
@@ -38,8 +40,6 @@ export function SupportTicketsPage() {
   const { reset: resetReply } = replyMutation
   const { reset: resetUpdate } = updateMutation
   useEffect(() => {
-    setReply('')
-    setInternal(false)
     resetReply()
     resetUpdate()
   }, [selectedId, resetReply, resetUpdate])
@@ -59,13 +59,8 @@ export function SupportTicketsPage() {
     if (!selectedId && workspace?.tickets[0]) setParams({ ticket: workspace.tickets[0].id }, { replace: true })
   }, [selectedId, setParams, workspace?.tickets])
 
-  function submitReply(event: FormEvent) {
-    event.preventDefault()
-    if (reply.trim() && !replyMutation.isPending) replyMutation.mutate({ ticketId: selectedId!, body: reply.trim(), internal })
-  }
-
   return <div className="page page--support support-workspace">
-    <section className="page-intro support-hero"><div><p className="eyebrow">Help &amp; Support</p><h1>{workspace?.permissions.staffAccess ? 'Support Tickets' : 'My Support Tickets'}</h1><p className="page-summary">{workspace?.permissions.staffAccess ? 'Work the requests routed to your authorized roles. Administrators can access every ticket.' : 'Review your requests, responses, and current status in one place.'}</p></div><div className="support-hero__actions"><button className="secondary-button" onClick={() => void refresh()} type="button"><RefreshCw size={18} />Refresh</button><button className="primary-action" onClick={() => setShowForm(true)} type="button"><LifeBuoy size={19} />New support ticket</button></div></section>
+    <section className="page-intro support-hero"><div><p className="eyebrow">Help &amp; Support</p><h1>{workspace?.permissions.staffAccess ? 'Support Tickets' : 'My Support Tickets'}</h1><p className="page-summary">{workspace?.permissions.staffAccess ? 'Work the requests routed to your authorized roles. Administrators can access every ticket.' : 'Review your requests, responses, and current status in one place.'}</p></div><div className="support-hero__actions"><button className="secondary-button" onClick={() => void refresh()} type="button"><RefreshCw size={18} />Refresh</button><SupportHelpButton entry="workspace" /></div></section>
     {!isSupabaseConfigured ? <DataStatePanel icon={LifeBuoy} title="Support needs the secure connection" tone="setup"><p>Connect the protected data service before submitting or reviewing tickets.</p></DataStatePanel> : workspaceQuery.isPending ? <DataStatePanel icon={Inbox} title="Loading support tickets"><p>Checking your permitted ticket queues.</p></DataStatePanel> : workspaceQuery.isError ? <DataStatePanel icon={LifeBuoy} title="Support tickets unavailable" tone="error"><p>{workspaceQuery.error.message}</p></DataStatePanel> : workspace ? <>
       {workspace.unreadNotifications > 0 ? <div className="inline-success"><MessageSquare size={18} />You have {workspace.unreadNotifications} unread ticket update{workspace.unreadNotifications === 1 ? '' : 's'}.</div> : null}
       <section className="support-board">
@@ -82,11 +77,61 @@ export function SupportTicketsPage() {
           {assigneesQuery.isError && ticket.canManage ? <p className="inline-alert support-update-result" role="alert">Authorized handlers could not be loaded. Refresh to try again.</p> : null}
           <section className="support-original-request"><h3>Original request</h3><p>{ticket.description}</p>{ticket.sourcePath ? <small>Submitted from {ticket.sourcePath}</small> : null}</section>
           <section className="support-conversation" aria-label="Ticket conversation"><h3>Conversation</h3>{ticket.messages.length === 0 ? <p className="support-empty-conversation">No replies yet.</p> : ticket.messages.map((message) => <article className={message.visibility === 'internal' ? 'support-message support-message--internal' : 'support-message'} key={message.id}><header><strong>{message.author.name}</strong><span>{message.visibility === 'internal' ? 'Internal note · ' : ''}{formatOperationalDateTime(message.createdAt)}</span></header><p>{message.body}</p></article>)}</section>
-          <form className="support-reply" onSubmit={submitReply}><label><span>{internal ? 'Internal note' : 'Reply to ticket'}</span><textarea maxLength={5000} onChange={(event) => setReply(event.target.value)} disabled={replyMutation.isPending} placeholder={internal ? 'Leave a note for the authorized support team…' : 'Write your reply here. We’ll notify the people who need the update.'} rows={5} value={reply} /></label>{ticket.canManage ? <label className="support-check"><input disabled={replyMutation.isPending} checked={internal} onChange={(event) => setInternal(event.target.checked)} type="checkbox" /><span>Add as an internal note—do not email the requester</span></label> : null}{replyMutation.isError ? <div className="inline-alert" role="alert">{replyMutation.error.message}</div> : null}{replyMutation.isSuccess ? <div className="inline-success" role="status"><CheckCircle2 size={18} />{replyMutation.variables?.internal ? 'Internal note added. No email was queued.' : 'Reply added. Ticket updates were queued.'}</div> : null}<div className="support-reply-actions"><span>{internal ? <><ShieldCheck size={16} />Authorized staff only</> : <><Send size={16} />In-app and email update</>}</span><button className="primary-action" disabled={!reply.trim() || replyMutation.isPending} type="submit">{replyMutation.isPending ? 'Sending…' : internal ? 'Add internal note' : 'Send reply'}</button></div></form>
+          {ticket.id === selectedId ? <SupportReply key={`${scopeKey}:${ticket.id}:${ticket.category}:${ticket.confidential}:${ticket.canManage}`} ticket={ticket} replyMutation={replyMutation} /> : null}
           {ticket.canManage && ticket.events.length > 0 ? <details className="support-history"><summary><Clock3 size={17} />Ticket history</summary>{ticket.events.map((event) => <div key={event.id}><UserRoundCheck size={15} /><span><strong>{statusLabel(event.type)}</strong> by {event.actorName}</span><time>{formatOperationalDateTime(event.createdAt)}</time></div>)}</details> : null}
         </> : null}</div>
       </section>
     </> : null}
-    {showForm ? <SupportTicketForm onClose={() => setShowForm(false)} /> : null}
   </div>
+}
+
+function SupportReply({ ticket, replyMutation }: {
+  ticket: SupportTicketDetail
+  replyMutation: UseMutationResult<number, Error, ReplyInput>
+}) {
+  const recovery = useScopedRecovery()
+  const key = `support-reply:${ticket.id}`
+  const recoverable = canRecoverSupportText(ticket)
+  const [reply, setReply] = useState(() => recoverable ? recoverReply(recovery.read(key), ticket) : '')
+  const [internal, setInternal] = useState(false)
+
+  function update(text: string, privateNote: boolean) {
+    setReply(text)
+    setInternal(privateNote)
+    if (text.trim() && text.length <= 5000 && recoverable && !privateNote) {
+      recovery.write(key, { ticketId: ticket.id, category: ticket.category, canManage: ticket.canManage, internal: false, body: text })
+    } else {
+      recovery.remove(key)
+    }
+  }
+
+  function submitReply(event: FormEvent) {
+    event.preventDefault()
+    if (!reply.trim() || replyMutation.isPending || (internal && !ticket.canManage)) return
+    // Replies have no submission key. Never offer to resend a message in flight on reload.
+    recovery.remove(key)
+    replyMutation.mutate({ ticketId: ticket.id, body: reply.trim(), internal }, {
+      onSuccess: () => update('', false),
+      onError: () => update(reply, internal),
+    })
+  }
+
+  return <form className="support-reply" onSubmit={submitReply}>
+    <label>
+      <span>{internal ? 'Internal note' : 'Reply to ticket'}</span>
+      <textarea maxLength={5000} onChange={(event) => update(event.target.value, internal)} disabled={replyMutation.isPending} placeholder={internal ? 'Leave a note for the authorized support team…' : 'Write your reply here. We’ll notify the people who need the update.'} rows={5} value={reply} />
+    </label>
+    {ticket.canManage ? <label className="support-check">
+      <input disabled={replyMutation.isPending} checked={internal} onChange={(event) => update(reply, event.target.checked)} type="checkbox" />
+      <span>Add as an internal note—do not email the requester</span>
+    </label> : null}
+    {internal || !recoverable ? <p className="form-note" role="status">For privacy, refreshing will clear this unsent {internal ? 'internal note' : 'reply'}.</p> : null}
+    {replyMutation.isError ? <div className="inline-alert" role="alert">{replyMutation.error.message}</div> : null}
+    {replyMutation.isSuccess ? <div className="inline-success" role="status"><CheckCircle2 size={18} />{replyMutation.variables?.internal ? 'Internal note added. No email was queued.' : 'Reply added. Ticket updates were queued.'}</div> : null}
+    <div className="support-reply-actions">
+      <span>{internal ? <><ShieldCheck size={16} />Authorized staff only</> : <><Send size={16} />In-app and email update</>}</span>
+      {reply ? <button className="secondary-button" type="button" disabled={replyMutation.isPending} onClick={() => update('', false)}>Discard</button> : null}
+      <button className="primary-action" disabled={!reply.trim() || replyMutation.isPending} type="submit">{replyMutation.isPending ? 'Sending…' : internal ? 'Add internal note' : 'Send reply'}</button>
+    </div>
+  </form>
 }

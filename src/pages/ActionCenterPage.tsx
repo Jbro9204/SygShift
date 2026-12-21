@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -330,7 +331,7 @@ function ActionHistoryDetails({ item, onClose }: { item: EmployeeActionHistoryIt
 function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<5 | 10 | 20>(10)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('ActionCenterPage-1')
   const [actionType, setActionType] = useState<'all' | EmployeeActionHistoryType>('all')
   const [status, setStatus] = useState<'all' | EmployeeActionHistoryStatus>('all')
   const [fromDate, setFromDate] = useState('')
@@ -381,7 +382,7 @@ function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
 }
 
 function RequiredActionsTeamQueue() {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('ActionCenterPage-2')
   const reportQuery = useQuery({
     queryFn: () => getRequiredActionCheckpointReport({ page: 1, pageSize: 10, search }),
     queryKey: ['required-action-checkpoint-report', search],

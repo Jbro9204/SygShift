@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronLeft, ChevronRight, Download, FileBarChart, Search, ShieldAlert } from 'lucide-react'
@@ -18,7 +19,7 @@ export function PatrolActivityReportWorkspace() {
   const twoWeeksAgo = new Date(Date.now() - 13 * 86_400_000).toISOString().slice(0, 10)
   const [from, setFrom] = useState(twoWeeksAgo)
   const [through, setThrough] = useState(today)
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('PatrolActivityReportWorkspace')
   const [status, setStatus] = useState('all')
   const [classification, setClassification] = useState('all')
   const [route, setRoute] = useState('all')

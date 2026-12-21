@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -8,7 +9,7 @@ import { formatUsDateKey } from '../time/timeRules'
 import { attendanceCsv, attendanceWorkbook, filterAttendanceReport } from './attendanceReport'
 
 export function AttendanceReportWorkspace({ from, through, onRangeChange, canExport }: { from: string; through: string; onRangeChange: (from: string, through: string) => void; canExport: boolean }) {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('AttendanceReportWorkspace')
   const [type, setType] = useState('')
   const [state, setState] = useState('')
   const [page, setPage] = useState(1)

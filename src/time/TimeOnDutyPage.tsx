@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Clock3, Coffee, MapPin, RefreshCw, Search, ShieldAlert, Timer, UsersRound } from 'lucide-react'
@@ -19,7 +20,7 @@ function durationLabel(minutes: number): string {
 }
 
 export function TimeOnDutyPage() {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('TimeOnDutyPage')
   const [status, setStatus] = useState<LiveRosterFilter>('all')
   const [pageSize, setPageSize] = useState(10)
   const [page, setPage] = useState(1)

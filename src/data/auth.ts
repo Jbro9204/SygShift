@@ -6,6 +6,7 @@ import { clearSharedIdentityServerSession, getSharedIdentitySessionScope } from 
 import { clearPushSession } from './pushNotifications'
 import { cancelLoginSound } from '../lib/notificationSounds'
 import { clearViewDateSelections } from '../lib/sessionViewDateSelection'
+import { clearScopedRecovery } from '../lib/scopedRecovery'
 import { clearIdentityVerificationSession } from '../lib/identityVerificationCoordinator'
 
 export const AUTH_EMAIL_DOMAIN = 'accounts.sygshift.invalid'
@@ -189,6 +190,7 @@ export async function signOut(): Promise<void> {
     deactivateSharedIdentitySupabaseSession()
     clearSecurityKeySession()
     clearViewDateSelections()
+    clearScopedRecovery()
     if (sharedIdentitySession) publishSharedIdentityBrowserEvent('cleared')
   }
 }

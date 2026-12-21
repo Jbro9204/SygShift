@@ -1,6 +1,7 @@
 import { cloneElement, isValidElement, useId, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactElement } from 'react'
 import { Archive, Bell, BellOff, CalendarClock, Check, CheckCircle2, Circle, MessageSquare, ShieldAlert, Tag, Users } from 'lucide-react'
 import { ModalDialog } from '../ModalDialog'
+import type { BoardDraft, TaskDraft } from '../../hooks/useSygTasksCreation'
 import {
   formatSygTaskPriority,
   formatSygTaskStatus,
@@ -47,14 +48,16 @@ function FormField({ children, error, label, optional }: { children: ReactElemen
   )
 }
 
-export function CreateBoardDialog({ allowShared, busy, error, onClose, onSubmit }: {
+export function CreateBoardDialog({ allowShared, busy, error, onClose, onSubmit, recovered, saveDraft }: {
+  recovered?: BoardDraft
+  saveDraft?: (data: FormData) => void
   allowShared: boolean
   busy: boolean
   error: unknown
   onClose: () => void
   onSubmit: (input: { name: string; description: string; scope: 'personal' | 'team' | 'company' }, clientRequestId: string) => void
 }) {
-  const [scope, setScope] = useState<'personal' | 'team' | 'company'>('personal')
+  const [scope, setScope] = useState<'personal' | 'team' | 'company'>(allowShared && recovered ? recovered.scope : 'personal')
   const [nameError, setNameError] = useState<string | null>(null)
   const lastSubmission = useRef<{ fingerprint: string; id: string } | null>(null)
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -80,8 +83,9 @@ export function CreateBoardDialog({ allowShared, busy, error, onClose, onSubmit 
   ] as const
   return (
     <ModalDialog className="sygtasks-dialog" title="Create a SygTasks board" eyebrow="New workspace" description="Choose the right scope now; SygShift will enforce it everywhere." busy={busy} busyLabel="Creating board…" onClose={onClose}>
-      <form noValidate onSubmit={submit}>
-        <FormField label="Board name" error={nameError}><input name="name" required minLength={2} maxLength={120} autoFocus data-dialog-autofocus onChange={() => setNameError(null)} placeholder="Example: Operations priorities" /></FormField>
+      <form noValidate onSubmit={submit} onChange={(event) => saveDraft?.(new FormData(event.currentTarget))}>
+        {saveDraft ? <p className="form-note">For privacy, the description won’t be kept after a refresh.</p> : null}
+        <FormField label="Board name" error={nameError}><input name="name" defaultValue={recovered?.name} required minLength={2} maxLength={120} autoFocus data-dialog-autofocus onChange={() => setNameError(null)} placeholder="Example: Operations priorities" /></FormField>
         <fieldset className="sygtasks-choice-fieldset"><legend>Who is this for? <small>Required</small></legend><div className="sygtasks-choice-grid">{scopes.map((item) => <label key={item.value} className={scope === item.value ? 'is-selected' : ''}><input type="radio" name="scope" value={item.value} checked={scope === item.value} onChange={() => setScope(item.value)} /><span><strong>{item.title}</strong><small>{item.description}</small></span></label>)}</div></fieldset>
         <FormField label="Description" optional><textarea name="description" maxLength={2000} rows={4} placeholder="What work belongs on this board?" /></FormField>
         <SygTasksErrorNotice error={error} />
@@ -91,7 +95,9 @@ export function CreateBoardDialog({ allowShared, busy, error, onClose, onSubmit 
   )
 }
 
-export function CreateTaskDialog({ boardName, busy, canAssignOthers, employeeId, error, members, onClose, onSubmit }: {
+export function CreateTaskDialog({ boardName, busy, canAssignOthers, employeeId, error, members, onClose, onSubmit, recovered, saveDraft }: {
+  recovered?: TaskDraft
+  saveDraft?: (data: FormData) => void
   boardName: string
   busy: boolean
   canAssignOthers: boolean
@@ -106,9 +112,9 @@ export function CreateTaskDialog({ boardName, busy, canAssignOthers, employeeId,
   ) => void
 }) {
   const [validation, setValidation] = useState<{ title?: string; dueAt?: string; recurrence?: string }>({})
-  const [repeats, setRepeats] = useState(false)
-  const [frequency, setFrequency] = useState<(typeof sygTaskRecurrenceFrequencies)[number]>('weekly')
-  const [endRule, setEndRule] = useState<'never' | 'date' | 'count'>('never')
+  const [repeats, setRepeats] = useState(Boolean(recovered?.repeat))
+  const [frequency, setFrequency] = useState<(typeof sygTaskRecurrenceFrequencies)[number]>(recovered?.repeat?.frequency ?? 'weekly')
+  const [endRule, setEndRule] = useState<'never' | 'date' | 'count'>(recovered?.repeat?.endRule ?? 'never')
   const [reminderKind, setReminderKind] = useState<'none' | 'reminder' | 'alarm'>('none')
   const lastSubmission = useRef<{ fingerprint: string; requestId: string } | null>(null)
   const assignableMembers = canAssignOthers ? members : members.filter((member) => member.employeeId === employeeId)
@@ -161,19 +167,20 @@ export function CreateTaskDialog({ boardName, busy, canAssignOthers, employeeId,
   }
   return (
     <ModalDialog className="sygtasks-dialog sygtasks-dialog--task" title="Create a task" eyebrow={boardName} description="Define the work, assign ownership, and set a clear operational deadline." busy={busy} busyLabel="Creating task…" onClose={onClose}>
-      <form noValidate onSubmit={submit}>
-        <FormField label="Task title" error={validation.title}><input name="title" required maxLength={240} autoFocus data-dialog-autofocus onChange={() => setValidation((current) => ({ ...current, title: undefined }))} placeholder="What needs to be completed?" /></FormField>
+      <form noValidate onSubmit={submit} onChange={(event) => saveDraft?.(new FormData(event.currentTarget))}>
+        {saveDraft ? <p className="form-note">For privacy, refresh clears the description, assignee and alerts. Review these before creating the task.</p> : null}
+        <FormField label="Task title" error={validation.title}><input name="title" defaultValue={recovered?.title} required maxLength={240} autoFocus data-dialog-autofocus onChange={() => setValidation((current) => ({ ...current, title: undefined }))} placeholder="What needs to be completed?" /></FormField>
         <FormField label="Description" optional><textarea name="description" maxLength={10000} rows={5} placeholder="Include the expected outcome and any important context." /></FormField>
-        <div className="sygtasks-form-grid sygtasks-form-grid--two"><FormField label="Starting status"><select name="status" defaultValue="backlog">{sygTaskStatuses.filter((status) => !repeats || !['done', 'canceled', 'review', 'blocked'].includes(status)).map((status) => <option key={status} value={status}>{formatSygTaskStatus(status)}</option>)}</select></FormField><FormField label="Priority"><select name="priority" defaultValue="routine">{sygTaskPriorities.map((priority) => <option key={priority} value={priority}>{formatSygTaskPriority(priority)}</option>)}</select></FormField><FormField label="Assignee" optional><select name="assigneeId" defaultValue=""><option value="">Unassigned</option>{assignableMembers.map((member) => <option key={member.employeeId} value={member.employeeId}>{member.name}{member.username ? ` · @${member.username}` : ''}</option>)}</select></FormField><FormField label={repeats ? 'First due date and time' : 'Due date and time (Mountain Time)'} optional={!repeats} error={validation.dueAt}><input name="dueAt" type="datetime-local" onChange={() => setValidation((current) => ({ ...current, dueAt: undefined }))} /></FormField></div>
+        <div className="sygtasks-form-grid sygtasks-form-grid--two"><FormField label="Starting status"><select name="status" defaultValue={recovered?.status ?? 'backlog'}>{sygTaskStatuses.filter((status) => !repeats || !['done', 'canceled', 'review', 'blocked'].includes(status)).map((status) => <option key={status} value={status}>{formatSygTaskStatus(status)}</option>)}</select></FormField><FormField label="Priority"><select name="priority" defaultValue={recovered?.priority ?? 'routine'}>{sygTaskPriorities.map((priority) => <option key={priority} value={priority}>{formatSygTaskPriority(priority)}</option>)}</select></FormField><FormField label="Assignee" optional><select name="assigneeId" defaultValue=""><option value="">Unassigned</option>{assignableMembers.map((member) => <option key={member.employeeId} value={member.employeeId}>{member.name}{member.username ? ` · @${member.username}` : ''}</option>)}</select></FormField><FormField label={repeats ? 'First due date and time' : 'Due date and time (Mountain Time)'} optional={!repeats} error={validation.dueAt}><input name="dueAt" defaultValue={recovered?.dueAt} type="datetime-local" onChange={() => setValidation((current) => ({ ...current, dueAt: undefined }))} /></FormField></div>
         <section className={`sygtasks-recurrence-builder${repeats ? ' is-open' : ''}`}>
-          <label className="sygtasks-recurrence-toggle"><input type="checkbox" checked={repeats} onChange={(event) => { setRepeats(event.target.checked); setValidation((current) => ({ ...current, recurrence: undefined })) }} /><CalendarClock aria-hidden="true" size={21} /><span><strong>Repeat this task</strong><small>Create each occurrence as its own task, with separate progress and history.</small></span></label>
+          <label className="sygtasks-recurrence-toggle"><input type="checkbox" name="repeats" checked={repeats} onChange={(event) => { setRepeats(event.target.checked); setValidation((current) => ({ ...current, recurrence: undefined })) }} /><CalendarClock aria-hidden="true" size={21} /><span><strong>Repeat this task</strong><small>Create each occurrence as its own task, with separate progress and history.</small></span></label>
           {repeats ? <div className="sygtasks-recurrence-fields">
             <div className="sygtasks-guided-step"><span>1</span><div><strong>Choose the pattern</strong><small>The first due date above anchors the schedule.</small></div></div>
-            <div className="sygtasks-form-grid sygtasks-form-grid--three"><FormField label="Repeat"><select name="frequency" value={frequency} onChange={(event) => setFrequency(event.target.value as typeof frequency)}>{sygTaskRecurrenceFrequencies.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}</select></FormField><FormField label="Repeat every"><input name="intervalCount" type="number" inputMode="numeric" min={1} max={12} defaultValue={1} aria-label={`Repeat every number of ${frequency === 'daily' ? 'days' : frequency === 'weekly' ? 'weeks' : 'months'}`} /></FormField><FormField label="Time zone"><select name="timeZone" defaultValue="America/Denver">{sygTaskRecurrenceTimeZones.map((zone) => <option key={zone} value={zone}>{({ 'America/New_York': 'Eastern', 'America/Chicago': 'Central', 'America/Denver': 'Mountain', 'America/Los_Angeles': 'Pacific' } as const)[zone]}</option>)}</select></FormField></div>
+            <div className="sygtasks-form-grid sygtasks-form-grid--three"><FormField label="Repeat"><select name="frequency" value={frequency} onChange={(event) => setFrequency(event.target.value as typeof frequency)}>{sygTaskRecurrenceFrequencies.map((value) => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}</select></FormField><FormField label="Repeat every"><input name="intervalCount" type="number" inputMode="numeric" min={1} max={12} defaultValue={recovered?.repeat?.intervalCount ?? 1} aria-label={`Repeat every number of ${frequency === 'daily' ? 'days' : frequency === 'weekly' ? 'weeks' : 'months'}`} /></FormField><FormField label="Time zone"><select name="timeZone" defaultValue={recovered?.repeat?.timeZone ?? 'America/Denver'}>{sygTaskRecurrenceTimeZones.map((zone) => <option key={zone} value={zone}>{({ 'America/New_York': 'Eastern', 'America/Chicago': 'Central', 'America/Denver': 'Mountain', 'America/Los_Angeles': 'Pacific' } as const)[zone]}</option>)}</select></FormField></div>
             <div className="sygtasks-guided-step"><span>2</span><div><strong>Choose when it ends</strong><small>Existing occurrences are never rewritten when the series ends.</small></div></div>
-            <div className="sygtasks-recurrence-end" role="group" aria-label="Recurring task end rule">{([['never', 'No end date'], ['date', 'On a date'], ['count', 'After a number']] as const).map(([value, label]) => <label key={value} className={endRule === value ? 'is-selected' : ''}><input type="radio" name="endRule" checked={endRule === value} onChange={() => setEndRule(value)} /><span>{label}</span></label>)}</div>
-            {endRule === 'date' ? <FormField label="Last occurrence date"><input name="endsOn" type="date" /></FormField> : null}
-            {endRule === 'count' ? <FormField label="Number of occurrences"><input name="maxOccurrences" type="number" inputMode="numeric" min={1} max={500} defaultValue={10} /></FormField> : null}
+            <div className="sygtasks-recurrence-end" role="group" aria-label="Recurring task end rule">{([['never', 'No end date'], ['date', 'On a date'], ['count', 'After a number']] as const).map(([value, label]) => <label key={value} className={endRule === value ? 'is-selected' : ''}><input type="radio" name="endRule" value={value} checked={endRule === value} onChange={() => setEndRule(value)} /><span>{label}</span></label>)}</div>
+            {endRule === 'date' ? <FormField label="Last occurrence date"><input name="endsOn" type="date" defaultValue={recovered?.repeat?.endsOn} /></FormField> : null}
+            {endRule === 'count' ? <FormField label="Number of occurrences"><input name="maxOccurrences" type="number" inputMode="numeric" min={1} max={500} defaultValue={recovered?.repeat?.endRule === 'count' ? recovered.repeat.maxOccurrences : 10} /></FormField> : null}
             <div className="sygtasks-guided-step"><span>3</span><div><strong>Add an alert</strong><small>Optional. Alarms repeat until stopped or snoozed.</small></div></div>
             <div className="sygtasks-form-grid sygtasks-form-grid--two"><FormField label="Alert"><select name="reminderKind" value={reminderKind} onChange={(event) => setReminderKind(event.target.value as typeof reminderKind)}><option value="none">No alert</option><option value="reminder">Reminder</option><option value="alarm">Repeating alarm</option></select></FormField>{reminderKind !== 'none' ? <FormField label="Before due time"><select name="reminderOffsetMinutes" defaultValue="60"><option value="0">At due time</option><option value="15">15 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="1440">1 day</option><option value="10080">1 week</option></select></FormField> : <span />}</div>
             {reminderKind !== 'none' ? <label className="sygtasks-recurrence-email"><input name="reminderEmailEnabled" type="checkbox" /><span><strong>Also send email</strong><small>Each occurrence follows the employee's notification safeguards.</small></span></label> : null}

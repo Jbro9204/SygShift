@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
+import { useMemo } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CalendarClock, DatabaseZap, MapPin, Search, ShieldAlert, UsersRound } from 'lucide-react'
 import { DataStatePanel } from '../components/DataStatePanel'
@@ -154,7 +155,7 @@ function useOpportunityMutation() {
 }
 
 export function EventsPage() {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('EventsPage')
   const opportunitiesQuery = useQuery({
     queryKey: ['open-opportunities'],
     queryFn: getOpenOpportunities,

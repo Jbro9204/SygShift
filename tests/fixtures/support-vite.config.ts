@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
   plugins: [react()],
+  cacheDir: 'node_modules/.vite-support-fixture',
   envDir: false,
   resolve: { alias: [
     { find: /.*\/data\/support$/, replacement: fileURLToPath(new URL('./support-data.ts', import.meta.url)) },

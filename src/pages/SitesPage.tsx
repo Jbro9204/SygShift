@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { type FormEvent, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -649,7 +650,7 @@ function ExpandedSite({
 
 export function SitesPage() {
   const queryClient = useQueryClient()
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('SitesPage')
   const [statusFilter, setStatusFilter] = useState<SiteStatusFilter>('all')
   const [expandedSiteId, setExpandedSiteId] = useState<string | null>(null)
   const [siteEditor, setSiteEditor] = useState<Site | 'new' | null>(null)

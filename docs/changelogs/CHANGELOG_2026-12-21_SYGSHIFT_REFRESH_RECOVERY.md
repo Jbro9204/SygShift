@@ -1,0 +1,9 @@
+# SygShift | 12/21/2026 | Full-refresh recovery
+
+The prior quiet-refresh release protected open work during background refresh. Full browser reload rebuilt the form from scratch. Restore allowlisted inputs synchronously in the same tab after verified employee session, access generation, permissions and path checks. Remove on sign-out or rebind, reject stale writes, malformed and expired data. Eight-hour maximum from last write. No credential, authentication, payroll, schedule, time or report changes.
+
+- Recover schedule, roster, sites, patrol, actions, requests, report, task and other selected searches. No stored results, mutations or automatic submission.
+- Need Help and Support: recover non-confidential routine unsent steps, request ID and safe replies, scoped to the ticket and entry point. Clear on cancel/success. Private routing is sticky for recovery; read access and audience are rechecked. No private notes, sensitive topics, files, signatures or privileged decisions.
+- SygTasks: recover safe create-board and task fields within the authorized board. No private descriptions, assignments or alarms. Recovery needs available tab storage; not a universal form cache.
+- Targeted checks: 120 tests in selected suites, 33 after final privacy changes; dedicated support browser suite 12 passed in desktop/mobile Chromium with two full reloads and cancel. Isolated the support fixture cache and used the production Help launcher. No real tickets or punches.
+- Candidate for clean-install, native database and mandatory clock tests, hosted checks and guarded Worker rollout. Confirm fresh production build after fixture tests, authenticated workflows and readiness in release evidence. No migration. Rollback reference: c345c95426b6410d354d9f07aa6149c0ee0a3723 (Worker 65d59fb6-5f74-4430-9ba7-961f0aa93e40).

@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useDeferredValue, useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
@@ -171,7 +172,7 @@ export function WorkforceActivityReportWorkspace({
   const [employeeId, setEmployeeId] = useState('')
   const [location, setLocation] = useState('')
   const [outcome, setOutcome] = useState<WorkforceActivityOutcome | ''>('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('WorkforceActivityReportWorkspace')
   const deferredSearch = useDeferredValue(search.trim())
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<(typeof pageSizes)[number]>(25)

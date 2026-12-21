@@ -41,6 +41,8 @@ import {
 } from '../lib/supabase'
 import { lastCompletedPayrollWeek } from '../lib/time'
 import { bindViewDateSelectionOwner, clearViewDateSelections } from '../lib/sessionViewDateSelection'
+import { RecoveryContext, useRecoveryBinding } from '../hooks/useScopedRecovery'
+import { clearScopedRecovery } from '../lib/scopedRecovery'
 import { MaintenanceNotice, MaintenanceUnavailablePanel } from './MaintenanceNotice'
 import { getMaintenanceStatus, maintenanceFeatureForPath } from '../data/maintenance'
 import { deriveSystemServiceStatus, getSystemReadiness } from '../data/systemStatus'
@@ -536,6 +538,12 @@ export function AppShell() {
   const completedSignInKind = passwordRecoverySession
     ? null
     : completedSignInRecordKind(sessionContext, location.pathname, sharedIdentityScope)
+  const recoveryOwner = sessionContext && authSessionId && !authLoading && !needsSecurityCheckpoint
+    && !passwordRecoverySession && !requiredActionCheckpointActive && !lacksRouteAccess
+    && !isAccountSecurityRoute && sharedIdentityScopePermitsRoute && !requiredActionQuery.isPending
+    ? JSON.stringify([sessionContext.employeeId, authSessionId, sessionContext.accessGeneration,
+      sharedIdentityScope, sessionContext.role, [...sessionContext.permissions].sort()]) : ''
+  const recovery = useRecoveryBinding(recoveryOwner, location.pathname)
   // Required actions deliberately keep the application UI and every outbound
   // communications control unavailable. The global runtime remains connected,
   // however, so an already-authorized employee can still receive a direct call
@@ -550,7 +558,7 @@ export function AppShell() {
       enabled={communicationsRuntimeEnabled}
       permissions={sessionContext?.permissions ?? []}
     >
-      {content}
+      <RecoveryContext.Provider value={recovery}>{content}</RecoveryContext.Provider>
     </SygSphereCommunicationsRuntimeProvider>
   )
 
@@ -762,6 +770,7 @@ export function AppShell() {
       clearSharedIdentitySession()
       clearViewDateSelections()
       setAuthSessionId(null)
+      clearScopedRecovery()
       setSessionContext(null)
       setAuthMessage(message)
       setAuthLoading(false)
@@ -957,6 +966,7 @@ export function AppShell() {
         deactivateSharedIdentitySupabaseSession()
         clearSharedIdentitySession()
         clearViewDateSelections()
+        clearScopedRecovery()
         setSessionContext(null)
         setAuthRecoveryRequired(false)
         setAuthLoading(false)
@@ -1143,6 +1153,7 @@ export function AppShell() {
           if (!getSharedIdentitySessionScope()) clearSharedIdentitySession()
           deactivateSharedIdentitySupabaseSession()
           clearViewDateSelections()
+          clearScopedRecovery()
           setAuthSessionId(null)
           setSessionContext(null)
           setAuthRecoveryRequired(false)

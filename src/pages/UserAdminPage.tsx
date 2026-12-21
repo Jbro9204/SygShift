@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { type FormEvent, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -1137,7 +1138,7 @@ function EmployeeRecordRestoreDialog({
 
 export function UserAdminPage() {
   const queryClient = useQueryClient()
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('UserAdminPage')
   const [role, setRole] = useState('all')
   const [status, setStatus] = useState<'all' | EmployeeStatus>('active')
   const [account, setAccount] = useState<'all' | 'not_created' | 'active' | 'disabled'>('all')

@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -476,7 +477,7 @@ export function PatrolPage() {
   const navigate = useNavigate()
   const { patrolTab } = useParams<{ patrolTab?: string }>()
   const requestedTab: PatrolTab = patrolTab === 'my-patrol' || patrolTab === 'operations' || patrolTab === 'recovery' || patrolTab === 'routes' ? patrolTab : 'overview'
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('PatrolPage')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<(typeof pageSizes)[number]>(10)
   const [hitTarget, setHitTargetValue] = useState<{ assignment: PatrolAssignment, obligation: PatrolObligation | PatrolMakeupObligation | null } | null>(null)

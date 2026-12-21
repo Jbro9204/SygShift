@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
@@ -460,7 +461,7 @@ function TimeOffWorkspace({
   onEndNow: (request: TimeOffRequest) => void
   viewerEmployeeId: string
 }) {
-  const [searchDraft, setSearchDraft] = useState('')
+  const [searchDraft, setSearchDraft] = useRecoveredSearch('time-off-requests')
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<TimeOffPageStatus>('all')
   const [refresh, setRefresh] = useState(0)
@@ -718,7 +719,7 @@ export function CoverageWorkflowDialog({
   const [step, setStep] = useState(1)
   const [mode, setMode] = useState<CallOffCoverageMode>(initialMode)
   const [replacementEmployeeId, setReplacementEmployeeId] = useState('')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('RequestsPage-2')
   const [showUnavailable, setShowUnavailable] = useState(false)
   const [title, setTitle] = useState('Open shift available')
   const [body, setBody] = useState('A qualified guard is needed for this opening. Review the shift details and request it if you are available.')
@@ -890,7 +891,7 @@ function ShiftRequestsWorkspace({
   onDecision: (state: DecisionDialogState) => void
   requests: ShiftWorkRequest[]
 }) {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('RequestsPage-3')
   const normalizedSearch = search.trim().toLocaleLowerCase()
   const visible = requests.filter((request) => !normalizedSearch || [
     employeeName(request.employee),
@@ -952,7 +953,7 @@ function CallOffWorkspace({
   onConfirm: (pending: PendingCallOff) => void
   onReviewCoverage: (report: CallOffReport) => void
 }) {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('RequestsPage-4')
   const normalizedSearch = search.trim().toLocaleLowerCase()
   const visible = callOffs.filter((report) => !normalizedSearch || [
     employeeName(report.employee),

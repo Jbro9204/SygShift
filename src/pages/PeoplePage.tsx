@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, format } from 'date-fns'
@@ -379,7 +380,7 @@ function DirectoryProfileModal({
 }
 
 export function PeoplePage() {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('PeoplePage')
   const [status, setStatus] = useState<'all' | 'active' | 'leave'>('active')
   const [scope, setScope] = useState<WorkforceScope | null>(null)
   const [supervisorId, setSupervisorId] = useState('')

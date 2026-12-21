@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, Check, CheckCircle2, DatabaseZap, Mail, MailCheck, RefreshCw, Search, Send, ShieldAlert, TriangleAlert, UsersRound, X } from 'lucide-react'
@@ -30,7 +31,7 @@ function JobDetails({ batch, onClose, onRetry, retrying }: { batch: Notification
 function DeliveryOperations() {
   const queryClient = useQueryClient()
   const [status, setStatus] = useState<DeliveryStatus>('all')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('NotificationsPage-1')
   const [dateFrom, setDateFrom] = useState('')
   const [dateThrough, setDateThrough] = useState('')
   const [page, setPage] = useState(1)
@@ -62,7 +63,7 @@ function CompactPagination({ noun, page, pageSize, total, totalPages, setPage, s
 }
 
 function NotificationComposer({ onSent }: { onSent: () => Promise<void> }) {
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('NotificationsPage-2')
   const [employeeIds, setEmployeeIds] = useState<string[]>([])
   const [roles, setRoles] = useState<string[]>([])
   const [everyone, setEveryone] = useState(false)

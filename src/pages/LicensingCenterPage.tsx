@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -1317,7 +1318,7 @@ function EmployeeLicensingProfile({
 
 function LicensingManagementCenter() {
   const [summaryFilter, setSummaryFilter] = useState<SummaryFilter>('all')
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('LicensingCenterPage')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [credentialTypeFilter, setCredentialTypeFilter] = useState('all')
   const [employmentStatusFilter, setEmploymentStatusFilter] = useState<'all' | LicensingEmployee['employmentStatus']>('active')

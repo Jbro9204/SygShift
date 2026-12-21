@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SygTasksPage } from './SygTasksPage'
+import { RecoveryContext } from '../hooks/useScopedRecovery'
+import { bindRecoveryOwner, createScopedRecovery } from '../lib/scopedRecovery'
 
 const mocks = vi.hoisted(() => ({
   createTask: vi.fn(),
@@ -145,12 +147,15 @@ function worklist(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function renderPage(route = '/tasks') {
+function renderPage(route = '/tasks', owner = 'task-session') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  bindRecoveryOwner(owner)
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[route]}>
-        <SygTasksPage />
+        <RecoveryContext.Provider value={createScopedRecovery(owner, '/tasks')}>
+          <SygTasksPage />
+        </RecoveryContext.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -201,6 +206,7 @@ describe('SygTasksPage', () => {
     })
     mocks.mutate.mockReset().mockResolvedValue({ changed: true })
     mocks.createTask.mockReset().mockResolvedValue({ changed: true, taskId })
+    mocks.createRecurringTask.mockReset().mockResolvedValue({ changed: true, taskId })
     HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) { this.open = true })
     HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) { this.open = false })
   })
@@ -275,6 +281,111 @@ describe('SygTasksPage', () => {
     await user.click(screen.getByRole('button', { name: 'History Forward' }))
     expect(await screen.findByRole('heading', { name: 'Operations' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Boards 3/ })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('restores board name and authorized audience without description, then clears on cancel', async () => {
+    const before = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'New Board' }))
+    fireEvent.change(screen.getByLabelText(/Board name/), { target: { value: 'Check assignments' } })
+    fireEvent.click(screen.getByLabelText(/A team/))
+    fireEvent.change(screen.getByLabelText(/Description/), { target: { value: 'Private notes' } })
+    expect(JSON.stringify(sessionStorage)).not.toContain('Private notes')
+    before.unmount()
+    const restored = renderPage()
+    expect(await screen.findByLabelText(/Board name/)).toHaveValue('Check assignments')
+    expect(screen.getByLabelText(/A team/)).toBeChecked()
+    expect(screen.getByLabelText(/Description/)).toHaveValue('')
+    expect(mocks.mutate).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    restored.unmount()
+    renderPage()
+    await screen.findByRole('heading', { name: 'My Work' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('does not restore a shared board draft with revoked shared-management permission', async () => {
+    const before = renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'New Board' }))
+    fireEvent.change(screen.getByLabelText(/Board name/), { target: { value: 'Team coverage' } })
+    fireEvent.click(screen.getByLabelText(/A team/))
+    before.unmount()
+    mocks.getWorkspace.mockResolvedValueOnce({ ...workspace(), permissions: { viewShared: true, manageShared: false } })
+    renderPage()
+    await screen.findByRole('heading', { name: 'My Work' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mocks.mutate).not.toHaveBeenCalled()
+  })
+
+  it('restores recurring task details on the right board only, with no assignment or notifications', async () => {
+    const path = '/tasks?board=' + boardId
+    const before = renderPage(path)
+    fireEvent.click(await screen.findByRole('button', { name: 'New Task' }))
+    const field = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    field(/Task title/, 'Weekly review')
+    field(/Description/, 'Private description')
+    field(/PriorityRequired/, 'high')
+    field(/Assignee/, secondEmployeeId)
+    field(/Due date and time/, '2026-12-27T09:00')
+    fireEvent.click(screen.getByLabelText(/Repeat this task/))
+    field(/Repeat every number/, '3')
+    field(/Time zone/, 'America/Chicago')
+    fireEvent.click(screen.getByLabelText('After a number'))
+    field(/Number of occurrences/, '6')
+    field(/AlertRequired/, 'alarm')
+    fireEvent.click(screen.getByLabelText(/Also send email/))
+    expect(JSON.stringify(sessionStorage)).not.toContain('Private description')
+    expect(JSON.stringify(sessionStorage)).not.toContain(secondEmployeeId)
+    before.unmount()
+
+    const otherBoard = renderPage('/tasks?board=' + crypto.randomUUID())
+    await screen.findByRole('heading', { name: 'Operations' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    otherBoard.unmount()
+    const restored = renderPage(path)
+    expect(await screen.findByLabelText(/Task title/)).toHaveValue('Weekly review')
+    expect(screen.getByLabelText(/PriorityRequired/)).toHaveValue('high')
+    expect(screen.getByLabelText(/First due date/)).toHaveValue('2026-12-27T09:00')
+    expect(screen.getByLabelText(/Repeat every number/)).toHaveValue(3)
+    expect(screen.getByLabelText(/Time zone/)).toHaveValue('America/Chicago')
+    expect(screen.getByLabelText(/Number of occurrences/)).toHaveValue(6)
+    expect(screen.getByLabelText(/Description/)).toHaveValue('')
+    expect(screen.getByLabelText(/Assignee/)).toHaveValue('')
+    expect(screen.getByLabelText(/AlertRequired/)).toHaveValue('none')
+    expect(mocks.createTask).not.toHaveBeenCalled()
+    expect(mocks.createRecurringTask).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Create Task' }))
+    await waitFor(() => expect(mocks.createRecurringTask).toHaveBeenCalledTimes(1))
+    expect(mocks.createRecurringTask.mock.calls[0][0]).toMatchObject({
+      boardId, title: 'Weekly review', firstDueLocal: '2026-12-27T09:00', timeZone: 'America/Chicago',
+      intervalCount: 3, maxOccurrences: 6, reminderKind: 'none', reminderEmailEnabled: false, assigneeId: null,
+    })
+    expect(JSON.stringify(sessionStorage)).not.toContain('Weekly review')
+    restored.unmount()
+    renderPage(path)
+    await screen.findByRole('heading', { name: 'Operations' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('refuses task recovery on lost create access, another employee, detail views or a changed session', async () => {
+    const path = '/tasks?board=' + boardId
+    const before = renderPage(path)
+    fireEvent.click(await screen.findByRole('button', { name: 'New Task' }))
+    fireEvent.change(screen.getByLabelText(/Task title/), { target: { value: 'Test task' } })
+    expect(JSON.stringify(sessionStorage)).toContain('Test task')
+    before.unmount()
+    const denied = workspace()
+    denied.selectedBoard.canCreateTask = false
+    mocks.getWorkspace.mockResolvedValueOnce(denied).mockResolvedValueOnce({ ...workspace(), employeeId: secondEmployeeId })
+    for (const route of [path, path, path + '&task=' + taskId]) {
+      const other = renderPage(route)
+      await screen.findByRole('heading', { name: 'Operations' })
+      expect(screen.queryByLabelText(/Task title/)).toBeNull()
+      other.unmount()
+    }
+    renderPage(path, 'new-session')
+    await screen.findByRole('heading', { name: 'Operations' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(JSON.stringify(sessionStorage)).not.toContain('Test task')
   })
 
   it('validates board creation and submits the selected authorized scope once complete', async () => {

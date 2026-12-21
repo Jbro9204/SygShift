@@ -13,6 +13,26 @@ async function fillDetails(page: Page) {
   await page.getByLabel('Subject', { exact: true }).fill('Missing assignment for next week')
   await page.getByLabel('Complete description').fill('My assignment for next week is missing. I refreshed the schedule but still cannot see it.')
 }
+test('full reload preserves an unsent ticket twice and never submits it', async ({ page }) => {
+  const writes: string[] = []
+  page.on('request', request => { if (request.method() === 'POST') writes.push(request.url()) })
+  await openFixture(page, '?sidebar')
+  await page.getByRole('button', { name: 'Need Help?' }).click()
+  await fillDetails(page)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.reload()
+    await expect(page.getByLabel('Subject', { exact: true })).toHaveValue('Missing assignment for next week')
+    await expect(page.getByLabel('Specific issue')).toHaveValue('Missing shift')
+    await expect(page.getByLabel('Complete description')).toHaveValue('My assignment for next week is missing. I refreshed the schedule but still cannot see it.')
+  }
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Need Help?' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
 async function verifyControls(page: Page) {
   for (const control of await page.locator('.support-form input:not([type=checkbox]):not([type=radio]), .support-form select, .support-form textarea, .support-reply textarea, .support-management select').all()) {
     const style = await control.evaluate((element) => ({ radius: parseFloat(getComputedStyle(element).borderRadius), height: element.getBoundingClientRect().height, font: getComputedStyle(element).fontFamily, padding: parseFloat(getComputedStyle(element).paddingLeft) }))

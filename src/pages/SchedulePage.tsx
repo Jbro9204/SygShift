@@ -1,3 +1,4 @@
+import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, addWeeks, format, startOfWeek } from 'date-fns'
@@ -2429,7 +2430,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [weekStart, setWeekStart] = useState(() => validViewDateKey(requestedWeekKey)
     ? startOfWeek(dateKeyToLocalDate(requestedWeekKey), { weekStartsOn: 0 })
     : startOfWeek(today, { weekStartsOn: 0 }))
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useRecoveredSearch('SchedulePage')
   const [employeeScheduleRange, setEmployeeScheduleRange] = useState<EmployeeScheduleRange>(requestedEmployeeRange ?? '2w')
   const [selectionOwnerId, setSelectionOwnerId] = useState<string | null>(null)
   const [siteFilter, setSiteFilter] = useState('all')
