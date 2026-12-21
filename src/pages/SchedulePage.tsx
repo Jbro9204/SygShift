@@ -69,6 +69,7 @@ import {
 } from '../lib/sessionViewDateSelection'
 import { scheduleTeamViewPermissions } from '../app/accessPolicy'
 import { scheduledOvertimePreviewBlocksSave } from '../scheduleDraftEdit'
+import { scheduledOvertimeLines } from '../lib/scheduledOvertime'
 import { downloadScheduleCalendar } from '../schedule/calendar'
 import { copyWeekFailureMessage } from '../schedule/copyWeekFeedback'
 import { usePersonalScheduleDateBasis } from '../schedule/personalScheduleDate'
@@ -721,7 +722,7 @@ function ShiftCard({
       <div className={isDispatchCoverageShift(shift) ? 'shift-card__heading shift-card__heading--dispatch' : 'shift-card__heading'}>
         <strong>{shiftTimeRange(shift)}</strong>
         {dispatchCoverageLabel(shift) ? <span className="shift-tag shift-tag--dispatch">{dispatchCoverageLabel(shift)}</span> : null}
-        {shift.is_overtime ? <span className="shift-tag shift-tag--overtime">OT</span> : null}
+        {shift.is_overtime ? <span className="shift-tag shift-tag--overtime" title="Schedule label only. Actual overtime is calculated from time worked.">OT</span> : null}
         {shift.payrollCategory !== 'regular' ? <span className="shift-tag shift-tag--payroll">{payrollCategoryLabel(shift.payrollCategory)}</span> : null}
         {shift.coverage?.marker === 'call_off' ? <span className="shift-tag shift-tag--call-off">CALL OFF</span> : null}
         {shift.coverage?.marker === 'coverage' ? <span className="shift-tag shift-tag--coverage">COVERAGE</span> : null}
@@ -1314,10 +1315,7 @@ function EditShiftDialog({
             <AlertCircle aria-hidden="true" size={18} />
             <div>
               <strong>Scheduled overtime approval required</strong>
-              <p>
-                This employee has {(overtimePreview.currentMinutes / 60).toFixed(2)} other scheduled hours for {format(new Date(`${overtimePreview.weekStartsOn}T12:00:00`), 'MM/dd/yyyy')}–{format(new Date(`${overtimePreview.weekEndsOn}T12:00:00`), 'MM/dd/yyyy')}.
-                This edited shift adds {(overtimePreview.proposedMinutes / 60).toFixed(2)} hours, resulting in {(overtimePreview.resultingMinutes / 60).toFixed(2)} total hours and {(overtimePreview.overtimeMinutes / 60).toFixed(2)} overtime hours.
-              </p>
+              {scheduledOvertimeLines(overtimePreview).map((line) => <p key={line}>{line}</p>)}
               <label>
                 Approval note
                 <textarea
@@ -1334,7 +1332,7 @@ function EditShiftDialog({
         ) : null}
         <div className="schedule-builder__checks schedule-edit-form__checks">
           <label className="check-field"><input checked={isOpen} name="isOpen" onChange={(event) => setIsOpen(event.target.checked)} type="checkbox" /> Show as open if coverage is still needed</label>
-          <label className="check-field"><input checked={isOvertime} name="isOvertime" onChange={(event) => setIsOvertime(event.target.checked)} type="checkbox" /> Mark as overtime</label>
+          <label className="check-field"><input checked={isOvertime} name="isOvertime" onChange={(event) => setIsOvertime(event.target.checked)} type="checkbox" /> Mark as overtime (schedule label only)</label>
         </div>
         {shift.requires_armed ? <p className="form-note">This shift requires an active armed credential. If the credential is not on file yet, SygShift requires a double-confirmed override reason before saving.</p> : null}
         {suggestions?.suggestions.length ? (
@@ -1883,10 +1881,7 @@ function SchedulerShiftModal({
               <AlertCircle aria-hidden="true" size={17} />
               <div>
                 <strong>Scheduled overtime approval required</strong>
-                <p>
-                  This employee currently has {(overtimePreview.currentMinutes / 60).toFixed(2)} scheduled hours for {format(new Date(`${overtimePreview.weekStartsOn}T12:00:00`), 'MM/dd/yyyy')}–{format(new Date(`${overtimePreview.weekEndsOn}T12:00:00`), 'MM/dd/yyyy')}.
-                  This shift adds {(overtimePreview.proposedMinutes / 60).toFixed(2)} hours, resulting in {(overtimePreview.resultingMinutes / 60).toFixed(2)} total hours and {(overtimePreview.overtimeMinutes / 60).toFixed(2)} overtime hours.
-                </p>
+                {scheduledOvertimeLines(overtimePreview).map((line) => <p key={line}>{line}</p>)}
                 <label>
                   Approval note
                   <textarea
@@ -2126,7 +2121,7 @@ function EmployeeWeekDialog({
                           {shift.coverage?.marker === 'call_off' ? <span className="shift-tag shift-tag--call-off">CALL OFF</span> : null}
                           {shift.coverage?.marker === 'coverage' ? <span className="shift-tag shift-tag--coverage">COVERAGE</span> : null}
                           {shift.requires_armed ? <span className="shift-tag shift-tag--armed">Armed</span> : <span className="shift-tag">Unarmed</span>}
-                          {shift.is_overtime ? <span className="shift-tag shift-tag--overtime">OT</span> : null}
+                          {shift.is_overtime ? <span className="shift-tag shift-tag--overtime" title="Schedule label only. Actual overtime is calculated from time worked.">OT</span> : null}
                           {source.reviewNeeded ? <span className="shift-tag shift-tag--review">Review needed</span> : null}
                           {openCount ? <span className="shift-tag shift-tag--open">{openCount} open</span> : <span className="shift-tag shift-tag--covered">Covered</span>}
                         </div>
@@ -4423,13 +4418,11 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 <AlertCircle aria-hidden="true" size={18} />
                 <div>
                   <strong>Scheduled overtime approval required</strong>
-                  <p>
-                    {builderEmployeeName(openShiftEmployee)} has {(openShiftOvertimePreviewQuery.data.currentMinutes / 60).toFixed(2)} scheduled hours for {format(new Date(`${openShiftOvertimePreviewQuery.data.weekStartsOn}T12:00:00`), 'MM/dd/yyyy')}–{format(new Date(`${openShiftOvertimePreviewQuery.data.weekEndsOn}T12:00:00`), 'MM/dd/yyyy')}.
-                    {' '}This coverage adds {(openShiftOvertimePreviewQuery.data.proposedMinutes / 60).toFixed(2)} hours, resulting in {(openShiftOvertimePreviewQuery.data.resultingMinutes / 60).toFixed(2)} total hours and {(openShiftOvertimePreviewQuery.data.overtimeMinutes / 60).toFixed(2)} overtime hours.
-                  </p>
+                  <p>{builderEmployeeName(openShiftEmployee)}</p>
+                  {scheduledOvertimeLines(openShiftOvertimePreviewQuery.data).map((line) => <p key={line}>{line}</p>)}
                   {openShiftOvertimePreviewQuery.data.countedShifts.length ? (
                     <details className="overtime-counted-shifts">
-                      <summary>View the {openShiftOvertimePreviewQuery.data.countedShifts.length} existing shift{openShiftOvertimePreviewQuery.data.countedShifts.length === 1 ? '' : 's'} being counted</summary>
+                      <summary>View the {openShiftOvertimePreviewQuery.data.countedShifts.length} existing shift{openShiftOvertimePreviewQuery.data.countedShifts.length === 1 ? '' : 's'} counted for the week of {openShiftOvertimePreviewQuery.data.weekStartsOn}</summary>
                       <div>
                         {openShiftOvertimePreviewQuery.data.countedShifts.map((shift) => (
                           <span key={shift.shiftId}>
@@ -4471,7 +4464,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   onChange={(event) => updateOpenShiftForm({ isOvertime: event.target.checked })}
                   type="checkbox"
                 />
-                Mark this as overtime
+                Mark this as overtime (schedule label only)
               </label>
               <label className="check-field">
                 <input

@@ -49,6 +49,7 @@ import { continentalUsTimeZoneLabel } from '../lib/usTimeZones'
 import { AttendanceReportModal, AttendanceReportSuccess } from './AttendanceReport'
 import { canViewOwnTime } from './timePermissions'
 import { isActiveInProgressTimeRow } from './timePayroll'
+import { payrollWeekStartForDate } from './payrollBoundary'
 import {
   hasSplitPayrollAllocation,
   payrollAllocatedPaidMinutes,
@@ -241,11 +242,10 @@ export function MyTimePage() {
     const payrollToday = periodQuery.data
       ? dateKeyInTimeZone(new Date(periodQuery.data.serverTimestamp), periodQuery.data.timeZone)
       : null
-    const currentWeekDate = payrollToday ? new Date(`${payrollToday}T12:00:00Z`) : null
-    if (currentWeekDate) currentWeekDate.setUTCDate(currentWeekDate.getUTCDate() - (currentWeekDate.getUTCDay() - (periodQuery.data?.weekStartsOn ?? 0) + 7) % 7)
-    const activeWeek = currentWeekDate?.toISOString().slice(0, 10)
+    const activeWeek = payrollToday ? payrollWeekStartForDate(payrollToday, periodQuery.data?.weekStartsOn) : null
     return {
       payPeriod: payrollAllocatedPaidMinutes(rows, selectedPeriod),
+      overtime: rows.reduce((sum, row) => sum + row.overtimeMinutes, 0),
       pendingCorrections: reviewQuery.data?.pendingCorrections.length ?? dashboard?.pendingCorrectionCount ?? 0,
       today: sumOccurrencePaidMinutes(todayRows),
       week: activeWeek ? payrollAllocatedPaidMinutesForWeek(currentRows, activeWeek) : 0,
@@ -354,9 +354,9 @@ export function MyTimePage() {
           />
           <label className="my-time-period-picker"><span>Pay period</span><select aria-label="Pay period" onChange={(event) => selectPayPeriod(Number(event.target.value))} value={selectedPeriod.offset}>{availablePeriods.map((period) => <option key={period.offset} value={period.offset}>{period.offset === 0 ? 'Current period' : period.offset === 1 ? 'Previous period' : 'Two periods ago'} · {formatUsDateKey(period.fromDate)} – {formatUsDateKey(period.throughDate)}</option>)}</select><small>History is for review. Contact Timekeeping about errors; selecting a period does not change your live clock or approved payroll.</small></label>
           <div className="time-command-grid my-time-summary-card__metrics" aria-busy={periodQuery.isPending || reviewQuery.isPending}>
-            <TimeMetricCard detail="Paid time recorded today." icon={Clock3} label="Today" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.today)} hrs`} />
+            <TimeMetricCard detail="Full shifts starting today." icon={Clock3} label="Today" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.today)} hrs`} />
             <TimeMetricCard detail="Paid time for the current week." icon={CalendarDays} label="This Week" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.week)} hrs`} />
-            <TimeMetricCard detail="Paid time in the selected pay period." icon={FileClock} label="Selected Period" value={reviewQuery.isPending ? 'Loading…' : reviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.payPeriod)} hrs`} />
+            <TimeMetricCard detail={totals.overtime ? `Includes ${payrollHours(totals.overtime)} hrs overtime.` : 'Paid time in the selected pay period.'} icon={FileClock} label="Selected Period" value={reviewQuery.isPending ? 'Loading…' : reviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.payPeriod)} hrs`} />
             <TimeMetricCard
               detail="Correction requests waiting for review."
               icon={AlertTriangle}
@@ -856,6 +856,7 @@ function MyTimecardRow({
       </div>
       <div className="my-time-row__hours">
         <strong>{payrollHours(occurrenceMinutes.paidMinutes)} hrs</strong>
+        {occurrenceMinutes.overtimeMinutes > 0 ? <small>Full shift includes {payrollHours(occurrenceMinutes.overtimeMinutes)} hrs OT</small> : null}
         <span>{occurrenceMinutes.breakMinutes} unpaid break min</span>
       </div>
       <div className="my-time-row__status">
@@ -1059,6 +1060,7 @@ function myTimePayrollAllocationNote(row: TimekeepingReviewRow): string | null {
   const allocations = row.payrollWeekAllocations ?? []
   const breakdown = allocations.map((allocation) => (
     `${payrollHours(allocation.paidMinutes)} hrs to ${formatUsDateKey(allocation.weekStartsOn)}–${formatUsDateKey(allocation.weekEndsOn)}`
+    + (allocation.overtimeMinutes > 0 ? ` (includes ${payrollHours(allocation.overtimeMinutes)} hrs OT)` : '')
   ))
   const remainder = payrollAllocationRemainderMinutes(row)
   if (remainder > 0) breakdown.push(`${payrollHours(remainder)} hrs to an adjacent pay period`)

@@ -49,7 +49,7 @@ describe('payroll category presentation', () => {
 
     const table = screen.getByRole('table')
     expect(within(table).getByRole('columnheader', { name: 'Total worked' })).toBeInTheDocument()
-    expect(within(table).getByRole('columnheader', { name: 'Regular' })).toBeInTheDocument()
+    expect(within(table).getByRole('columnheader', { name: 'Regular category' })).toBeInTheDocument()
     expect(within(table).getByRole('columnheader', { name: 'EP' })).toBeInTheDocument()
     expect(within(table).getByRole('columnheader', { name: 'TRUEP' })).toBeInTheDocument()
     expect(within(table).getByRole('columnheader', { name: 'Non-OT' })).toBeInTheDocument()

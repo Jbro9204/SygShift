@@ -11,7 +11,9 @@ import { activeTimeState } from '../data/timekeeping'
 import type { SessionContext } from '../data/auth'
 import type { TimeOperationsWorkspace } from '../data/timeOperations'
 import { DEFAULT_TIME_RULES, TIME_RISK_THRESHOLDS, currentPayrollPeriod, type TimePeriod } from './timeRules'
-import { ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS, workedTimePayrollReview } from './timePayroll'
+import { ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS, payrollLockBlocker, workedTimePayrollReview } from './timePayroll'
+import { payrollAllocatedPaidMinutesForWeek, payrollOccurrenceMinutes, payrollWeekAllocationsForRow } from './payrollAllocations'
+import { payrollWeekStartForDate, shiftDateKey } from './payrollBoundary'
 export { canExportPayroll, canViewTeamTime } from './timePermissions'
 
 export type TimeCommandRoleMode = 'employee' | 'salary' | 'operations' | 'admin'
@@ -50,6 +52,7 @@ export interface TimeCommandCenterModel {
   payrollReadiness: {
     awaitingApproval: number
     blocked: number
+    onHold: boolean
     percent: number | null
     ready: number
     total: number
@@ -99,7 +102,7 @@ export function buildTimeCommandCenterModel(input: {
     exceptions: summarizeExceptions(workedReview),
     missingPunches: summarizeMissingPunches(workedReview, input.operationsWorkspace),
     overtimeRisk: summarizeOvertimeRisk(workedReview),
-    payrollReadiness: summarizePayrollReadiness(workedReview),
+    payrollReadiness: summarizePayrollReadiness(workedReview, input.review),
     period: {
       ...period,
       status: periodStatus,
@@ -111,17 +114,18 @@ export function buildTimeCommandCenterModel(input: {
       employmentType: input.dashboard.employee.employmentType,
       payPeriodPaidMinutes: sumMinutes(selfRows),
       pendingCorrections: input.dashboard.pendingCorrectionCount,
-      todayPaidMinutes: sumMinutes(todayRows),
-      weeklyPaidMinutes: sumWeeklyMinutes(selfRows, input.dashboard.operationalDate),
+      todayPaidMinutes: todayRows.reduce((sum, row) => sum + payrollOccurrenceMinutes(row).paidMinutes, 0),
+      weeklyPaidMinutes: sumWeeklyMinutes(selfRows, input.dashboard.operationalDate, input.review?.payrollRules?.weekStartsOn),
     },
   }
 }
 
-function summarizePayrollReadiness(review?: TimekeepingReview): TimeCommandCenterModel['payrollReadiness'] {
+function summarizePayrollReadiness(review?: TimekeepingReview, source?: TimekeepingReview): TimeCommandCenterModel['payrollReadiness'] {
   if (!review) {
     return {
       awaitingApproval: 0,
       blocked: 0,
+      onHold: false,
       percent: null,
       ready: 0,
       total: 0,
@@ -130,10 +134,12 @@ function summarizePayrollReadiness(review?: TimekeepingReview): TimeCommandCente
   }
 
   const total = review.summary.rowCount
+  const onHold = total > 0 && total === review.summary.readyCount && Boolean(payrollLockBlocker(source))
   return {
     awaitingApproval: review.summary.pendingCorrectionCount,
     blocked: Math.max(0, total - review.summary.readyCount),
-    percent: total > 0 ? Math.round((review.summary.readyCount / total) * 100) : null,
+    onHold,
+    percent: total > 0 && !onHold ? Math.round((review.summary.readyCount / total) * 100) : null,
     ready: review.summary.readyCount,
     total,
     unresolvedExceptions: review.summary.exceptionCount,
@@ -185,14 +191,25 @@ function summarizeMissingPunches(
 function summarizeOvertimeRisk(review?: TimekeepingReview): TimeCommandCenterModel['overtimeRisk'] {
   if (!review) return { alreadyInOvertime: 0, approachingDaily: 0, approachingWeekly: 0, projected: null }
   const weekTotals = new Map<string, number>()
+  const dailyTotals = new Map<string, number>()
+  const alreadyInOvertime = new Set<string>()
+  const weeklyLimit = review.payrollRules?.weeklyOvertimeMinutes ?? DEFAULT_TIME_RULES.weeklyOvertimeMinutes
+  const dailyLimit = review.payrollRules?.dailyOvertimeMinutes ?? DEFAULT_TIME_RULES.dailyOvertimeMinutes
   for (const row of review.rows) {
-    const weekKey = `${row.employeeId}:${row.weekStartsOn ?? row.operationalDate}`
-    weekTotals.set(weekKey, (weekTotals.get(weekKey) ?? 0) + row.paidMinutes)
+    if (row.overtimeMinutes > 0) alreadyInOvertime.add(row.employeeId)
+    const dayKey = `${row.employeeId}:${row.operationalDate}`
+    dailyTotals.set(dayKey, (dailyTotals.get(dayKey) ?? 0) + payrollOccurrenceMinutes(row).paidMinutes)
+    const start = payrollWeekStartForDate(row.operationalDate, review.payrollRules?.weekStartsOn)
+    for (const part of payrollWeekAllocationsForRow(row, { weekStartsOn: start, weekEndsOn: shiftDateKey(start, 6) })) {
+      const weekKey = `${row.employeeId}:${part.weekStartsOn}`
+      const eligible = part.paidMinutes - (part.dailyOvertimeMinutes ?? 0) - (part.consecutiveOvertimeMinutes ?? 0)
+      weekTotals.set(weekKey, (weekTotals.get(weekKey) ?? 0) + eligible)
+    }
   }
   return {
-    alreadyInOvertime: review.rows.filter((row) => row.overtimeMinutes > 0).length,
-    approachingDaily: review.rows.filter((row) => row.overtimeMinutes === 0 && row.paidMinutes >= TIME_RISK_THRESHOLDS.dailyApproachingOvertimeMinutes).length,
-    approachingWeekly: [...weekTotals.values()].filter((minutes) => minutes >= TIME_RISK_THRESHOLDS.weeklyApproachingOvertimeMinutes && minutes < DEFAULT_TIME_RULES.weeklyOvertimeMinutes).length,
+    alreadyInOvertime: alreadyInOvertime.size,
+    approachingDaily: [...dailyTotals.values()].filter((minutes) => minutes >= TIME_RISK_THRESHOLDS.dailyApproachingOvertimeMinutes && minutes <= dailyLimit).length,
+    approachingWeekly: [...weekTotals.values()].filter((minutes) => minutes >= TIME_RISK_THRESHOLDS.weeklyApproachingOvertimeMinutes && minutes <= weeklyLimit).length,
     projected: null,
   }
 }
@@ -220,8 +237,12 @@ function sumMinutes(rows: TimekeepingReviewRow[]): number {
   return rows.reduce((total, row) => total + row.paidMinutes, 0)
 }
 
-function sumWeeklyMinutes(rows: TimekeepingReviewRow[], operationalDate: string): number {
-  const activeRow = rows.find((row) => row.operationalDate === operationalDate)
-  if (!activeRow?.weekStartsOn) return sumMinutes(rows)
-  return sumMinutes(rows.filter((row) => row.weekStartsOn === activeRow.weekStartsOn))
+function sumWeeklyMinutes(rows: TimekeepingReviewRow[], operationalDate: string, startDay?: number): number {
+  const weekStart = payrollWeekStartForDate(operationalDate, startDay)
+  return rows.reduce((sum, row) => {
+    if (row.payrollWeekAllocations?.length || row.payrollBatchWeekStartsOn || row.weekStartsOn) {
+      return sum + payrollAllocatedPaidMinutesForWeek([row], weekStart)
+    }
+    return sum + (payrollWeekStartForDate(row.operationalDate, startDay) === weekStart ? row.paidMinutes : 0)
+  }, 0)
 }

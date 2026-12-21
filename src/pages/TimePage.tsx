@@ -89,6 +89,7 @@ import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { TimeCommandCenterPage } from '../time/TimeCommandCenterPage'
 import { ZonedTimeOccurrenceChoice } from '../time/ZonedDateTimeField'
 import { payrollLockBlocker, workedTimePayrollReview } from '../time/timePayroll'
+import { isPartialPayrollWeek, partialWeekWarning } from '../time/payrollEvidence'
 import { currentPayrollWeek } from '../time/timeRules'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from '../time/timekeepingReviewRetry'
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
@@ -673,9 +674,8 @@ export function TimeMaintenanceWorkbench({
   const selectedPayrollAllocatedMinutes = selectedPayrollSummary?.paidMinutes
   const selectedDifferenceMinutes = selectedWorkedMinutes === undefined ? null : selectedWorkedMinutes - selectedScheduledMinutes
   const selectedNeedsAttention = (selectedOperationalSummary?.exceptionCount ?? 0) + selectedPendingCorrections
-  const selectedHasDifferentPayrollAllocation = selectedWorkedMinutes !== undefined
-    && selectedPayrollAllocatedMinutes !== undefined
-    && selectedWorkedMinutes !== selectedPayrollAllocatedMinutes
+  const selectedHasDifferentPayrollAllocation = (selectedWorkedMinutes ?? 0) !== (selectedPayrollAllocatedMinutes ?? 0)
+    || (selectedOperationalSummary?.overtimeMinutes ?? 0) !== (selectedPayrollSummary?.overtimeMinutes ?? 0)
   const visibleEvents = showOverview ? [] : events
   const overviewEventCount = overviewRows.reduce((total, row) => total + row.eventCount, 0)
   const overviewPendingCount = overviewRows.reduce((total, row) => total + row.pendingCorrectionCount, 0)
@@ -869,7 +869,7 @@ export function TimeMaintenanceWorkbench({
             <details className="time-maintenance-breakdown">
               <summary>View hours breakdown</summary>
               <div className="time-maintenance-breakdown__grid">
-                <span><small>Regular</small><strong>{payrollHours(selectedOperationalSummary?.regularCategoryMinutes ?? 0)} hr</strong></span>
+                <span><small>Regular category</small><strong>{payrollHours(selectedOperationalSummary?.regularCategoryMinutes ?? 0)} hr</strong></span>
                 <span><small>EP</small><strong>{payrollHours(selectedOperationalSummary?.epMinutes ?? 0)} hr</strong></span>
                 <span><small>TRUEP</small><strong>{payrollHours(selectedOperationalSummary?.truepMinutes ?? 0)} hr</strong></span>
                 {(selectedOperationalSummary?.unclassifiedCategoryMinutes ?? 0) > 0 ? <span><small>Legacy unclassified</small><strong>{payrollHours(selectedOperationalSummary?.unclassifiedCategoryMinutes ?? 0)} hr</strong></span> : null}
@@ -878,10 +878,10 @@ export function TimeMaintenanceWorkbench({
                 <span><small>Unpaid breaks</small><strong>{payrollHours(selectedOperationalSummary?.breakMinutes ?? 0)} hr</strong></span>
                 <span><small>Completed work segments</small><strong>{selectedOperationalSummary?.workedShiftCount ?? 0}</strong></span>
               </div>
-              <small>Regular, EP, and TRUEP partition total worked hours. Overtime is already included in one category.</small>
+              <small>Full shifts by start date. Regular, EP, and TRUEP are work categories, not extra hours. Non-OT + OT = total worked.</small>
               {selectedHasDifferentPayrollAllocation ? (
                 <p className="time-maintenance-breakdown__allocation-note">
-                  <strong>Payroll boundary allocation:</strong> {payrollHours(selectedPayrollAllocatedMinutes ?? 0)} hr falls inside these selected dates. Operational totals keep complete overnight shifts on the workday they started; payroll can carry minutes into the next range or include minutes from a prior workday at the Sunday midnight boundary.
+                  <strong>Payroll boundary allocation:</strong> {payrollHours(selectedPayrollAllocatedMinutes ?? 0)} hr falls inside these selected dates ({payrollHours(selectedPayrollSummary?.regularMinutes ?? 0)} non-OT + {payrollHours(selectedPayrollSummary?.overtimeMinutes ?? 0)} OT). Operations keeps overnight shifts on the start date. Payroll counts only minutes in the selected range.
                 </p>
               ) : null}
             </details>
@@ -1519,7 +1519,7 @@ function ShiftPicker({
             <em>{formatTime(shift.startsAt, displayTimeZone)} - {formatTime(shift.endsAt, displayTimeZone)}</em>
           </span>
           <b>{shiftRequirementLabel(shift.requiresArmed)}</b>
-          {shift.isOvertime ? <b>OT</b> : null}
+          {shift.isOvertime ? <b>Projected OT</b> : null}
         </label>
       ))}
     </fieldset>
@@ -1697,7 +1697,7 @@ function PayrollRulesPanel({ review }: { review: TimekeepingReview }) {
       <article>
         <span>Overtime</span>
         <strong>{payrollHours(rules.dailyOvertimeMinutes)} daily / {payrollHours(rules.weeklyOvertimeMinutes)} weekly</strong>
-        <small>Daily OT is counted before weekly OT.</small>
+        <small>Daily and consecutive OT are counted first. Weekly OT excludes those minutes.</small>
       </article>
       <article>
         <span>Export source</span>
@@ -1757,9 +1757,9 @@ function MyTimeHistory({ dashboard, defaultDate }: { dashboard: TimekeepingDashb
               <small>Total paid time in this range.</small>
             </article>
             <article>
-              <span>Regular</span>
+              <span>Regular category</span>
               <strong>{payrollHours(review.summary.regularCategoryMinutes ?? 0)} hr</strong>
-              <small>Regular payroll-category hours.</small>
+              <small>Includes overtime in this category.</small>
             </article>
             <article><span>EP</span><strong>{payrollHours(review.summary.epMinutes ?? 0)} hr</strong><small>Executive Protection hours.</small></article>
             <article><span>TRUEP</span><strong>{payrollHours(review.summary.truepMinutes ?? 0)} hr</strong><small>TRUEP hours.</small></article>
@@ -1767,7 +1767,7 @@ function MyTimeHistory({ dashboard, defaultDate }: { dashboard: TimekeepingDashb
             <article className={review.summary.overtimeMinutes ? 'import-metric--attention' : ''}>
               <span>OT</span>
               <strong>{payrollHours(review.summary.overtimeMinutes)} hr</strong>
-              <small>Daily or weekly overtime, already included in one category.</small>
+              <small>Daily, consecutive or weekly overtime, already included in one category.</small>
             </article>
             {(review.summary.unclassifiedCategoryMinutes ?? 0) > 0 ? <article className="import-metric--attention"><span>Legacy unclassified</span><strong>{payrollHours(review.summary.unclassifiedCategoryMinutes ?? 0)} hr</strong><small>Historical locked hours without a recorded category.</small></article> : null}
             <article className={review.summary.pendingCorrectionCount ? 'import-metric--attention' : ''}>
@@ -1852,7 +1852,7 @@ function PayrollReviewTable({
             <th>Clock in</th>
             <th>Clock out</th>
             <th>Payroll category</th>
-            <th>Regular</th>
+            <th>Regular category</th>
             <th>EP</th>
             <th>TRUEP</th>
             <th>Non-OT</th>
@@ -2080,7 +2080,7 @@ function SupervisorTimeReview({
     },
   })
   const review = useMemo(() => workedTimePayrollReview(reviewQuery.data), [reviewQuery.data])
-  const lockBlockedReason = payrollLockBlocker(review)
+  const lockBlockedReason = payrollLockBlocker(reviewQuery.data)
   const canLockExport = Boolean(canExportPayroll && review && lockBlockedReason === '' && exportNote.trim().length > 0 && !exportMutation.isPending)
 
   return (
@@ -2106,7 +2106,7 @@ function SupervisorTimeReview({
           <section className="time-review-metrics" aria-label="Payroll review totals">
             <article><span>Worked rows</span><strong>{review.summary.rowCount}</strong><small>Clock-in/out groups in range</small></article>
             <article><span>Total worked</span><strong>{payrollHours(review.summary.paidMinutes)}</strong><small>Worked-time export preview</small></article>
-            <article><span>Regular</span><strong>{payrollHours(review.summary.regularCategoryMinutes ?? 0)}</strong><small>Regular payroll-category hours</small></article>
+            <article><span>Regular category</span><strong>{payrollHours(review.summary.regularCategoryMinutes ?? 0)}</strong><small>Includes OT worked in this category</small></article>
             <article><span>EP</span><strong>{payrollHours(review.summary.epMinutes ?? 0)}</strong><small>Executive Protection hours</small></article>
             <article><span>TRUEP</span><strong>{payrollHours(review.summary.truepMinutes ?? 0)}</strong><small>TRUEP hours</small></article>
             <article><span>Non-overtime</span><strong>{payrollHours(review.summary.regularMinutes)}</strong><small>Worked hours before overtime</small></article>
@@ -2115,6 +2115,7 @@ function SupervisorTimeReview({
           </section>
 
           <PayrollRulesPanel review={review} />
+          {isPartialPayrollWeek(fromDate, throughDate, review.payrollRules?.weekStartsOn) ? <div className="inline-note">{partialWeekWarning}</div> : null}
 
           <div className="inline-note">
             Payroll export includes only time recorded by SygShift clock-in/out punches. Scheduled shifts and salary

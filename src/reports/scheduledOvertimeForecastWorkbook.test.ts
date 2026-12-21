@@ -29,6 +29,9 @@ const forecast: ScheduledOvertimeForecast = {
     employmentType: 'hourly',
     jobTitle: 'Armed Guard',
     overtimeMinutes: 480,
+    dailyOvertimeMinutes: 60,
+    consecutiveOvertimeMinutes: 0,
+    weeklyOvertimeMinutes: 420,
     scheduledMinutes: 2880,
     shiftCount: 6,
     shifts: [{
@@ -70,6 +73,10 @@ describe('Scheduled overtime workbook', () => {
     expect(sheets[1].mergedCells).toContain('B3:J3')
     expect(sheets[2].mergedCells).toContain('B4:G4')
     expect(sheets[0].rows.flat()).toContain('Matt approved')
+    expect(sheets[0].rows[9].slice(-3)).toEqual(['Daily OT hours', 'Consecutive OT hours', 'Weekly OT hours'])
+    expect(sheets[0].rows[10].slice(-3)).toEqual([1, 0, 7])
+    expect(sheets[1].rows.flat()).toContain('Hours this week')
+    expect(sheets[2].rows.flat()).toContain('Weekly headroom (hours)')
     expect(sheets[1].rows.flat()).toContain("B'Nai · Armed coverage")
     expect(sheets[2].rows.flat()).toContain('This is a credential-and-capacity planning aid, not an availability confirmation.')
 

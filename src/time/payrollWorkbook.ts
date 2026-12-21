@@ -12,8 +12,9 @@ import {
   type TimekeepingReviewRow,
 } from '../data/timekeeping'
 import { formatUsDateKey } from './timeRules'
-import { allocateIntervalByPayrollWeek, getPayrollBatchWeek, payrollDateRangeInstants, shiftDateKey } from './payrollBoundary'
+import { allocateIntervalByPayrollWeek, getPayrollBatchWeek, payrollDateRangeInstants, payrollWeekStartForDate, shiftDateKey } from './payrollBoundary'
 import { payrollOccurrenceMinutes, payrollWeekAllocationsForRow } from './payrollAllocations'
+import { hasOvertimeEvidence, isPartialPayrollWeek, partialWeekWarning, payrollReviewNotes, scopedPayrollNotes } from './payrollEvidence'
 
 type WorkbookCell = string | number | boolean | null | undefined
 
@@ -42,6 +43,7 @@ export interface PayrollWorkbookInput {
   exportType: 'Preview' | 'Official Locked'
   review: TimekeepingReview
   rules?: PayrollRules
+  reviewWarning?: string
 }
 
 const workbookMimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -357,13 +359,6 @@ export interface PayrollWeeklySummaryGroup {
   week: PayrollWorkbookWeek
 }
 
-function payrollWeekStartForDate(dateKey: string, weekStartsOn: number): string {
-  const [year, month, day] = dateKey.split('-').map(Number)
-  const date = new Date(Date.UTC(year, month - 1, day))
-  const daysSinceWeekStart = (date.getUTCDay() - weekStartsOn + 7) % 7
-  return shiftDateKey(dateKey, -daysSinceWeekStart)
-}
-
 function payrollWeekStartMinutes(value: string | undefined): number {
   if (!value) return 0
   const [hoursText = '0', minutesText = '0'] = value.split(':')
@@ -436,6 +431,7 @@ export function payrollWorkbookAllocationsForRow(
 function allocatedReviewRow(row: TimekeepingReviewRow, allocation: PayrollWeekAllocation): TimekeepingReviewRow {
   return {
     ...row,
+    payrollWeekAllocations: [allocation],
     breakMinutes: allocation.breakMinutes,
     grossMinutes: allocation.grossMinutes,
     overtimeMinutes: allocation.overtimeMinutes,
@@ -688,7 +684,7 @@ function payrollRulesWorkbookText(input: PayrollWorkbookInput): string {
       : `Locked occurrence assignments control this workbook. Policy: ${storedRow?.payrollGroupingPolicy ?? 'historical locked payroll policy'}.`
   }
   return input.rules
-    ? `${input.rules.weekStartsOnLabel} 12:00 AM America/Denver payroll week; a crossing timecard remains one occurrence while worked minutes are allocated to each payroll week. ${payrollHours(input.rules.dailyOvertimeMinutes)} daily OT / ${payrollHours(input.rules.weeklyOvertimeMinutes)} weekly OT remain a separate calculation.`
+    ? `${input.rules.weekStartsOnLabel} ${input.rules.payrollWeekStartTime.slice(0, 5)} ${input.rules.timeZone}. One timecard per shift. Daily (${payrollHours(input.rules.dailyOvertimeMinutes)} hr) and consecutive OT count first, then weekly OT on remaining hours above ${payrollHours(input.rules.weeklyOvertimeMinutes)}.`
     : 'Rules loaded from SygShift'
 }
 
@@ -706,17 +702,22 @@ function payrollCalculationPolicyWorkbookText(input: PayrollWorkbookInput): stri
 
 function buildSummarySheet(input: PayrollWorkbookInput, events: PayrollAccountabilityEvent[]): WorkbookSheet {
   const review = input.review
+  const detailed = review.rows.some(hasOvertimeEvidence)
+  const partial = detailed && isPartialPayrollWeek(review.fromDate, review.throughDate,
+    input.exportType === 'Official Locked' ? lockedWorkbookBoundary(input).weekStartsOn : input.rules?.weekStartsOn)
   const weeklyGroups = summarizePayrollWorkbookByWeek({ ...input, accountabilityEvents: events })
   const weeks = weeklyGroups.map((group) => group.week)
   const titleRows: WorkbookCell[][] = [
     ['SygShift Payroll Report'],
     ['Pay Period', `${formatUsDateKey(review.fromDate)} - ${formatUsDateKey(review.throughDate)}`],
-    ['Export Status', input.exportType],
+    ['Export Status', input.reviewWarning && input.exportType === 'Preview' ? `Preview — not ready to lock. ${input.reviewWarning}` : input.exportType],
     ['Pay Basis', 'Completed SygShift clock-in/out records plus approved sick and PTO hours. Scheduled hours are shown only for comparison.'],
-    ['Hours Relationship', 'Regular, EP, TRUEP, and any legacy-unclassified hours partition Total Worked Hours. Overtime is already included in exactly one of those categories and must not be added again.'],
+    ['Hours Relationship', detailed
+      ? 'Worked = Non-Overtime + Overtime. Regular, EP and TRUEP classify the same hours, including OT. Do not add OT twice. See Overtime Detail for exact minutes by shift and week.'
+      : 'Regular, EP, TRUEP, and any legacy-unclassified hours partition Total Worked Hours. Overtime is already included in exactly one of those categories and must not be added again.'],
     ['Rounding Basis', 'SygShift aggregates exact whole minutes first, then displays hours rounded to two decimals. Do not add displayed row values to reconstruct totals.'],
     ['Status Meaning', 'SygShift Review Status describes source-record readiness inside SygShift; it is not an iSolved submission, approval, or payment status.'],
-    ['Payroll Rules', payrollRulesWorkbookText(input)],
+    ['Payroll Rules', partial ? `${partialWeekWarning} ${payrollRulesWorkbookText(input)}` : payrollRulesWorkbookText(input)],
     ['Calculation Policy', payrollCalculationPolicyWorkbookText(input)],
     ['Review Note', input.exportNote ?? input.batch?.note ?? ''],
     ['Batch', input.batch ? `Locked payroll batch ${input.batch.id} / ${input.batch.digest.slice(0, 12)}` : 'Preview only — not an official payroll submission'],
@@ -730,12 +731,12 @@ function buildSummarySheet(input: PayrollWorkbookInput, events: PayrollAccountab
     'Worked Shifts',
     'Scheduled Hours',
     'Total Worked Hours',
-    'Regular Hours',
+    detailed ? 'Regular category (incl. OT)' : 'Regular Hours',
     'EP Hours',
     'TRUEP Hours',
     'Legacy Unclassified Hours',
     'Paid Training Hours',
-    'Non-Overtime Hours',
+    detailed ? 'Regular pay hours (non-OT)' : 'Non-Overtime Hours',
     'Overtime Hours',
     'Sick Pay Hours',
     'PTO Hours',
@@ -848,7 +849,7 @@ function buildSummarySheet(input: PayrollWorkbookInput, events: PayrollAccountab
 
   return {
     centerColumns: [1, 2, 3, 4, 18],
-    columnWidths: [26, 14, 14, 25, 14, 16, 18, 15, 14, 15, 22, 19, 20, 18, 15, 14, 16, 16, 16],
+    columnWidths: [26, 14, 14, 25, 14, 16, 18, detailed ? 28 : 15, 14, 15, 22, 19, detailed ? 30 : 20, 18, 15, 14, 16, 16, 16],
     filterRowIndex: headerRowIndex,
     freezeRows: headerRowIndex + 1,
     headerRows: [headerRowIndex],
@@ -869,11 +870,12 @@ function buildSummarySheet(input: PayrollWorkbookInput, events: PayrollAccountab
     metadataRows: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
     name: 'Payroll Summary',
     rowHeights: {
+      2: input.reviewWarning ? 42 : 0,
       3: 34,
       4: 42,
       5: 38,
       6: 38,
-      7: 30,
+      7: partial ? 54 : 30,
     },
     rows: [...titleRows, header, ...body, ...weeklyTotals, totals],
     titleRows: [0],
@@ -882,6 +884,7 @@ function buildSummarySheet(input: PayrollWorkbookInput, events: PayrollAccountab
 }
 
 function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAccountabilityEvent[]): WorkbookSheet[] {
+  const detailed = input.review.rows.some(hasOvertimeEvidence)
   return payrollWorkbookWeeks(input).map((week) => {
     const workedRows: WorkbookCell[][] = allocatedRowsForWeek(input, week.weekStartsOn)
       .sort((left, right) => left.row.employeeName.localeCompare(right.row.employeeName, undefined, { sensitivity: 'base' })
@@ -922,7 +925,7 @@ function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAcc
             ...(derivedAllocation ? [`Derived payroll-week allocation from one ${hours(occurrence.paidMinutes)}-hour canonical timecard; punches and corrections remain one occurrence.`] : []),
             ...(row.mixedPayrollCategories ? ['Conflicting payroll categories'] : []),
             ...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')),
-            ...row.payrollNotes,
+            ...scopedPayrollNotes(row, allocation),
           ].join(' | '),
           `${formatUsDateKey(week.weekStartsOn)} - ${formatUsDateKey(week.weekEndsOn)}`,
           row.crossesPayrollBoundary ? 'Yes' : 'No',
@@ -982,7 +985,7 @@ function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAcc
     const headerRowIndex = titleRows.length
     return {
       centerColumns: [3, 4, 5, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27],
-      columnWidths: [24, 38, 18, 14, 24, 20, 38, 24, 24, 24, 24, 16, 18, 15, 14, 15, 22, 20, 18, 14, 14, 16, 16, 14, 16, 46, 25, 18],
+      columnWidths: [24, 38, 18, 14, 24, 20, 38, 24, 24, 24, 24, 16, 18, detailed ? 28 : 15, 14, 15, 22, 20, 18, 14, 14, 16, 16, 14, 16, 46, 25, 18],
       filterRowIndex: headerRowIndex,
       freezeRows: headerRowIndex + 1,
       headerRows: [headerRowIndex],
@@ -992,7 +995,7 @@ function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAcc
       name: `${week.label} Detail`,
       rows: [
         ...titleRows,
-        ['Employee', 'Employee ID', 'Username', 'Work Date', 'Record Type', 'Payroll Category', 'Site / Post', 'Scheduled Start', 'Scheduled End', 'Actual Clock In', 'Actual Clock Out', 'Scheduled Hours', 'Total Worked Hours', 'Regular Hours', 'EP Hours', 'TRUEP Hours', 'Legacy Unclassified Hours', 'Non-Overtime Hours', 'Overtime Hours', 'Sick Hours', 'PTO Hours', 'Other Paid Hours', 'Total Payable', 'Break Minutes', 'Status', 'Notes', 'Payroll Week', 'Crosses Week Boundary'],
+        ['Employee', 'Employee ID', 'Username', 'Work Date', 'Record Type', 'Payroll Category', 'Site / Post', 'Scheduled Start', 'Scheduled End', 'Actual Clock In', 'Actual Clock Out', 'Scheduled Hours', 'Total Worked Hours', detailed ? 'Regular category (incl. OT)' : 'Regular Hours', 'EP Hours', 'TRUEP Hours', 'Legacy Unclassified Hours', 'Non-Overtime Hours', 'Overtime Hours', 'Sick Hours', 'PTO Hours', 'Other Paid Hours', 'Total Payable', 'Break Minutes', 'Status', 'Notes', 'Payroll Week', 'Crosses Week Boundary'],
         ...(rows.length > 0 ? rows : [['No payroll records assigned to this week.']]),
       ],
       titleRows: [0],
@@ -1004,7 +1007,7 @@ function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAcc
 function buildDiscrepancySheet(input: PayrollWorkbookInput, events: PayrollAccountabilityEvent[]): WorkbookSheet {
   const header = ['Employee', 'Date', 'Issue', 'Location', 'Payroll Batch', 'Assignment Source', 'Scheduled', 'Worked', 'Payable', 'Variance', 'Status', 'Shift Notes', 'Review Notes']
   const rowItems = input.review.rows
-    .filter((row) => !row.payrollReady || row.exceptionCodes.length > 0 || row.payrollNotes.length > 0 || row.mixedPayrollCategories)
+    .filter((row) => !row.payrollReady || row.exceptionCodes.length > 0 || payrollReviewNotes(row).length > 0 || row.mixedPayrollCategories)
     .map((row) => {
       const scheduled = scheduledMinutesInReview(input, row)
       return [
@@ -1023,7 +1026,7 @@ function buildDiscrepancySheet(input: PayrollWorkbookInput, events: PayrollAccou
         [
           ...(row.mixedPayrollCategories ? ['Conflicting payroll categories'] : []),
           ...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')),
-          ...row.payrollNotes,
+          ...payrollReviewNotes(row),
         ].join(' | '),
       ]
     })
@@ -1240,7 +1243,7 @@ function buildSiteSummarySheet(input: PayrollWorkbookInput, events: PayrollAccou
   const headerRowIndex = titleRows.length
   return {
     centerColumns: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-    columnWidths: [42, 12, 15, 16, 18, 15, 14, 15, 22, 19, 20, 18, 14, 14, 16, 17, 16],
+    columnWidths: [42, 12, 15, 16, 18, input.review.rows.some(hasOvertimeEvidence) ? 28 : 15, 14, 15, 22, 19, 20, 18, 14, 14, 16, 17, 16],
     filterRowIndex: headerRowIndex,
     freezeRows: headerRowIndex + 1,
     headerRows: [headerRowIndex],
@@ -1250,7 +1253,7 @@ function buildSiteSummarySheet(input: PayrollWorkbookInput, events: PayrollAccou
     name: 'Site Summary',
     rows: [
       ...titleRows,
-      ['Site / Post', 'Employees', 'Worked Shifts', 'Scheduled Hours', 'Total Worked Hours', 'Regular Hours', 'EP Hours', 'TRUEP Hours', 'Legacy Unclassified Hours', 'Paid Training Hours', 'Non-Overtime Hours', 'Overtime Hours', 'Sick Pay', 'PTO Hours', 'Other Paid', 'Total Payable', 'Review Items'],
+      ['Site / Post', 'Employees', 'Worked Shifts', 'Scheduled Hours', 'Total Worked Hours', input.review.rows.some(hasOvertimeEvidence) ? 'Regular category (incl. OT)' : 'Regular Hours', 'EP Hours', 'TRUEP Hours', 'Legacy Unclassified Hours', 'Paid Training Hours', 'Non-Overtime Hours', 'Overtime Hours', 'Sick Pay', 'PTO Hours', 'Other Paid', 'Total Payable', 'Review Items'],
       ...(rowsOut.length > 0 ? rowsOut : [['No worked time in this range.']]),
     ],
     titleRows: [0],
@@ -1310,6 +1313,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
     'hours variance',
     'site summary',
     'exception decisions',
+    ...(rows.some(hasOvertimeEvidence) ? ['overtime detail'] : []),
     ...workbookWeeks.map((week) => `${week.label} detail`.toLocaleLowerCase()),
   ])
   const employeeIds = new Set([...rows.map((row) => row.employeeId), ...events.map((event) => event.employeeId)])
@@ -1318,6 +1322,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
     const employeeRows = rows.filter((row) => row.employeeId === employeeId)
     const employeeEvents = events.filter((event) => event.employeeId === employeeId)
     const employeeName = employeeRows[0]?.employeeName ?? employeeEvents[0]?.employeeName ?? 'Employee'
+    const detailed = employeeRows.some(hasOvertimeEvidence)
     const workedRows: WorkbookCell[][] = employeeRows.filter((row) => (
       row.rowKind !== 'time_event' || hasPaidPayrollAllocation(input, row)
     )).map((row) => {
@@ -1353,7 +1358,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
         [
           ...(row.mixedPayrollCategories ? ['Conflicting payroll categories'] : []),
           ...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')),
-          ...row.payrollNotes,
+          ...scopedPayrollNotes(row).map((note) => note.startsWith('OT included:') ? 'Selected period — ' + note : note),
         ].join(' | '),
       ]
     })
@@ -1394,7 +1399,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
       ['Pay Period', `${formatUsDateKey(review.fromDate)} - ${formatUsDateKey(review.throughDate)}`],
       ...weeklyTotals,
       ['Period Totals', `Scheduled ${hours(scheduledTotal)} | Worked ${hours(workedMinutes)} | Regular ${hours(workedSummary?.regularCategoryMinutes ?? 0)} | EP ${hours(workedSummary?.epMinutes ?? 0)} | TRUEP ${hours(workedSummary?.truepMinutes ?? 0)} | Legacy ${hours(workedSummary?.unclassifiedCategoryMinutes ?? 0)} | Non-OT ${hours(workedSummary?.regularMinutes ?? 0)} | OT ${hours(workedSummary?.overtimeMinutes ?? 0)} | Paid training ${hours(trainingMinutes)} | Sick ${hours(sickMinutes)} | PTO ${hours(ptoMinutes)} | Other Paid ${hours(otherPaidMinutes)} | Total Payable ${hours(workedMinutes + sickMinutes + ptoMinutes + otherPaidMinutes)}`],
-      ['Allocation Note', 'Each line below is one canonical timecard and shows its full occurrence total. Payroll Week Allocations identifies the exact range-scoped minutes used by the weekly and pay-period totals above.'],
+      ['Allocation Note', detailed ? 'Rows below show FULL SHIFT totals. Week and period totals above include only selected minutes. See Overtime Detail for exact minutes and OT reasons by week.' : 'Each line below is one canonical timecard and shows its full occurrence total. Payroll Week Allocations identifies the exact range-scoped minutes used by the weekly and pay-period totals above.'],
       ['Hours Relationship', 'Regular, EP, TRUEP, and legacy-unclassified hours partition Total Worked Hours. Overtime is included in those category totals.'],
       ['Review Status', employeeNeedsReview ? 'Needs review' : 'Ready'],
       [],
@@ -1406,7 +1411,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
 
     return {
       centerColumns: [3, 5, 6, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24],
-      columnWidths: [24, 38, 18, 14, 38, 18, 20, 24, 24, 24, 24, 18, 15, 14, 15, 22, 25, 25, 20, 18, 14, 18, 24, 18, 16, 42, 46],
+      columnWidths: [24, 38, 18, 14, 38, 18, 20, 24, 24, 24, 24, 18, detailed ? 28 : 15, 14, 15, 22, 25, 25, 20, 18, 14, 18, 24, 18, 16, 42, 46],
       filterRowIndex: workedHeaderRow,
       freezeRows: workedHeaderRow + 1,
       headerRows: [workedHeaderRow, accountabilityHeaderRow],
@@ -1420,7 +1425,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
       name: sheetName(employeeName, usedNames),
       rows: [
         ...titleRows,
-        ['Employee', 'Employee ID', 'Username', 'Work Date', 'Site / Post', 'Time Category', 'Payroll Category', 'Scheduled Start', 'Scheduled End', 'Actual Clock In', 'Actual Clock Out', 'Total Worked Hours', 'Regular Hours', 'EP Hours', 'TRUEP Hours', 'Legacy Unclassified Hours', 'Payroll Batch Week', 'Payroll Period', 'Non-Overtime Hours', 'Overtime Hours', 'Break Minutes', 'Crosses Payroll Boundary', 'Assignment Source', 'Manual Adjustment', 'Exception Status', 'Shift Notes', 'Review Notes'],
+        ['Employee', 'Employee ID', 'Username', 'Work Date', 'Site / Post', 'Time Category', 'Payroll Category', 'Scheduled Start', 'Scheduled End', 'Actual Clock In', 'Actual Clock Out', detailed ? 'Full shift hours' : 'Total Worked Hours', detailed ? 'Regular category (incl. OT)' : 'Regular Hours', 'EP Hours', 'TRUEP Hours', 'Legacy Unclassified Hours', detailed ? 'Selected payroll weeks' : 'Payroll Batch Week', 'Payroll Period', 'Non-Overtime Hours', 'Overtime Hours', 'Break Minutes', 'Crosses Payroll Boundary', 'Assignment Source', 'Manual Adjustment', 'Exception Status', 'Shift Notes', 'Review Notes'],
         ...(workedRows.length > 0 ? workedRows : [['No worked time rows in this range.']]),
         [],
         ['Accountability / Sick Pay / PTO'],
@@ -1434,6 +1439,53 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
   })
 }
 
+// Do not recompute historical exports from today's rules. Include only stored per-week
+// minutes and preserve the original layout for batches without reason-level evidence.
+function overtimeDetailSheets(input: PayrollWorkbookInput): WorkbookSheet[] {
+  if (!input.review.rows.some(hasOvertimeEvidence)) return []
+  const details = input.review.rows.flatMap((row) => (row.payrollWeekAllocations ?? [])
+    .filter((part) => part.paidMinutes > 0)
+    .map((part) => ({ row, part })))
+    .sort((a, b) => a.row.employeeName.localeCompare(b.row.employeeName)
+      || a.part.weekStartsOn.localeCompare(b.part.weekStartsOn)
+      || (a.row.firstClockIn ?? '').localeCompare(b.row.firstClockIn ?? ''))
+  const body = details.map(({ row, part }) => [
+    row.employeeName,
+    row.username,
+    formatUsDateKey(part.weekStartsOn),
+    formatUsDateKey(row.operationalDate),
+    locationLabel(row),
+    row.payrollCategoryLabel ?? payrollCategoryLabel(row.payrollCategory),
+    part.paidMinutes,
+    part.regularMinutes,
+    part.overtimeMinutes,
+    part.dailyOvertimeMinutes,
+    part.consecutiveOvertimeMinutes,
+    part.weeklyOvertimeMinutes,
+    part.allocationKey,
+  ])
+  return [{
+    name: 'Overtime Detail',
+    columnWidths: [26, 22, 18, 18, 38, 20, 16, 16, 16, 16, 22, 16, 54],
+    integerColumns: [6, 7, 8, 9, 10, 11],
+    wrapColumns: [4, 12],
+    titleRows: [0],
+    metadataRows: [1, 2],
+    mergedCells: ['A1:M1', 'B2:M2', 'B3:M3'],
+    headerRows: [4],
+    freezeRows: 5,
+    filterRowIndex: 4,
+    rows: [
+      ['Overtime by shift and payroll week · exact minutes'],
+      ['Selected period', `${formatUsDateKey(input.review.fromDate)} - ${formatUsDateKey(input.review.throughDate)}. A crossing shift stays one timecard. Each row shows only minutes in this payroll week and selected period.`],
+      ['Reading this sheet', 'Worked = Non-OT + OT. OT = Daily + Consecutive + Weekly. Do not add OT to worked minutes. A blank breakdown means evidence is missing; review before use.'],
+      [],
+      ['Employee', 'Username', 'Week starting', 'Shift date', 'Site / Post', 'Category', 'Worked min', 'Non-OT min', 'OT min', 'Daily OT min', 'Consecutive OT min', 'Weekly OT min', 'Allocation key'],
+      ...body,
+    ],
+  }]
+}
+
 export function buildPayrollWorkbookSheets(input: PayrollWorkbookInput): WorkbookSheet[] {
   const events = input.accountabilityEvents ?? []
   return [
@@ -1443,6 +1495,7 @@ export function buildPayrollWorkbookSheets(input: PayrollWorkbookInput): Workboo
     buildVarianceSheet(input),
     buildSiteSummarySheet(input, events),
     buildExceptionDecisionSheet(input.review),
+    ...overtimeDetailSheets(input),
     ...buildEmployeeSheets(input, events),
   ]
 }

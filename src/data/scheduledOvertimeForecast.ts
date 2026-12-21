@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { getSupabaseClient } from '../lib/supabase'
+import { scheduledOvertimeComponents } from '../lib/scheduledOvertime'
 
 const scheduledOvertimeShiftSchema = z.object({
   approvalNote: z.string().nullable(),
@@ -13,7 +14,7 @@ const scheduledOvertimeShiftSchema = z.object({
   timeZone: z.string(),
 })
 
-const scheduledOvertimeEmployeeSchema = z.object({
+const scheduledOvertimeEmployeeSchema = scheduledOvertimeComponents.extend({
   approvalNotes: z.string().nullable(),
   armedMinutes: z.number().int().nonnegative(),
   armedShiftCount: z.number().int().nonnegative(),

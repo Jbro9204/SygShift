@@ -40,9 +40,9 @@ export function buildScheduledOvertimeForecastWorkbookSheets(
     ['Projected overtime employees', forecast.summary.overtimeEmployees],
     ['Armed overtime employees', forecast.summary.armedOvertimeEmployees],
     ['Total projected overtime hours', hours(forecast.summary.totalOvertimeMinutes)],
-    ['Calculation', 'Assigned standard shifts above 40.00 hours. Supplemental Dispatch phone duty is excluded.'],
+    ['Calculation', 'Daily, consecutive and weekly overtime; hours split at Denver midnight. Supplemental Dispatch phone duty is excluded.'],
     [],
-    ['Employee', 'Employee ID', 'Employment', 'Job title', 'Scheduled hours', 'Projected OT hours', 'Armed hours', 'Unarmed hours', 'Shifts', 'Sites / Posts', 'Overtime approval notes'],
+    ['Employee', 'Employee ID', 'Employment', 'Job title', 'Scheduled hours', 'Projected OT hours', 'Armed hours', 'Unarmed hours', 'Shifts', 'Sites / Posts', 'Overtime approval notes', 'Daily OT hours', 'Consecutive OT hours', 'Weekly OT hours'],
     ...forecast.employees.map((employee) => [
       employee.employeeName,
       employee.employeeNumber ?? 'Not recorded',
@@ -55,6 +55,9 @@ export function buildScheduledOvertimeForecastWorkbookSheets(
       employee.shiftCount,
       employee.sites,
       employee.approvalNotes ?? 'No approval note recorded',
+      employee.dailyOvertimeMinutes == null ? '' : hours(employee.dailyOvertimeMinutes),
+      employee.consecutiveOvertimeMinutes == null ? '' : hours(employee.consecutiveOvertimeMinutes),
+      employee.weeklyOvertimeMinutes == null ? '' : hours(employee.weeklyOvertimeMinutes),
     ]),
   ]
 
@@ -78,13 +81,13 @@ export function buildScheduledOvertimeForecastWorkbookSheets(
     hours(candidate.scheduledMinutes),
     hours(candidate.remainingMinutesBeforeOvertime),
     candidate.credentialValidThrough,
-    'Management must verify availability and assignment suitability before scheduling.',
+    'Check availability, daily and consecutive hours before scheduling.',
   ])
 
   return [
     {
-      centerColumns: [1, 4, 5, 6, 7, 8],
-      columnWidths: [26, 15, 20, 24, 18, 20, 16, 17, 12, 38, 38],
+      centerColumns: [1, 4, 5, 6, 7, 8, 11, 12, 13],
+      columnWidths: [26, 15, 20, 24, 18, 20, 16, 17, 12, 38, 38, 18, 24, 18],
       filterRowIndex: 9,
       freezeRows: 10,
       headerRows: [9],
@@ -110,7 +113,7 @@ export function buildScheduledOvertimeForecastWorkbookSheets(
         ['Week', `${forecast.weekStartsOn} through ${forecast.weekEndsOn}`],
         ['Generated', generatedAtText(generatedAt)],
         [],
-        ['Employee', 'Employee ID', 'Work date', 'Starts', 'Ends', 'Time zone', 'Coverage', 'Site / Post', 'Scheduled hours', 'Approval note'],
+        ['Employee', 'Employee ID', 'Start date', 'Starts', 'Ends', 'Time zone', 'Coverage', 'Site / Post', 'Hours this week', 'Approval note'],
         ...shiftRows,
       ],
       titleRows: [0],
@@ -131,7 +134,7 @@ export function buildScheduledOvertimeForecastWorkbookSheets(
         ['Generated', generatedAtText(generatedAt)],
         ['Important', 'This is a credential-and-capacity planning aid, not an availability confirmation.'],
         [],
-        ['Employee', 'Employee ID', 'Job title', 'Scheduled hours', 'Hours before overtime', 'Armed credential checked through', 'Management review'],
+        ['Employee', 'Employee ID', 'Job title', 'Scheduled hours', 'Weekly headroom (hours)', 'Armed credential checked through', 'Management review'],
         ...candidateRows,
       ],
       titleRows: [0],

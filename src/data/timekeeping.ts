@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { fetchWithIdentityVerification, supabaseWithIdentityVerification } from '../lib/identityVerificationCoordinator'
 import { getSupabaseClient } from '../lib/supabase'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
+import { scopedPayrollNotes } from '../time/payrollEvidence'
 
 const timeEventKindSchema = z.enum(['clock_in', 'break_start', 'break_end', 'clock_out'])
 const timeEventSourceSchema = z.enum(['web', 'mobile_web', 'supervisor', 'import', 'system'])
@@ -224,6 +225,10 @@ const payrollWeekAllocationSchema = z.object({
   paidMinutes: z.number().int().nonnegative(),
   regularMinutes: z.number().int().nonnegative(),
   overtimeMinutes: z.number().int().nonnegative(),
+  dailyOvertimeMinutes: z.number().int().nonnegative().optional(),
+  consecutiveOvertimeMinutes: z.number().int().nonnegative().optional(),
+  weeklyOvertimeMinutes: z.number().int().nonnegative().optional(),
+  overtimeEvidenceVerified: z.boolean().optional(),
   regularCategoryMinutes: z.number().int().nonnegative(),
   epMinutes: z.number().int().nonnegative(),
   truepMinutes: z.number().int().nonnegative(),
@@ -277,6 +282,10 @@ const timekeepingReviewRowSchema = z.object({
   paidMinutes: z.number().int().nonnegative(),
   regularMinutes: z.number().int().nonnegative().default(0),
   overtimeMinutes: z.number().int().nonnegative().default(0),
+  dailyOvertimeMinutes: z.number().int().nonnegative().optional(),
+  consecutiveOvertimeMinutes: z.number().int().nonnegative().optional(),
+  weeklyOvertimeMinutes: z.number().int().nonnegative().optional(),
+  overtimeEvidenceVerified: z.boolean().optional(),
   salaryDefaultMinutes: z.number().int().nonnegative().default(0),
   timeOffMinutes: z.number().int().nonnegative().default(0),
   eventCount: z.number().int().nonnegative(),
@@ -347,6 +356,7 @@ const timekeepingReviewRowSchema = z.object({
 
 const payrollReconciliationSchema = z.object({
   passed: z.boolean(),
+  overtimeEvidenceVerified: z.boolean().optional(),
   paidMinutes: z.number().int().nonnegative(),
   regularMinutes: z.number().int().nonnegative(),
   overtimeMinutes: z.number().int().nonnegative(),
@@ -1433,6 +1443,7 @@ function normalizeTimekeepingReview(data: unknown): TimekeepingReview {
       return {
         ...row,
         mixedPayrollCategories: row.mixedPayrollCategories ?? false,
+        payrollNotes: scopedPayrollNotes(row),
         payrollCategory: livePayrollCategory,
         payrollCategoryLabel: !isWorkedTime
           ? row.payrollCategoryLabel ?? 'Not applicable'
@@ -2192,7 +2203,7 @@ function summarizeWorkedRowsByEmployee(
       : row.payrollCategory
         ? []
         : ['Legacy locked row has no payroll category.']
-    for (const note of [...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')), ...row.payrollNotes, ...categoryNotes]) {
+    for (const note of [...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')), ...scopedPayrollNotes(row), ...categoryNotes]) {
       const cleanNote = note.trim()
       if (!cleanNote || summary.noteKeys.has(cleanNote)) continue
       summary.noteKeys.add(cleanNote)
@@ -2346,7 +2357,7 @@ export function reviewRowsToPayrollCsv(rows: TimekeepingReviewRow[]): string {
         ...(allocations.length > 1 || occurrencePaidMinutes !== allocation.paidMinutes
           ? [`Derived payroll-week allocation from one ${payrollHours(occurrencePaidMinutes)}-hour canonical timecard.`]
           : []),
-        ...row.payrollNotes,
+        ...scopedPayrollNotes(row, allocation),
       ].join('|'),
       row.payrollOccurrenceKey,
       allocation.allocationKey,

@@ -67,6 +67,8 @@ describe('payroll-week allocations', () => {
 
   it('adapts a historical row without allocation metadata to one legacy week', () => {
     const [allocation] = payrollWeekAllocationsForRow(reviewRow())
+    expect(hasSplitPayrollAllocation(reviewRow())).toBe(false)
+    expect(payrollAllocationRemainderMinutes(reviewRow())).toBe(0)
 
     expect(allocation).toMatchObject({
       allocationKey: 'shift:boundary:employee:73000000-0000-4000-8000-000000000001|2026-08-30',

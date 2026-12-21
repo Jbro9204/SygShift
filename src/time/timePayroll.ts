@@ -4,6 +4,7 @@ import {
   type TimekeepingReview,
   type TimekeepingReviewRow,
 } from '../data/timekeeping'
+import { payrollEvidenceIssue } from './payrollEvidence'
 
 export const ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS = 14
 export const SCHEDULED_CLOCK_OUT_GRACE_HOURS = 2
@@ -101,13 +102,16 @@ export function workedTimePayrollReview(review: TimekeepingReview | undefined): 
 
 export function payrollLockBlocker(review: TimekeepingReview | undefined): string {
   const workedReview = workedTimePayrollReview(review)
-  if (!workedReview) return 'Load the payroll review before locking an export.'
+  if (!review || !workedReview) return 'Load the payroll review before locking an export.'
   if (workedReview.summary.rowCount === 0) return 'There are no SygShift clock-in/out time records in this range yet.'
   if (workedReview.summary.pendingCorrectionCount > 0) return 'Resolve every pending correction request first.'
   if (workedReview.rows.some((row) => row.mixedWorkTypes)) return 'Resolve every row with conflicting worked-time and training classifications before locking payroll.'
   if (workedReview.rows.some((row) => row.mixedPayrollCategories)) return 'Resolve every row with conflicting Regular, EP, or TRUEP payroll categories before locking payroll.'
   if (workedReview.reconciliation && !workedReview.reconciliation.passed) {
     const issues: string[] = []
+    if (workedReview.reconciliation.overtimeEvidenceVerified === false) {
+      issues.push('overtime evidence has not been verified')
+    }
     if (workedReview.reconciliation.payrollWeekAllocationsMatchPaid === false) {
       issues.push('payroll-week allocation minutes do not reconcile to the selected-range paid minutes')
     }
@@ -118,7 +122,7 @@ export function payrollLockBlocker(review: TimekeepingReview | undefined): strin
       issues.push(`${workedReview.reconciliation.unclassifiedCategoryMinutes} paid minute${workedReview.reconciliation.unclassifiedCategoryMinutes === 1 ? '' : 's'} still need a Regular, EP, or TRUEP classification`)
     }
     if (!workedReview.reconciliation.regularPlusOvertimeMatchesPaid) {
-      issues.push('regular plus overtime minutes do not equal paid minutes')
+      issues.push('non-overtime plus overtime minutes do not equal paid minutes')
     }
     if (workedReview.reconciliation.duplicateOccurrenceCount > 0) {
       issues.push(`${workedReview.reconciliation.duplicateOccurrenceCount} duplicate worked-time occurrence${workedReview.reconciliation.duplicateOccurrenceCount === 1 ? '' : 's'}`)
@@ -132,6 +136,8 @@ export function payrollLockBlocker(review: TimekeepingReview | undefined): strin
   }
   if (workedReview.summary.exceptionCount > 0) return 'Fix every worked-time row marked Needs review before locking payroll.'
   if (workedReview.summary.readyCount !== workedReview.summary.rowCount) return 'Every worked-time row must be marked Ready before payroll can be locked.'
+  const issue = payrollEvidenceIssue(review)
+  if (issue) return `Payroll reconciliation failed: ${issue} Refresh the review and verify the source timecards before locking payroll.`
   return ''
 }
 

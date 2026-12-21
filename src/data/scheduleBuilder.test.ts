@@ -554,15 +554,23 @@ describe('schedule builder data contract', () => {
   })
 
   it('loads the exact active shifts counted by the new-coverage overtime preview', async () => {
+    const impact = {
+      weekStartsOn: '2026-08-30',
+      weekEndsOn: '2026-09-05',
+      currentMinutes: 2400,
+      proposedMinutes: 480,
+      resultingMinutes: 2880,
+      overtimeMinutes: 480,
+      additionalOvertimeMinutes: 480,
+      dailyOvertimeMinutes: 0,
+      consecutiveOvertimeMinutes: 0,
+      weeklyOvertimeMinutes: 480,
+    }
     rpc.mockResolvedValueOnce({
       data: {
         employeeId: '70000000-0000-4000-8000-000000000001',
-        weekStartsOn: '2026-08-30',
-        weekEndsOn: '2026-09-05',
-        currentMinutes: 2400,
-        proposedMinutes: 480,
-        resultingMinutes: 2880,
-        overtimeMinutes: 480,
+        ...impact,
+        affectedWeeks: [impact],
         requiresOverride: true,
         countedShifts: [{
           shiftId: '40000000-0000-4000-8000-000000000001',
@@ -587,6 +595,8 @@ describe('schedule builder data contract', () => {
     })).resolves.toMatchObject({
       currentMinutes: 2400,
       resultingMinutes: 2880,
+      affectedWeeks: [impact],
+      additionalOvertimeMinutes: 480,
       countedShifts: [{ location: 'Patrol / Day route' }],
     })
 

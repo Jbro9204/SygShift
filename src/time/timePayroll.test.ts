@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PayrollAccountabilityEvent, PayrollRules, TimekeepingReview } from '../data/timekeeping'
+import { parseTimekeepingReview, reviewRowsToPayrollCsv } from '../data/timekeeping'
+import { buildTimeCommandCenterModel } from './timeCommandCenter'
+import { isPartialPayrollWeek, scopedPayrollNotes } from './payrollEvidence'
 import {
   accountabilityEventPayCategory,
   accountabilityEventPayableMinutes,
@@ -131,6 +134,217 @@ const sundayPayrollRules: PayrollRules = {
   weekStartsOnLabel: 'Sunday',
 }
 
+// Four weekdays plus one Saturday 22:00–Sunday 06:00 Denver shift.
+function verifiedReview(firstFour = [600, 600, 600, 540]) {
+  const prior = firstFour.reduce((a, b) => a + b, 0)
+  const weekly = Math.max(0, prior + 120 - 2400)
+  const rows = [...firstFour, 480].map((minutes, index) => {
+    const crossing = index === 4
+    const key = 'shift:' + index
+    const operationalDate = crossing ? '2026-07-18' : '2026-07-' + (13 + index)
+    const firstClockIn = crossing ? '2026-07-19T04:00:00.000Z' : operationalDate + 'T14:00:00.000Z'
+    const parts = crossing ? [120, 360] : [minutes]
+    const payrollWeekAllocations = parts.map((paidMinutes, week) => {
+      const weekStartsOn = week === 0 ? '2026-07-12' : '2026-07-19'
+      const overtimeMinutes = crossing && week === 0 ? weekly : 0
+      return {
+        allocationKey: key + '|' + weekStartsOn,
+        weekStartsOn, weekEndsOn: week === 0 ? '2026-07-18' : '2026-07-25',
+        breakMinutes: 0, grossMinutes: paidMinutes, paidMinutes, unpaidGapMinutes: 0,
+        regularMinutes: paidMinutes - overtimeMinutes, overtimeMinutes,
+        regularCategoryMinutes: paidMinutes, epMinutes: 0, truepMinutes: 0, unclassifiedCategoryMinutes: 0,
+        dailyOvertimeMinutes: 0, consecutiveOvertimeMinutes: 0, weeklyOvertimeMinutes: overtimeMinutes, overtimeEvidenceVerified: true,
+      }
+    })
+    return {
+      ...cleanReview.rows[0], operationalDate, firstClockIn,
+      lastClockOut: new Date(Date.parse(firstClockIn) + minutes * 60000).toISOString(),
+      grossMinutes: minutes, paidMinutes: minutes, breakMinutes: 0,
+      regularMinutes: minutes - (crossing ? weekly : 0), overtimeMinutes: crossing ? weekly : 0,
+      payrollOccurrenceKey: key, payrollWeekAllocations, overtimeEvidenceVerified: true,
+      payrollPolicyVersion: 'payroll-batch-v2', payrollGroupingPolicy: 'elapsed_time_boundary_split',
+      payrollNotes: crossing ? ['Weekly OT: old whole occurrence note.'] : [],
+      crossesPayrollBoundary: crossing,
+    }
+  })
+  const paidMinutes = prior + 480
+  return parseTimekeepingReview({
+    ...cleanReview, payrollRules: sundayPayrollRules, rows,
+    summary: { ...cleanReview.summary, paidMinutes, grossMinutes: paidMinutes, regularMinutes: paidMinutes - weekly, overtimeMinutes: weekly, rowCount: 5, readyCount: 5, regularCategoryMinutes: paidMinutes },
+    reconciliation: {
+      passed: true, overtimeEvidenceVerified: true, paidMinutes, regularMinutes: paidMinutes - weekly, overtimeMinutes: weekly,
+      regularPlusOvertimeMatchesPaid: true, categoryMinutesMatchPaid: true,
+      payrollWeekAllocationCount: 6, payrollWeekAllocationsMatchPaid: true, payrollWeekAllocationsReadyForLock: true,
+      payrollWeekAllocationPaidMinutes: paidMinutes, payrollWeekAllocationRegularMinutes: paidMinutes - weekly, payrollWeekAllocationOvertimeMinutes: weekly,
+      rowCount: 5, uniqueOccurrenceCount: 5, duplicateOccurrenceCount: 0, unresolvedAssignmentCount: 0,
+      policyVersion: 'payroll-batch-v2', configurationVersion: 2,
+    },
+  })
+}
+
+describe('overtime reconciliation across timekeeping and exports', () => {
+  it.each(['daily', 'consecutive'] as const)('exports 35 worked as 33 regular pay + 2 OT for a 14-hour %s shift', async (reason) => {
+    const review = verifiedReview([420, 420, 420, 840])
+    review.rows.pop()
+    review.throughDate = '2026-07-18'
+    const long = review.rows[3]
+    if (reason === 'consecutive') {
+      long.firstClockIn = '2026-07-17T00:00:00.000Z' // Thu 18:00 → Fri 08:00 Denver
+      long.lastClockOut = '2026-07-17T14:00:00.000Z'
+    }
+    const minutes = { regularMinutes: 720, overtimeMinutes: 120, [reason + 'OvertimeMinutes']: 120 }
+    Object.assign(long, minutes)
+    Object.assign(long.payrollWeekAllocations![0], minutes)
+    const totals = { rowCount: 4, paidMinutes: 2100, regularMinutes: 1980, overtimeMinutes: 120 }
+    Object.assign(review.summary, totals, { readyCount: 4, grossMinutes: 2100, regularCategoryMinutes: 2100 })
+    Object.assign(review.reconciliation!, totals, {
+      uniqueOccurrenceCount: 4, payrollWeekAllocationCount: 4,
+      payrollWeekAllocationPaidMinutes: 2100, payrollWeekAllocationRegularMinutes: 1980, payrollWeekAllocationOvertimeMinutes: 120,
+    })
+    expect(payrollLockBlocker(review)).toBe('')
+    for (const exportType of ['Preview', 'Official Locked'] as const) {
+      const sheets = buildPayrollWorkbookSheets({ review, exportType, rules: sundayPayrollRules })
+      const summary = sheets[0].rows
+      const header = summary.find((line) => line[0] === 'Employee')!
+      expect(header.slice(12, 14)).toEqual(['Regular pay hours (non-OT)', 'Overtime Hours'])
+      const employee = summary.find((line) => line[0] === long.employeeName)!
+      expect([employee[4], employee[6], employee[7], employee[12], employee[13], employee[17]]).toEqual([4, 35, 35, 33, 2, 35])
+      expect(Number(employee[12]) * 24 + Number(employee[13]) * 36).toBe(864)
+      expect(sheets[1].rows.find((line) => line[3] === '07/16/2026')?.slice(17, 19)).toEqual([12, 2])
+      expect(JSON.stringify(sheets[1])).toContain(reason + ' 120 min')
+      const workbook = createPayrollWorkbookBlob({ review, exportType, rules: sundayPayrollRules })
+      const xml = new TextDecoder().decode(await workbook.arrayBuffer()).match(/<worksheet[\s\S]*?<\/worksheet>/)?.[0]
+      const document = new DOMParser().parseFromString(xml!, 'application/xml')
+      expect(document.querySelector('parsererror')).toBeNull()
+      const employeeRow = summary.indexOf(employee) + 1
+      expect(['M', 'N', 'R'].map((column) => document.querySelector(`c[r="${column}${employeeRow}"] v`)?.textContent)).toEqual(['33', '2', '35'])
+    }
+  })
+
+  it('reconciles 1,500 shifts and 1,800 slices across all categories in the XLSX', async () => {
+    const review = verifiedReview()
+    const rows = Array.from({ length: 300 }, (_, i) => review.rows.map((row) => {
+      const employeeId = '73000000-0000-4000-8000-' + String(i).padStart(12, '0')
+      const payrollOccurrenceKey = employeeId + ':' + row.payrollOccurrenceKey
+      const payrollCategory = (['regular', 'ep', 'truep'] as const)[i % 3]
+      return {
+        ...row, employeeId, employeeName: 'Test ' + i, username: 'test' + i,
+        payrollOccurrenceKey, payrollCategory, payrollCategoryLabel: payrollCategory.toUpperCase(),
+        payrollWeekAllocations: row.payrollWeekAllocations!.map((part) => ({
+          ...part, allocationKey: payrollOccurrenceKey + '|' + part.weekStartsOn,
+          regularCategoryMinutes: payrollCategory === 'regular' ? part.paidMinutes : 0,
+          epMinutes: payrollCategory === 'ep' ? part.paidMinutes : 0,
+          truepMinutes: payrollCategory === 'truep' ? part.paidMinutes : 0,
+        })),
+      }
+    })).flat()
+    review.rows = rows
+    const totals = { paidMinutes: 846000, regularMinutes: 828000, overtimeMinutes: 18000, rowCount: 1500 }
+    Object.assign(review.summary, totals, { grossMinutes: 846000, readyCount: 1500, epMinutes: 282000, regularCategoryMinutes: 282000, truepMinutes: 282000 })
+    Object.assign(review.reconciliation!, totals, {
+      uniqueOccurrenceCount: 1500, payrollWeekAllocationCount: 1800, payrollWeekAllocationPaidMinutes: 846000,
+      payrollWeekAllocationRegularMinutes: 828000, payrollWeekAllocationOvertimeMinutes: 18000,
+    })
+    expect(payrollLockBlocker(review)).toBe('')
+    const workbook = createPayrollWorkbookBlob({ review, exportType: 'Preview', rules: sundayPayrollRules })
+    const contents = new TextDecoder().decode(await workbook.arrayBuffer())
+    const summary = contents.match(/<worksheet[\s\S]*?<\/worksheet>/)![0]
+    const totalRow = summary.slice(summary.indexOf('Pay period totals')).split('</row>')[0]
+    const values = [...totalRow.matchAll(/<v>(\d+)<\/v>/g)].map((match) => Number(match[1]))
+    expect(values).toEqual([1500, 0, 14100, 4700, 4700, 4700, 0, 0, 13800, 300, 0, 0, 0, 14100])
+    expect(contents.match(/<sheet name=/g)).toHaveLength(308)
+  }, 20_000)
+
+  it('preserves one shift and only explains OT against the correct payroll-week minutes', () => {
+    const review = verifiedReview()
+    expect(payrollLockBlocker(review)).toBe('')
+    const sheets = buildPayrollWorkbookSheets({ review, rules: sundayPayrollRules, exportType: 'Preview' })
+    const totals = sheets[0].rows.find((line) => line[0] === 'Pay period totals')!
+    expect(totals[4]).toBe(5)
+    expect(totals.slice(6, 14)).toEqual([47, 47, 0, 0, 0, 0, 46, 1])
+    expect(totals[17]).toBe(47)
+    expect(sheets[0].rows.find((line) => line[0] === 'Employee')?.[7]).toContain('incl. OT')
+    expect(JSON.stringify(sheets[1])).toContain('weekly 60 min')
+    expect(JSON.stringify(sheets[2])).not.toContain('weekly 60 min')
+    expect(JSON.stringify(sheets)).not.toContain('old whole occurrence')
+    expect(JSON.stringify(sheets.find((sheet) => sheet.name === 'Payroll Review'))).not.toContain('Jordan Brown')
+    const detail = sheets.find((sheet) => sheet.name === 'Overtime Detail')!
+    expect(detail.rows.slice(-2).map((line) => line.slice(6, 12))).toEqual([[120, 60, 60, 0, 0, 60], [360, 360, 0, 0, 0, 0]])
+    expect(sheets.at(-1)?.rows.filter((line) => line[0] === 'Jordan Brown')).toHaveLength(5)
+    expect(reviewRowsToPayrollCsv(review.rows).match(/weekly 60 min/g)).toHaveLength(1)
+    expect(reviewRowsToPayrollCsv(verifiedReview([600, 600, 600, 480]).rows)).not.toContain('Weekly OT:')
+  })
+
+  it('rejects missing, duplicated and wrong-week evidence even if the server totals balance', () => {
+    const bad = verifiedReview()
+    const row = bad.rows[4]
+    const [first, second] = row.payrollWeekAllocations!
+    row.payrollWeekAllocations = []
+    expect(payrollLockBlocker(bad)).toContain('missing payroll-week allocation')
+    row.payrollWeekAllocations = [first, first]
+    expect(payrollLockBlocker(bad)).toContain('duplicate payroll-week')
+    row.payrollWeekAllocations = [first, { ...second, weekStartsOn: '2026-07-20' }]
+    expect(payrollLockBlocker(bad)).toContain('does not match this shift')
+    row.payrollWeekAllocations = [first, { ...second, regularCategoryMinutes: 0, epMinutes: 360 }]
+    expect(payrollLockBlocker(bad)).toContain('category does not match')
+    row.payrollWeekAllocations = [first, second]
+    bad.rows.push(row)
+    expect(payrollLockBlocker(bad)).toContain('duplicate shift')
+  })
+
+  it('rejects an incorrect weekly classification, including one that passes all arithmetic checks', () => {
+    const bad = verifiedReview()
+    const first = bad.rows[4].payrollWeekAllocations![0]
+    first.weeklyOvertimeMinutes = 0
+    expect(payrollLockBlocker(bad)).toContain('overtime reasons do not reconcile')
+    first.overtimeMinutes = 0
+    first.regularMinutes = 120
+    bad.rows[4].regularMinutes = 480
+    bad.rows[4].overtimeMinutes = 0
+    Object.assign(bad.reconciliation!, { regularMinutes: 2820, overtimeMinutes: 0, payrollWeekAllocationRegularMinutes: 2820, payrollWeekAllocationOvertimeMinutes: 0 })
+    expect(payrollLockBlocker(bad)).toContain('weekly overtime does not match')
+  })
+
+  it('distinguishes a partial week, unverified evidence, and mismatched control totals', () => {
+    const review = verifiedReview()
+    review.fromDate = '2026-07-13'
+    expect(isPartialPayrollWeek(review.fromDate, review.throughDate)).toBe(true)
+    expect(payrollLockBlocker(review)).toBe('')
+    expect(JSON.stringify(buildPayrollWorkbookSheets({ review, exportType: 'Preview' })[0])).toContain('Partial payroll week')
+    review.reconciliation!.overtimeEvidenceVerified = false
+    expect(payrollLockBlocker(review)).toContain('not been verified')
+    review.reconciliation!.overtimeEvidenceVerified = true
+    review.reconciliation!.payrollWeekAllocationOvertimeMinutes = 10
+    expect(payrollLockBlocker(review)).toContain('totals do not match')
+    review.rows[0].payrollWeekAllocations![0].overtimeEvidenceVerified = false
+    expect(payrollLockBlocker(review)).toContain('unverified overtime')
+  })
+
+  it('keeps verified daily and consecutive minutes separate from weekly and preserves unrelated notes', () => {
+    const row = verifiedReview().rows[4]
+    Object.assign(row.payrollWeekAllocations![0], { dailyOvertimeMinutes: 25, consecutiveOvertimeMinutes: 15, weeklyOvertimeMinutes: 20 })
+    row.payrollNotes.push('Consecutive OT: previously computed.', 'Reviewer note')
+    expect(scopedPayrollNotes(row)).toEqual(['Reviewer note', 'OT included: daily 25 min · consecutive 15 min · weekly 20 min.'])
+    expect(scopedPayrollNotes(row, row.payrollWeekAllocations![1])).toEqual(['Reviewer note'])
+    row.payrollWeekAllocations = undefined
+    expect(scopedPayrollNotes(row)).toEqual(row.payrollNotes)
+  })
+
+  it('uses the correct current Sunday even before a new shift starts, not the full period', () => {
+    const review = verifiedReview([600, 600, 600, 480])
+    const dashboard = {
+      operationalDate: '2026-07-19', operationalTimeZone: 'America/Denver' as const,
+      employee: { id: review.rows[0].employeeId, displayName: 'Test Guard', username: 'test', role: 'guard' as const, employmentType: 'hourly' as const, timeZone: 'America/Denver' as const },
+      lastEvent: null, eligibleShifts: [], recentEvents: [], pendingCorrectionCount: 0, serverTimestamp: review.serverTimestamp,
+    }
+    const model = buildTimeCommandCenterModel({ dashboard, review })
+    expect(model.self.weeklyPaidMinutes).toBe(360)
+    expect(model.self.payPeriodPaidMinutes).toBe(2760)
+    expect(model.overtimeRisk.approachingWeekly).toBe(1)
+    expect(model.overtimeRisk.alreadyInOvertime).toBe(0)
+  })
+})
+
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -224,7 +438,7 @@ describe('payroll export readiness', () => {
     const blocker = payrollLockBlocker(failedReconciliationReview)
 
     expect(blocker).toContain('Regular, EP, TRUEP, and legacy-unclassified minutes do not equal paid minutes')
-    expect(blocker).toContain('regular plus overtime minutes do not equal paid minutes')
+    expect(blocker).toContain('non-overtime plus overtime minutes do not equal paid minutes')
     expect(blocker).toContain('2 duplicate worked-time occurrences')
     expect(blocker).toContain('1 unresolved payroll week assignment')
   })

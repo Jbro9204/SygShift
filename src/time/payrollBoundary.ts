@@ -107,6 +107,13 @@ export function shiftDateKey(dateKey: string, days: number): string {
   return dateKeyFromUtc(new Date(Date.UTC(year, month - 1, day + days)))
 }
 
+export function payrollWeekStartForDate(dateKey: string, weekStartsOn = 0): string {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  const date = new Date(Date.UTC(year, month - 1, day))
+  const daysSinceWeekStart = (date.getUTCDay() - weekStartsOn + 7) % 7
+  return shiftDateKey(dateKey, -daysSinceWeekStart)
+}
+
 export function getPayrollBatchWeek(anchor: string, config: PayrollBoundaryConfig): Pick<PayrollOccurrenceAssignment, 'weekStartsOn' | 'weekEndsOn'> {
   if (config.weekStartsOn < 0 || config.weekStartsOn > 6) throw new Error('Payroll week start must be between Sunday (0) and Saturday (6).')
   const parts = localParts(anchor, config.timeZone)

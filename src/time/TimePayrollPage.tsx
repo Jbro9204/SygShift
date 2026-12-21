@@ -47,6 +47,7 @@ import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../p
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime } from './timePermissions'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
 import { payrollExportFileName, payrollLockBlocker, payrollReadinessPercent, workedTimePayrollReview } from './timePayroll'
+import { isPartialPayrollWeek, partialWeekWarning, scopedPayrollNotes } from './payrollEvidence'
 import { payrollOccurrenceMinutes, payrollWeekAllocationForRow } from './payrollAllocations'
 import {
   downloadPayrollWorkbook,
@@ -163,7 +164,7 @@ function rowPayrollAllocationLabel(row: TimekeepingReviewRow): string {
       : 'Allocation unavailable'
   }
   return row.payrollWeekAllocations.map((allocation) => (
-    `${formatUsDateKey(allocation.weekStartsOn)} - ${formatUsDateKey(allocation.weekEndsOn)} · ${payrollHours(allocation.paidMinutes)} hr`
+    `${formatUsDateKey(allocation.weekStartsOn)} - ${formatUsDateKey(allocation.weekEndsOn)} · ${payrollHours(allocation.paidMinutes)} hr (${payrollHours(allocation.regularMinutes)} non-OT + ${payrollHours(allocation.overtimeMinutes)} OT)`
   )).join(' | ')
 }
 
@@ -238,7 +239,7 @@ function PayrollRulesSummary({ rules, period }: { period: Pick<TimePeriod, 'from
       <article>
         <span>Overtime</span>
         <strong>{payrollHours(rules.dailyOvertimeMinutes)} daily / {payrollHours(rules.weeklyOvertimeMinutes)} weekly</strong>
-        <small>Calculated under the separate {rules.overtimePolicyVersion} workweek policy.</small>
+        <small>Daily and consecutive overtime are counted first. Weekly overtime is additional only on minutes not already counted as overtime.</small>
       </article>
       <article>
         <span>Export source</span>
@@ -267,6 +268,7 @@ function PeriodControls({
 }) {
   const periodRules = rulesForPeriod(rules)
   const selectedPeriod = { fromDate, throughDate }
+  const partialWeek = isPartialPayrollWeek(fromDate, throughDate, rules?.weekStartsOn)
   const lastCompleted = completedPayrollPeriod(undefined, periodRules)
   const activePeriod = currentPayrollPeriod(undefined, periodRules)
   const currentSelected = fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate
@@ -283,8 +285,12 @@ function PeriodControls({
         <TimeStatusBadge tone={fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate ? 'good' : 'neutral'}>
           {fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate ? 'Current open period' : fromDate === lastCompleted.fromDate && throughDate === lastCompleted.throughDate ? 'Last completed period' : 'Custom range'}
         </TimeStatusBadge>
-        <span>Week 1 starts {formatUsDateKey(fromDate)}</span>
-        {throughDate >= addDateDays(fromDate, 7) ? <span>Week 2 starts {formatUsDateKey(addDateDays(fromDate, 7))}</span> : null}
+        {partialWeek ? <span>{partialWeekWarning}</span> : (
+          <>
+            <span>Week 1 starts {formatUsDateKey(fromDate)}</span>
+            {throughDate >= addDateDays(fromDate, 7) ? <span>Week 2 starts {formatUsDateKey(addDateDays(fromDate, 7))}</span> : null}
+          </>
+        )}
       </div>
       <div className="payroll-period-controls__fields">
         <label>
@@ -407,12 +413,14 @@ function PayrollExportPanel({
 
 function PayrollExceptions({
   canWork,
+  lockBlockedReason,
   onReviewCorrection,
   onWorkRow,
   pendingCorrections,
   rows,
 }: {
   canWork: boolean
+  lockBlockedReason: string
   onReviewCorrection: (correction: PendingCorrection) => void
   onWorkRow: (row: TimekeepingReviewRow) => void
   pendingCorrections: PendingCorrection[]
@@ -456,6 +464,9 @@ function PayrollExceptions({
   useEffect(() => setPage(1), [pageSize, queueFilter, search, sortOrder])
 
   if (exceptionRows.length === 0 && pendingCorrections.length === 0) {
+    if (lockBlockedReason) {
+      return <TimeAlertCard icon={AlertTriangle} title="Payroll export on hold" tone="warning"><p>{lockBlockedReason}</p></TimeAlertCard>
+    }
     return (
       <TimeAlertCard icon={CheckCircle2} title="No payroll blockers in this range" tone="good">
         <p>Rows are ready from an export standpoint. Still review totals before locking the official batch.</p>
@@ -597,7 +608,7 @@ export function PayrollEmployeeSummaryTable({
               <th>Employee</th>
               <th>Timecards with allocation</th>
               <th>Total worked</th>
-              <th>Regular</th>
+              <th>Regular category</th>
               <th>EP</th>
               <th>TRUEP</th>
               {hasLegacyUnclassifiedTime ? <th>Legacy unclassified</th> : null}
@@ -840,7 +851,7 @@ export function PayrollRowsTable({
               <th>Payroll category</th>
               <th>Clock in</th>
               <th>Clock out</th>
-              <th>Regular</th>
+              <th>Regular category</th>
               <th>EP</th>
               <th>TRUEP</th>
               <th>Non-OT</th>
@@ -853,6 +864,7 @@ export function PayrollRowsTable({
           <tbody>
             {rows.map((row) => {
               const allocation = payrollWeekAllocationForRow(row, week.weekStartsOn, week)
+              const notes = scopedPayrollNotes(row, allocation)
               const occurrence = payrollOccurrenceMinutes(row)
               const categoryMinutes = allocation ?? payrollCategoryAllocation(row)
               const allocatedPaidMinutes = allocation?.paidMinutes ?? row.paidMinutes
@@ -913,7 +925,7 @@ export function PayrollRowsTable({
                     <span className="payroll-status payroll-status--hold">Needs review</span>
                   )}
                   {row.exceptionCodes.length > 0 ? <small>{row.exceptionCodes.map(exceptionLabel).join(', ')}</small> : null}
-                  {row.payrollNotes.length > 0 ? <small>{row.payrollNotes.join(' ')}</small> : null}
+                  {notes.length > 0 ? <small>{notes.join(' ')}</small> : null}
                 </td>
               </tr>
             )})}
@@ -1079,7 +1091,9 @@ export function TimePayrollPage() {
     },
   })
   const review = useMemo(() => workedTimePayrollReview(reviewQuery.data), [reviewQuery.data])
-  const lockBlockedReason = payrollLockBlocker(review)
+  const lockBlockedReason = useMemo(() => payrollLockBlocker(reviewQuery.data), [reviewQuery.data])
+  const hasRowBlocker = Boolean(review?.pendingCorrections.length || review?.rows.some((row) => !isPayrollRowReady(row) || row.exceptionCodes.length > 0))
+  const evidenceBlocked = Boolean(review?.rows.length && lockBlockedReason && !hasRowBlocker)
   const readinessPercent = payrollReadinessPercent(review)
   const employeeSummaries = useMemo(() => summarizePayrollRowsByEmployee(review?.rows ?? []), [review])
   const trainingMinutes = useMemo(
@@ -1194,6 +1208,7 @@ export function TimePayrollPage() {
       return downloadPayrollWorkbook(
         {
           ...payrollWorkbookInput,
+          reviewWarning: lockBlockedReason,
           exportNote: 'Preview workbook. Official export requires locking the reviewed payroll batch.',
         },
         payrollExportFileName(payrollWorkbookInput.review.fromDate, payrollWorkbookInput.review.throughDate, 'preview'),
@@ -1353,15 +1368,16 @@ export function TimePayrollPage() {
             </DataStatePanel>
           ) : review ? (
             <div className="payroll-readiness-card__body">
-              <strong>{readinessPercent === null ? 'Not ready' : `${readinessPercent}% ready`}</strong>
+              <strong>{readinessPercent === null || lockBlockedReason && readinessPercent === 100 ? 'Not ready' : `${readinessPercent}% ready`}</strong>
               <span>{review.summary.readyCount} of {review.summary.rowCount} rows ready</span>
               <TimeStatusBadge tone={lockBlockedReason ? 'warning' : 'good'}>
                 {lockBlockedReason ? 'Needs review' : 'Ready to lock'}
               </TimeStatusBadge>
               <small>{lockBlockedReason || 'No blockers found for the selected payroll range.'}</small>
-              {lockBlockedReason && manageAllowed ? (
+              {lockBlockedReason && hasRowBlocker && manageAllowed ? (
                 <TimeButton icon={ArrowRight} onClick={openFirstBlocker} variant="primary">Open first blocker</TimeButton>
               ) : null}
+              {evidenceBlocked ? <TimeButton disabled={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()} variant="secondary">Refresh review</TimeButton> : null}
             </div>
           ) : null}
         </section> : null}
@@ -1383,16 +1399,16 @@ export function TimePayrollPage() {
           <section className="time-command-grid payroll-summary-grid" aria-label="Payroll export totals">
             <TimeMetricCard detail="Only SygShift timeclock rows in the selected range." icon={FileClock} label="Worked Rows" value={totals?.rowCount ?? 0} />
             <TimeMetricCard detail="Paid hours from completed clock-in/out records after unpaid breaks." icon={CheckCircle2} label="Paid Hours" tone="good" value={`${payrollHours(totals?.paidMinutes ?? 0)} hr`} />
-            <TimeMetricCard detail="Regular payroll-category hours included in total worked hours." icon={FileClock} label="Regular Hours" value={`${payrollHours(totals?.regularCategoryMinutes ?? 0)} hr`} />
+            <TimeMetricCard detail="Includes any OT worked in the Regular category. This is not the non-OT total." icon={FileClock} label="Regular category" value={`${payrollHours(totals?.regularCategoryMinutes ?? 0)} hr`} />
             <TimeMetricCard detail="Executive Protection hours included in total worked hours." icon={ShieldAlert} label="EP Hours" value={`${payrollHours(totals?.epMinutes ?? 0)} hr`} />
             <TimeMetricCard detail="TRUEP hours included in total worked hours." icon={ShieldAlert} label="TRUEP Hours" value={`${payrollHours(totals?.truepMinutes ?? 0)} hr`} />
             <TimeMetricCard detail="Worked hours before the overtime portion; this is separate from the Regular payroll category." icon={Timer} label="Non-Overtime" value={`${payrollHours(totals?.regularMinutes ?? 0)} hr`} />
-            <TimeMetricCard detail="Daily/weekly overtime calculated by payroll rules." icon={AlertTriangle} label="Overtime" tone={(totals?.overtimeMinutes ?? 0) > 0 ? 'warning' : 'neutral'} value={`${payrollHours(totals?.overtimeMinutes ?? 0)} hr`} />
-            <TimeMetricCard detail="Rows or corrections blocking official export." icon={ShieldAlert} label="Blockers" tone={(totals?.exceptionCount ?? 0) + (totals?.pendingCorrectionCount ?? 0) > 0 ? 'danger' : 'good'} value={(totals?.exceptionCount ?? 0) + (totals?.pendingCorrectionCount ?? 0)} />
+            <TimeMetricCard detail="Daily, consecutive and weekly OT. Each minute counts only once." icon={AlertTriangle} label="Overtime" tone={(totals?.overtimeMinutes ?? 0) > 0 ? 'warning' : 'neutral'} value={`${payrollHours(totals?.overtimeMinutes ?? 0)} hr`} />
+            <TimeMetricCard detail="Rows, corrections or reconciliation issues blocking export." icon={ShieldAlert} label="Blockers" tone={evidenceBlocked || hasRowBlocker ? 'danger' : 'good'} value={(totals?.exceptionCount ?? 0) + (totals?.pendingCorrectionCount ?? 0) + Number(evidenceBlocked)} />
             {trainingMinutes > 0 ? <TimeMetricCard detail="Paid training marked on scheduled shifts and included in worked hours." icon={History} label="Training Time" value={`${payrollHours(trainingMinutes)} hr`} /> : null}
             {(totals?.unclassifiedCategoryMinutes ?? 0) > 0 ? <TimeMetricCard detail="Historical locked hours preserved without assigning a category that was not recorded at lock time." icon={History} label="Legacy Unclassified" tone="warning" value={`${payrollHours(totals?.unclassifiedCategoryMinutes ?? 0)} hr`} /> : null}
           </section>
-          <div className="inline-note">Regular, EP, and TRUEP partition total worked hours. Overtime is already included in exactly one category total and must not be added again.</div>
+          <div className="inline-note">Non-OT + OT = worked hours. Regular, EP and TRUEP show the same hours by category. Do not add overtime again.</div>
           <section className="time-card payroll-priority-panel" aria-labelledby="payroll-priority-title">
             <TimeSectionHeader eyebrow="Priority work" summary="Only the first five items needing attention are shown here. Use Review Queue for the complete list." title="What needs attention" />
             <div className="payroll-priority-list">
@@ -1408,7 +1424,8 @@ export function TimePayrollPage() {
                   <TimeStatusBadge tone="warning">{row.exceptionCodes.length ? row.exceptionCodes.map(exceptionLabel).join(', ') : 'Needs review'}</TimeStatusBadge>
                 </article>
               ))}
-              {review.pendingCorrections.length === 0 && !review.rows.some((row) => !isPayrollRowReady(row) || row.exceptionCodes.length > 0) ? (
+              {evidenceBlocked ? <p role="alert">{lockBlockedReason}</p> : null}
+              {!hasRowBlocker && !lockBlockedReason ? (
                 <div className="payroll-priority-list__empty"><CheckCircle2 aria-hidden="true" size={22} /><span>No priority payroll work for this period.</span></div>
               ) : null}
             </div>
@@ -1424,6 +1441,7 @@ export function TimePayrollPage() {
       {review && activeSection === 'review' ? (
         <PayrollExceptions
           canWork={manageAllowed}
+          lockBlockedReason={lockBlockedReason}
           onReviewCorrection={(correction) => {
             setSelectedCorrection(correction)
             setCorrectionNote('')
@@ -1497,7 +1515,7 @@ export function TimePayrollPage() {
                 <span>{week.label}</span>
                 <strong>{formatUsDateKey(week.weekStartsOn)} - {formatUsDateKey(week.weekEndsOn)}</strong>
                 <div><b>{payrollHours(summary.paidMinutes)} hr</b><small>Total worked</small></div>
-                <div><b>{payrollHours(summary.regularCategoryMinutes)} hr</b><small>Regular</small></div>
+                <div><b>{payrollHours(summary.regularCategoryMinutes)} hr</b><small>Regular category</small></div>
                 <div><b>{payrollHours(summary.epMinutes)} hr</b><small>EP</small></div>
                 <div><b>{payrollHours(summary.truepMinutes)} hr</b><small>TRUEP</small></div>
                 {summary.unclassifiedCategoryMinutes > 0 ? <div><b>{payrollHours(summary.unclassifiedCategoryMinutes)} hr</b><small>Legacy unclassified</small></div> : null}
@@ -1514,7 +1532,13 @@ export function TimePayrollPage() {
               return <article key={row.payrollOccurrenceKey || `${row.operationalDate}-${row.shiftId ?? row.rowKind}-${row.firstClockIn ?? row.scheduledStartsAt ?? 'row'}`}>
                 <div><strong>{formatUsDateKey(row.operationalDate)}</strong><span>{rowLocation(row)}</span></div>
                 <div><span>{rowClock(row.firstClockIn, row)} - {rowClock(row.lastClockOut, row)}</span><small>{occurrence.breakMinutes} unpaid break min · one canonical timecard</small></div>
-                <div><strong>{payrollHours(occurrence.paidMinutes)} worked hr</strong><small>{row.mixedPayrollCategories ? 'Conflicting payroll categories' : row.payrollCategoryLabel ?? payrollCategoryLabel(row.payrollCategory)} · {payrollHours(occurrence.regularMinutes)} non-OT · {payrollHours(occurrence.overtimeMinutes)} OT</small><small>Payroll allocation: {rowPayrollAllocationLabel(row)}</small><TimeStatusBadge tone={isPayrollRowReady(row) ? 'good' : 'warning'}>{isPayrollRowReady(row) ? 'Ready' : 'Needs review'}</TimeStatusBadge></div>
+                <div>
+                  <strong>Full shift: {payrollHours(occurrence.paidMinutes)} hr</strong>
+                  <small>{row.mixedPayrollCategories ? 'Conflicting payroll categories' : row.payrollCategoryLabel ?? payrollCategoryLabel(row.payrollCategory)} · {payrollHours(occurrence.regularMinutes)} non-OT · {payrollHours(occurrence.overtimeMinutes)} OT</small>
+                  <small>Selected period: {rowPayrollAllocationLabel(row)}</small>
+                  {scopedPayrollNotes(row).map((note) => <small key={note}>{note}</small>)}
+                  <TimeStatusBadge tone={isPayrollRowReady(row) ? 'good' : 'warning'}>{isPayrollRowReady(row) ? 'Ready' : 'Needs review'}</TimeStatusBadge>
+                </div>
               </article>
             })}
           </div>

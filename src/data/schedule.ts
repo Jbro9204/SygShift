@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { getSupabaseClient } from '../lib/supabase'
 import { formatDualTimeRange } from '../lib/time'
+import { scheduledOvertimeWeek } from '../lib/scheduledOvertime'
 import { employeeScheduleDisplayName, employeeScheduleGivenName } from '../lib/employeeName'
 
 const supportedScheduleTimeZoneSchema = z.enum([
@@ -211,15 +212,10 @@ const scheduleNotificationResultSchema = z.object({
   revision: z.number().int().positive(),
 })
 
-const scheduledOvertimePreviewSchema = z.object({
+const scheduledOvertimePreviewSchema = scheduledOvertimeWeek.extend({
   employeeId: z.string().uuid(),
   shiftId: z.string().uuid(),
-  weekStartsOn: z.string(),
-  weekEndsOn: z.string(),
-  currentMinutes: z.number().int().nonnegative(),
-  proposedMinutes: z.number().int().nonnegative(),
-  resultingMinutes: z.number().int().nonnegative(),
-  overtimeMinutes: z.number().int().nonnegative(),
+  affectedWeeks: z.array(scheduledOvertimeWeek).optional(),
   requiresOverride: z.boolean(),
 })
 

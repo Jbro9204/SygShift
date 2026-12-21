@@ -97,8 +97,8 @@ export function payrollAllocatedPaidMinutesForWeek(rows: TimekeepingReviewRow[],
 }
 
 export function payrollAllocationRemainderMinutes(row: TimekeepingReviewRow): number {
-  if (row.rowKind !== 'time_event') return 0
-  const allocatedMinutes = (row.payrollWeekAllocations ?? []).reduce((total, allocation) => total + allocation.paidMinutes, 0)
+  if (row.rowKind !== 'time_event' || !row.payrollWeekAllocations?.length) return 0
+  const allocatedMinutes = row.payrollWeekAllocations.reduce((total, allocation) => total + allocation.paidMinutes, 0)
   return Math.max(0, payrollOccurrenceMinutes(row).paidMinutes - allocatedMinutes)
 }
 

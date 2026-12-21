@@ -271,7 +271,7 @@ export function TimeTeamAttendancePage() {
       <TimePageHeader
         actions={reviewQueueAllowed ? <Link className="time-button time-button--secondary" to="/time/review"><AlertTriangle aria-hidden="true" size={18} /><span>Review Queue</span></Link> : undefined}
         eyebrow="Team Attendance"
-        summary="Current live status, selected-workday totals, and direct correction access for supervisors, schedulers, and admins."
+        summary="Full shifts are shown on their start date, including overnight work. Payroll Export allocates only the minutes in each payroll week."
         title="Team Attendance"
       />
 

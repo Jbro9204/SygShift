@@ -238,7 +238,7 @@ function EmployeeTimeOverview({
         title="My Time Snapshot"
       />
       <section className="time-command-grid" aria-busy={loadingMetrics}>
-        <TimeMetricCard detail="Paid time recorded for today." icon={Clock3} label="Today" to="/time/my-time" value={`${payrollHours(model.self.todayPaidMinutes)} hrs`} />
+        <TimeMetricCard detail="Full shifts starting today." icon={Clock3} label="Today" to="/time/my-time" value={`${payrollHours(model.self.todayPaidMinutes)} hrs`} />
         <TimeMetricCard detail="Current workweek total from reviewed rows." icon={CalendarDays} label="This Week" to="/time/my-time" value={`${payrollHours(model.self.weeklyPaidMinutes)} hrs`} />
         <TimeMetricCard detail="Current pay-period total from your rows." icon={FileClock} label="Pay Period" to="/time/my-time" value={`${payrollHours(model.self.payPeriodPaidMinutes)} hrs`} />
         <TimeMetricCard
@@ -292,10 +292,10 @@ function OperationsTimeOverview({
       />
       <section className="time-command-grid" aria-busy={loadingMetrics}>
         <TimeMetricCard
-          detail={model.payrollReadiness.percent === null ? 'No review rows are available yet.' : `${model.payrollReadiness.ready} of ${model.payrollReadiness.total} rows ready.`}
+          detail={model.payrollReadiness.onHold ? 'Review pending corrections and payroll reconciliation before exporting.' : model.payrollReadiness.percent === null ? 'No review rows are available yet.' : `${model.payrollReadiness.ready} of ${model.payrollReadiness.total} rows ready.`}
           icon={CheckCircle2}
           label="Payroll Ready"
-          tone={model.payrollReadiness.blocked > 0 ? 'warning' : 'good'}
+          tone={model.payrollReadiness.blocked > 0 || model.payrollReadiness.onHold ? 'warning' : 'good'}
           to={payrollAllowed ? '/time/payroll' : undefined}
           value={model.payrollReadiness.percent === null ? 'Not ready' : `${model.payrollReadiness.percent}%`}
         />
@@ -326,7 +326,7 @@ function OperationsTimeOverview({
           value={model.missingPunches.incompleteShifts}
         />
         <TimeMetricCard
-          detail={`${model.overtimeRisk.approachingDaily} daily risk · ${model.overtimeRisk.approachingWeekly} weekly risk.`}
+          detail={`Employees with OT this period. Near limits: ${model.overtimeRisk.approachingDaily} shift days · ${model.overtimeRisk.approachingWeekly} payroll weeks.`}
           icon={History}
           label="Overtime Risk"
           tone={model.overtimeRisk.alreadyInOvertime > 0 ? 'warning' : 'neutral'}

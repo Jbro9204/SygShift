@@ -10,6 +10,7 @@ import {
   type ScheduledOvertimeEmployee,
 } from '../data/scheduledOvertimeForecast'
 import { isSupabaseConfigured } from '../lib/supabase'
+import { scheduledOvertimeBreakdown } from '../lib/scheduledOvertime'
 import { downloadScheduledOvertimeForecastWorkbook } from './scheduledOvertimeForecastWorkbook'
 
 function isoDate(date: Date): string {
@@ -63,7 +64,7 @@ function EmployeeDetails({ employee, onClose }: { employee: ScheduledOvertimeEmp
       <div><span>Approval note</span><strong>{employee.approvalNotes ?? 'No scheduled-overtime approval note recorded'}</strong></div>
     </div>
     <section className="reports-overtime-shifts">
-      <div><h3>Assignments creating the weekly total</h3><span>Dispatch phone duty is not included.</span></div>
+      <div><h3>Assignments creating the weekly total</h3><span>Only hours inside the Denver workweek count here. Start and end times show the full shift.</span></div>
       <div className="reports-overtime-shift-list">{employee.shifts.map((shift) => <article key={shift.shiftId}>
         <div><strong>{shift.sitePost}</strong><span>{shift.requiresArmed ? 'Armed coverage' : 'Unarmed coverage'}</span></div>
         <dl><div><dt>Starts</dt><dd>{shiftTime(shift.startsAt, shift.timeZone)}</dd></div><div><dt>Ends</dt><dd>{shiftTime(shift.endsAt, shift.timeZone)}</dd></div><div><dt>Hours</dt><dd>{hours(shift.scheduledMinutes)}</dd></div></dl>
@@ -132,7 +133,7 @@ export function ScheduledOvertimeForecastWorkspace({ canExport }: { canExport: b
     <section className="operations-panel reports-workspace-heading reports-overtime-heading">
       <div className="reports-overtime-heading__main">
         <Link className="reports-overtime-back-link" to="/reports"><ArrowLeft aria-hidden="true" size={17} />Back to report library</Link>
-        <div className="reports-overtime-heading__copy"><p className="eyebrow">Workforce planning</p><h1>Scheduled Overtime Forecast</h1><p>See who is scheduled above 40 hours before the week begins, what assignments create the total, and where armed Flex capacity may exist.</p></div>
+        <div className="reports-overtime-heading__copy"><p className="eyebrow">Workforce planning</p><h1>Scheduled Overtime Forecast</h1><p>Review daily, consecutive and weekly overtime before assigning coverage.</p></div>
       </div>
       {canExport ? <button className="primary-action" disabled={exportMutation.isPending || !forecast.schedule} onClick={() => exportMutation.mutate()} type="button"><Download aria-hidden="true" size={18} />{exportMutation.isPending ? 'Preparing workbook...' : 'Download Excel report'}</button> : null}
     </section>
@@ -144,28 +145,28 @@ export function ScheduledOvertimeForecastWorkspace({ canExport }: { canExport: b
         <label><span>Coverage</span><select onChange={(event) => updateParameters({ coverage: event.target.value === 'armed' ? 'armed' : null })} value={coverage}><option value="all">All projected overtime</option><option value="armed">Includes armed coverage</option></select></label>
       </div>
       <div className="reports-overtime-schedule-context" aria-label="Selected schedule revision"><CalendarDays aria-hidden="true" size={19} /><div><strong>{dateLabel(forecast.weekStartsOn)} through {dateLabel(forecast.weekEndsOn)}</strong><span>{sourceLabel}</span></div></div>
-      <div className="reports-export-note"><ShieldAlert aria-hidden="true" size={18} /><span>Forecast uses assigned standard shifts. Supplemental Dispatch phone duty is excluded, and actual payroll overtime can change with worked time and corrections.</span></div>
+      <div className="reports-export-note"><ShieldAlert aria-hidden="true" size={18} /><span>Assigned hours are split at Denver midnight, including carry-in from adjacent schedules. Supplemental Dispatch phone duty is excluded. Actual payroll depends on worked time, breaks and adjustments.</span></div>
       {!canExport ? <div className="reports-export-note"><ShieldAlert aria-hidden="true" size={18} /><span>You can view this report. Downloading requires the protected Report Export permission.</span></div> : null}
       {exportMutation.isSuccess ? <div className="form-feedback form-feedback--success" role="status">Downloaded {exportMutation.data.fileName}.</div> : null}
       {exportMutation.isError ? <div className="inline-alert" role="alert">{exportMutation.error.message}</div> : null}
     </section>
 
     <section className="operations-metrics reports-metric-grid reports-overtime-metrics" aria-label="Scheduled overtime summary">
-      <article><span>Projected overtime</span><strong>{forecast.summary.overtimeEmployees}</strong><small>Employees above 40 scheduled hours</small></article>
+      <article><span>Projected overtime</span><strong>{forecast.summary.overtimeEmployees}</strong><small>Employees with projected overtime</small></article>
       <article><span>Armed overtime</span><strong>{forecast.summary.armedOvertimeEmployees}</strong><small>Overtime employees with armed coverage</small></article>
-      <article><span>Total projected OT</span><strong>{hours(forecast.summary.totalOvertimeMinutes)}</strong><small>Across the selected schedule revision</small></article>
+      <article><span>Total projected OT</span><strong>{hours(forecast.summary.totalOvertimeMinutes)}</strong><small>Across the selected Denver workweek</small></article>
       <article><span>Armed Flex capacity</span><strong>{forecast.armedFlexCandidates.length}</strong><small>Candidates requiring availability review</small></article>
     </section>
 
     <section className="operations-panel reports-results" aria-live="polite">
       <div className="reports-section-heading"><div><p className="eyebrow">Projected overtime</p><h2>{visibleEmployees.length} employees shown</h2><p>Ordered by the greatest projected overtime first.</p></div><Link className="secondary-button reports-canonical-link" to="/schedule">Open Schedule</Link></div>
-      {!forecast.schedule ? <div className="report-empty">No draft or published schedule exists for this week.</div> : null}
-      {forecast.schedule && visibleEmployees.length === 0 ? <div className="report-empty">No employees are projected above 40 scheduled hours with these filters.</div> : null}
+      {!forecast.schedule ? <div className="report-empty">No draft or published schedule starts this week. Hours carried in from adjacent weeks are still included.</div> : null}
+      {forecast.schedule && visibleEmployees.length === 0 ? <div className="report-empty">No projected overtime matches these filters.</div> : null}
       {visibleEmployees.length ? <div className="reports-result-list">{visibleEmployees.map((employee) => <article className="reports-result-card reports-overtime-result" key={employee.employeeId}>
         <dl className="reports-result-summary reports-overtime-summary">
           <div><dt>Employee</dt><dd>{employee.employeeName}<small>{employee.employeeNumber ?? 'ID not recorded'} · {employee.jobTitle ?? 'Title not recorded'}</small></dd></div>
           <div><dt>Scheduled</dt><dd>{hours(employee.scheduledMinutes)}<small>{employee.shiftCount} standard assignments</small></dd></div>
-          <div><dt>Projected overtime</dt><dd className="reports-overtime-value">{hours(employee.overtimeMinutes)}<small>Above the 40-hour threshold</small></dd></div>
+          <div><dt>Projected overtime</dt><dd className="reports-overtime-value">{hours(employee.overtimeMinutes)}<small>{scheduledOvertimeBreakdown(employee) || 'Schedule estimate'}</small></dd></div>
           <div><dt>Coverage</dt><dd>{hours(employee.armedMinutes)} armed<small>{hours(employee.unarmedMinutes)} unarmed</small></dd></div>
           <div><dt>Sites / Posts</dt><dd>{employee.sites}<small>{employee.approvalNotes ?? 'No overtime approval note recorded'}</small></dd></div>
         </dl>
@@ -174,8 +175,8 @@ export function ScheduledOvertimeForecastWorkspace({ canExport }: { canExport: b
     </section>
 
     <section className="operations-panel reports-overtime-candidates" aria-labelledby="armed-flex-candidates-title">
-      <div className="reports-section-heading"><div><p className="eyebrow">Planning aid</p><h2 id="armed-flex-candidates-title">Armed Flex capacity candidates</h2><p>These active Flex employees have an armed credential valid through the week and remain under 40 scheduled hours. This does not confirm availability.</p></div><UsersRound aria-hidden="true" size={28} /></div>
-      {forecast.armedFlexCandidates.length === 0 ? <div className="report-empty">No armed-qualified Flex employees currently have capacity below 40 scheduled hours.</div> : <div className="reports-overtime-candidate-grid">{forecast.armedFlexCandidates.map((candidate) => <article key={candidate.employeeId}><div><strong>{candidate.employeeName}</strong><span>{candidate.employeeNumber ?? 'ID not recorded'} · {candidate.jobTitle ?? 'Title not recorded'}</span></div><dl><div><dt>Scheduled</dt><dd>{hours(candidate.scheduledMinutes)}</dd></div><div><dt>Before overtime</dt><dd>{hours(candidate.remainingMinutesBeforeOvertime)}</dd></div></dl><p>Verify availability before assigning.</p></article>)}</div>}
+      <div className="reports-section-heading"><div><p className="eyebrow">Planning aid</p><h2 id="armed-flex-candidates-title">Armed Flex capacity candidates</h2><p>These armed-qualified Flex employees have no projected overtime. Weekly headroom does not rule out daily or consecutive overtime on a new shift.</p></div><UsersRound aria-hidden="true" size={28} /></div>
+      {forecast.armedFlexCandidates.length === 0 ? <div className="report-empty">No armed-qualified Flex employees with remaining weekly hours are listed.</div> : <div className="reports-overtime-candidate-grid">{forecast.armedFlexCandidates.map((candidate) => <article key={candidate.employeeId}><div><strong>{candidate.employeeName}</strong><span>{candidate.employeeNumber ?? 'ID not recorded'} · {candidate.jobTitle ?? 'Title not recorded'}</span></div><dl><div><dt>Scheduled</dt><dd>{hours(candidate.scheduledMinutes)}</dd></div><div><dt>Weekly headroom</dt><dd>{hours(candidate.remainingMinutesBeforeOvertime)}</dd></div></dl><p>Verify availability before assigning.</p></article>)}</div>}
     </section>
 
     {selectedEmployee ? <EmployeeDetails employee={selectedEmployee} onClose={() => setSelectedEmployee(null)} /> : null}
