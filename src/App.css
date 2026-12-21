@@ -13372,6 +13372,23 @@ a.home-metric-card:focus-visible {
   color: light-dark(#9e2f27, #ffc5bd);
 }
 
+/* Let the tallest current alert size the lane, even while a shorter one
+   is on screen. Hidden entries have no focus or pointer targets. */
+.workspace-alert-stack {
+  display: grid;
+  min-width: 0;
+  flex: none;
+}
+
+.workspace-alert-stack > .workspace-alert-strip {
+  grid-area: 1 / 1;
+}
+
+.workspace-alert-strip[aria-hidden="true"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .workspace-alert-strip {
   position: relative;
   z-index: 18;

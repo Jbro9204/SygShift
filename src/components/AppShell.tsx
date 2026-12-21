@@ -77,7 +77,7 @@ import {
   shouldPreserveSharedIdentitySessionOnRestoreError,
 } from '../lib/sharedIdentitySession'
 import { workforceRoleLabel } from '../lib/workforceRoleAssignment'
-import { captureIdentityVerificationActor, setIdentityVerificationAccessGeneration, setIdentityVerificationSurface } from '../lib/identityVerificationCoordinator'
+import { captureIdentityVerificationActor, sessionScope, setIdentityVerificationAccessGeneration, setIdentityVerificationSurface } from '../lib/identityVerificationCoordinator'
 
 const INACTIVITY_WARNING_MS = 55 * 60 * 1000
 const INACTIVITY_LOGOUT_MS = 60 * 60 * 1000
@@ -126,6 +126,19 @@ const SESSION_SCOPED_QUERY_ROOTS = [
 
 function clearSessionScopedQueryCaches(queryClient: QueryClient) {
   for (const key of SESSION_SCOPED_QUERY_ROOTS) queryClient.removeQueries({ queryKey: [key] })
+}
+
+function sameWorkspaceAccess(previous: SessionContext, current: SessionContext): boolean {
+  return previous.employeeId === current.employeeId
+    && previous.accessGeneration === current.accessGeneration
+    && previous.role === current.role
+    && previous.mustChangePassword === current.mustChangePassword
+    && previous.passwordChangedAt === current.passwordChangedAt
+    && previous.mfaRequired === current.mfaRequired
+    && previous.hasMfa === current.hasMfa
+    && previous.mfaEnrolledAt === current.mfaEnrolledAt
+    && previous.permissions.length === current.permissions.length
+    && previous.permissions.every((permission) => current.permissions.includes(permission))
 }
 
 function compactNavigationMatches(): boolean {
@@ -199,6 +212,8 @@ async function getRequiredActionCheckpointWithinDeadline(signal: AbortSignal) {
 
 function WorkspaceAlertStrip({ entries }: { entries: WorkspaceAlertEntry[] }) {
   const [activeIndex, setActiveIndex] = useState(0)
+  const [focused, setFocused] = useState(false)
+  const [hovered, setHovered] = useState(false)
   const entryKey = entries.map((entry) => entry.id).join('|')
 
   useEffect(() => {
@@ -206,45 +221,118 @@ function WorkspaceAlertStrip({ entries }: { entries: WorkspaceAlertEntry[] }) {
   }, [entryKey])
 
   useEffect(() => {
-    if (entries.length <= 1) return undefined
+    if (entries.length <= 1 || focused || hovered) return undefined
     const interval = window.setInterval(() => {
       setActiveIndex((current) => (current + 1) % entries.length)
     }, WORKSPACE_ALERT_ROTATE_MS)
 
     return () => window.clearInterval(interval)
-  }, [entries.length, entryKey])
+  }, [entries.length, entryKey, focused, hovered])
 
   if (entries.length === 0) return null
-
-  const current = entries[activeIndex % entries.length]
-  const Icon = current.icon === 'payroll' ? FileClock : current.icon === 'attendance' ? BellRing : Megaphone
 
   return (
     <section
       aria-label="Workspace alerts"
       aria-live="polite"
-      className={`workspace-alert-strip workspace-alert-strip--${current.tone}`}
+      className="workspace-alert-stack"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+      }}
     >
-      <div className="workspace-alert-strip__icon">
-        <Icon aria-hidden="true" size={24} />
-      </div>
-      <div className="workspace-alert-strip__copy">
-        <strong>{current.title}</strong>
-        <div className="workspace-alert-strip__ticker" key={`${current.id}-${activeIndex}`}>
-          <span>{current.message}</span>
-        </div>
-      </div>
-      {entries.length > 1 ? (
-        <div className="workspace-alert-strip__position" aria-label={`Alert ${activeIndex + 1} of ${entries.length}`}>
-          {activeIndex + 1}/{entries.length}
-        </div>
-      ) : null}
-      {current.ctaHref && current.ctaLabel ? (
-        <Link className="workspace-alert-strip__action" to={current.ctaHref}>
-          {current.ctaLabel}
-        </Link>
-      ) : null}
+      {entries.map((current, index) => {
+        const active = index === activeIndex % entries.length
+        const Icon = current.icon === 'payroll' ? FileClock : current.icon === 'attendance' ? BellRing : Megaphone
+        return (
+          <div
+            key={current.id}
+            className={`workspace-alert-strip workspace-alert-strip--${current.tone}`}
+            aria-hidden={active ? undefined : true}
+            inert={!active}
+          >
+            <div className="workspace-alert-strip__icon">
+              <Icon aria-hidden="true" size={24} />
+            </div>
+            <div className="workspace-alert-strip__copy">
+              <strong>{current.title}</strong>
+              <div className="workspace-alert-strip__ticker">
+                <span>{current.message}</span>
+              </div>
+            </div>
+            {entries.length > 1 ? (
+              <div className="workspace-alert-strip__position" aria-label={`Alert ${index + 1} of ${entries.length}`}>
+                {index + 1}/{entries.length}
+              </div>
+            ) : null}
+            {current.ctaHref && current.ctaLabel ? (
+              <Link className="workspace-alert-strip__action" to={current.ctaHref}>
+                {current.ctaLabel}
+              </Link>
+            ) : null}
+          </div>
+        )
+      })}
     </section>
+  )
+}
+
+function HeaderAccount({ refreshVersion, sessionContext }: { refreshVersion: number; sessionContext: SessionContext }) {
+  const [accountSummary, setAccountSummary] = useState<MyAccount | null>(null)
+  const [accountPhotoUrl, setAccountPhotoUrl] = useState<string | null>(null)
+
+  // This component is keyed to the employee and verified session. Keep their
+  // existing avatar mounted until a refresh provides a replacement or removal.
+  useEffect(() => {
+    if (sessionContext.mustChangePassword) return
+    let active = true
+    void (async () => {
+      try {
+        const account = await getMyAccount()
+        if (!active) return
+        if (account.profile.employeeId !== sessionContext.employeeId) {
+          setAccountSummary(null)
+          setAccountPhotoUrl(null)
+          return
+        }
+        setAccountSummary(account)
+        const photo = account.profile.hasPhoto ? await getMyAccountPhoto() : null
+        if (active) setAccountPhotoUrl(photo ? URL.createObjectURL(photo) : null)
+      } catch {
+        // Optional account details do not gate access. Retain this session's
+        // last verified display if the refresh is temporarily unavailable.
+      }
+    })()
+    return () => { active = false }
+  }, [refreshVersion, sessionContext.employeeId, sessionContext.mustChangePassword])
+
+  useEffect(() => () => {
+    if (accountPhotoUrl) URL.revokeObjectURL(accountPhotoUrl)
+  }, [accountPhotoUrl])
+
+  return (
+    <Link
+      aria-label={`Open My Account for ${accountSummary?.employment.legalName ?? sessionContext.displayName}`}
+      className="user-profile-control"
+      to="/account"
+    >
+      <span className="user-menu__avatar">
+        {accountPhotoUrl ? (
+          <img
+            alt={`Profile photo for ${accountSummary?.employment.legalName ?? sessionContext.displayName}`}
+            src={accountPhotoUrl}
+          />
+        ) : (
+          <span aria-hidden="true">{accountInitials(accountSummary?.employment.legalName ?? sessionContext.displayName)}</span>
+        )}
+      </span>
+      <span className="user-profile-control__copy">
+        <strong>{accountSummary?.employment.legalName ?? sessionContext.displayName}</strong>
+        <span>{workforceRoleLabel(accountSummary?.employment.primaryRole) || 'Employee'} · @{sessionContext.username}</span>
+      </span>
+    </Link>
   )
 }
 
@@ -261,8 +349,6 @@ export function AppShell() {
   const [authRecoveryRequired, setAuthRecoveryRequired] = useState(false)
   const [authRecoveryRetrying, setAuthRecoveryRetrying] = useState(false)
   const [logoutWarningRemaining, setLogoutWarningRemaining] = useState<number | null>(null)
-  const [accountPhotoUrl, setAccountPhotoUrl] = useState<string | null>(null)
-  const [accountSummary, setAccountSummary] = useState<MyAccount | null>(null)
   const [accountRefreshVersion, setAccountRefreshVersion] = useState(0)
   const [theme, setTheme] = useState<SygShiftTheme>(getCurrentTheme)
   const activeMutationCount = useIsMutating()
@@ -587,6 +673,7 @@ export function AppShell() {
     let active = true
     let authSubscription: { unsubscribe: () => void } | null = null
     let activeSecureRequestController: AbortController | null = null
+    let verifiedNativeSession: { scope: string; context: SessionContext; refreshCheckpoint: boolean } | null = null
     let sharedIdentityRefreshTimer: number | undefined
     let sessionGeneration = 0
     let sessionLoadInFlight: {
@@ -631,6 +718,7 @@ export function AppShell() {
     }
 
     function invalidateSessionLoads() {
+      verifiedNativeSession = null
       sessionGeneration += 1
       activeSecureRequestController?.abort(new SecureAccessRequestCancelledError())
       activeSecureRequestController = null
@@ -834,6 +922,7 @@ export function AppShell() {
           )
           return
         }
+        verifiedNativeSession = null
         // A verified workspace may remain mounted only while revalidation is
         // pending. Once session acquisition has actually failed, protected
         // content closes before recovery or terminal handling is shown.
@@ -858,6 +947,7 @@ export function AppShell() {
       setAuthSessionId(data.session ? authSessionIdFromAccessToken(data.session.access_token) : null)
 
       if (!data.session) {
+        verifiedNativeSession = null
         if (sharedRestoreOutcome === 'retrying') return
         if (sharedRestoreOutcome === 'preserved') {
           setAuthLoading(false)
@@ -873,6 +963,15 @@ export function AppShell() {
         return
       }
 
+      const nativeScope = getSharedIdentitySessionScope() ? null : sessionScope(data.session, 'native')
+      if (verifiedNativeSession && verifiedNativeSession.scope !== nativeScope) {
+        // The active session can change between the browser event and getSession.
+        verifiedNativeSession = null
+        clearSessionScopedQueryCaches(queryClient)
+        setAuthLoading(true)
+        setSessionContext(null)
+      }
+
       try {
         const context = await runSecureAccessRequest(async (signal) => {
           const verifiedContext = await getSessionContextWithSignal(signal)
@@ -885,6 +984,18 @@ export function AppShell() {
         })
         if (!isCurrentSessionGeneration(generation)) return
         clearSessionContextRecoveryTimer(true)
+        if (verifiedNativeSession && !sameWorkspaceAccess(verifiedNativeSession.context, context)) {
+          clearSessionScopedQueryCaches(queryClient)
+        } else if (verifiedNativeSession?.refreshCheckpoint) {
+          // Keep the last checkpoint visible while fetching the authoritative one.
+          void queryClient.invalidateQueries(
+            { queryKey: ['required-action-checkpoint', context.employeeId] },
+            { cancelRefetch: false },
+          )
+        }
+        verifiedNativeSession = nativeScope && !requiresSecurityCheckpoint(context, window.location.pathname, null)
+          ? { scope: nativeScope, context, refreshCheckpoint: false }
+          : null
         if (refreshAccountState) {
           setAccountRefreshVersion((current) => current + 1)
         }
@@ -895,6 +1006,7 @@ export function AppShell() {
         setAuthRecoveryRequired(false)
       } catch (error) {
         if (!isCurrentSessionGeneration(generation)) return
+        verifiedNativeSession = null
         const wasShared = getSharedIdentitySessionScope() !== null
         const explicitlyRevoked = isExplicitSessionContextRevocationError(error)
           || isExplicitEmergencyPlatformSessionRevocationError(error)
@@ -1042,8 +1154,16 @@ export function AppShell() {
         setAuthSessionId(authSessionIdFromAccessToken(session.access_token))
 
         if (_event === 'SIGNED_IN') {
+          // Returning to a tab can replay SIGNED_IN. The scope only selects the
+          // loading UI: still verify access, platform registration and actions.
+          if (verifiedNativeSession && sessionScope(session, 'native') === verifiedNativeSession.scope) {
+            verifiedNativeSession.refreshCheckpoint = true
+            void loadSessionContext(false)
+            return
+          }
           invalidateSessionLoads()
           clearSessionScopedQueryCaches(queryClient)
+          setSessionContext(null)
           void loadSessionContext(true)
           return
         }
@@ -1105,32 +1225,6 @@ export function AppShell() {
       window.removeEventListener(SESSION_CONTEXT_REFRESH_EVENT, refreshSecurityContext)
     }
   }, [queryClient])
-
-  useEffect(() => {
-    let active = true
-    let objectUrl: string | null = null
-
-    setAccountPhotoUrl(null)
-    setAccountSummary(null)
-    if (!sessionContext?.employeeId || sessionContext.mustChangePassword) return () => { active = false }
-
-    void (async () => {
-      try {
-        const account = await getMyAccount()
-        if (active) setAccountSummary(account)
-        if (!account.profile.hasPhoto) return
-        objectUrl = URL.createObjectURL(await getMyAccountPhoto())
-        if (active) setAccountPhotoUrl(objectUrl)
-      } catch {
-        if (active) setAccountPhotoUrl(null)
-      }
-    })()
-
-    return () => {
-      active = false
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [accountRefreshVersion, sessionContext?.employeeId, sessionContext?.mustChangePassword])
 
   async function handleSignOut() {
     authSessionInvalidationRef.current?.()
@@ -1463,26 +1557,11 @@ export function AppShell() {
               <span aria-hidden="true" className="user-menu__divider" />
               <HeaderNotificationButton enabled={workspaceDataAllowed} />
               <span aria-hidden="true" className="user-menu__divider" />
-              <Link
-                aria-label={`Open My Account for ${accountSummary?.employment.legalName ?? sessionContext.displayName}`}
-                className="user-profile-control"
-                to="/account"
-              >
-                <span className="user-menu__avatar">
-                  {accountPhotoUrl ? (
-                    <img
-                      alt={`Profile photo for ${accountSummary?.employment.legalName ?? sessionContext.displayName}`}
-                      src={accountPhotoUrl}
-                    />
-                  ) : (
-                    <span aria-hidden="true">{accountInitials(accountSummary?.employment.legalName ?? sessionContext.displayName)}</span>
-                  )}
-                </span>
-                <span className="user-profile-control__copy">
-                  <strong>{accountSummary?.employment.legalName ?? sessionContext.displayName}</strong>
-                  <span>{workforceRoleLabel(accountSummary?.employment.primaryRole) || 'Employee'} · @{sessionContext.username}</span>
-                </span>
-              </Link>
+              <HeaderAccount
+                key={`${sessionContext.employeeId}:${authSessionId}:${sessionContext.accessGeneration}:${sharedIdentityScope}:${sessionContext.role}:${needsSecurityCheckpoint}`}
+                refreshVersion={accountRefreshVersion}
+                sessionContext={sessionContext}
+              />
               <button
                 aria-label="Sign Out"
                 className="user-menu__icon-button"

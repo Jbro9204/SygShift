@@ -61,7 +61,7 @@ function activeClient() {
 
 // These claims only fence stale browser work. The server remains authoritative
 // for permissions, current assurance, and every attempted protected operation.
-function sessionScope(session: Session | null, kind: string): string | null {
+export function sessionScope(session: Session | null, kind: string): string | null {
   if (!session?.user?.id || !uuidPattern.test(session.user.id)) return null
   try {
     const payload = session.access_token.split('.')[1]

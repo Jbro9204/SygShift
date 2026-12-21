@@ -101,7 +101,7 @@ body:has(.sidebar--open) .sphere-mobile-launcher{display:none!important}
   .app-shell--sygsphere .workspace-alert-strip__position{grid-column:auto;min-width:30px;min-height:28px;padding:3px 6px;font-size:10px}
   .app-shell--sygsphere .workspace-alert-strip__action{grid-column:auto;width:auto;min-height:36px;padding:7px 10px;font-size:11px}
 
-  .workspace:has(> #main-content .sphere-composer:focus-within)> .topbar .user-system-time,.workspace:has(> #main-content .sphere-composer:focus-within)> .workspace-alert-strip{display:none}
+  .workspace:has(> #main-content .sphere-composer:focus-within)> .topbar .user-system-time,.workspace:has(> #main-content .sphere-composer:focus-within)> .workspace-alert-stack{display:none}
   .workspace:has(> #main-content .sphere-composer:focus-within)> .topbar{grid-template-columns:minmax(0,1fr) max-content;min-height:56px}
 }
 

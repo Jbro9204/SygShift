@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnnouncementBanner } from '../data/announcements'
@@ -269,7 +270,7 @@ vi.mock('./SygSphereLauncher', () => ({ SygSphereLauncher: () => null }))
 vi.mock('./SygilantLauncher', () => ({ SygilantLauncher: () => null }))
 vi.mock('./SygTasksLauncher', () => ({ SygTasksLauncher: () => null }))
 vi.mock('./SygTasksAlarmHost', () => ({ SygTasksAlarmHost: () => null }))
-vi.mock('./OperationalTimeHeader', () => ({ OperationalTimeHeader: () => <header>Header</header> }))
+vi.mock('./OperationalTimeHeader', () => ({ OperationalTimeHeader: ({ accountControls }: { accountControls: ReactNode }) => <header>{accountControls}</header> }))
 vi.mock('./HeaderNotificationButton', () => ({ HeaderNotificationButton: () => null }))
 vi.mock('./LiveNotifications', () => ({ LiveNotifications: () => null }))
 
@@ -313,6 +314,163 @@ afterEach(() => {
   vi.useRealTimers()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+function nativeSession(userId = employeeId, sessionId = '7c21701a-56ed-4c64-8c47-c9dc516e4398') {
+  const claims = btoa(JSON.stringify({ sub: userId, session_id: sessionId }))
+  return { access_token: `header.${claims}.signature`, user: { id: userId } }
+}
+
+function prepareNativeSession() {
+  const session = nativeSession()
+  shared.guardPermissions = ['actions.self.view', 'time.view']
+  shared.authGetSessionPromise = Promise.resolve({ data: { session } })
+  return session
+}
+
+describe('AppShell native session continuity', () => {
+  it('retains an unsaved field and session data during repeated SIGNED_IN events while rechecking access and mandatory actions', async () => {
+    const session = prepareNativeSession()
+    const { getSessionContextWithSignal } = await import('../data/auth')
+    const { registerEmergencyPlatformSession } = await import('../data/emergencyAccessSession')
+    const { getRequiredActionCheckpoint } = await import('../data/actionCenter')
+    const { queryClient } = renderShell('/support')
+    const input = await screen.findByLabelText('Unsaved note')
+    fireEvent.change(input, { target: { value: 'Keep this note' } })
+    const key = ['support', 'private-ticket']
+    queryClient.setQueryData(key, { draft: 'in progress' })
+    const context = queryClient.getQueryData<Awaited<ReturnType<typeof getSessionContextWithSignal>>>(['session-context'])!
+    for (let i = 0; i < 3; i++) {
+      const check = deferred<typeof context>()
+      vi.mocked(getSessionContextWithSignal).mockReturnValueOnce(check.promise)
+      act(() => shared.authListener?.('SIGNED_IN', session))
+      await waitFor(() => expect(getSessionContextWithSignal).toHaveBeenCalledTimes(i + 2))
+      act(() => shared.authListener?.('SIGNED_IN', session))
+      expect(screen.queryByText('Checking secure access…')).not.toBeInTheDocument()
+      expect(screen.getByLabelText('Unsaved note')).toBe(input)
+      expect(queryClient.getQueryData(key)).toEqual({ draft: 'in progress' })
+      await act(async () => { check.resolve({ ...context }) })
+      await waitFor(() => expect(getRequiredActionCheckpoint).toHaveBeenCalledTimes(i + 2))
+      expect(registerEmergencyPlatformSession).toHaveBeenCalledTimes(i + 2)
+      expect(screen.getByLabelText('Unsaved note')).toBe(input)
+      expect(input).toHaveValue('Keep this note')
+      expect(queryClient.getQueryData(key)).toEqual({ draft: 'in progress' })
+    }
+    shared.requiredActionBlocking = true
+    act(() => shared.authListener?.('SIGNED_IN', session))
+    expect(await screen.findByText('Action Center workspace')).toBeVisible()
+    expect(screen.queryByLabelText('Unsaved note')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['new account', nativeSession('50b799bc-44d2-47f0-bf7e-050cf724da00')],
+    ['new session for the same account', nativeSession(employeeId, '46fd3017-393d-439b-9058-0caf94412184')],
+    ['unidentifiable session', { access_token: 'incomplete', user: { id: employeeId } }],
+    ['conflicting subject', { ...nativeSession(), user: { id: '50b799bc-44d2-47f0-bf7e-050cf724da00' } }],
+  ] as const)('clears private data and blocks the previous workspace on a %s', async (_, replacement) => {
+    prepareNativeSession()
+    const { queryClient } = renderShell('/support')
+    const original = await screen.findByLabelText('Unsaved note')
+    const key = ['support', 'private-ticket']
+    queryClient.setQueryData(key, 'old account')
+    const pending = deferred<{ data: { session: typeof replacement } }>()
+    shared.authGetSessionPromise = pending.promise
+    act(() => shared.authListener?.('SIGNED_IN', replacement))
+    expect(screen.getByText('Checking secure access…')).toBeVisible()
+    expect(original).not.toBeInTheDocument()
+    expect(queryClient.getQueryData(key)).toBeUndefined()
+    await act(async () => { pending.resolve({ data: { session: replacement } }) })
+    expect(await screen.findByLabelText('Unsaved note')).not.toBe(original)
+  })
+
+  it('closes the route and clears protected data when the server removes access on tab return', async () => {
+    const session = prepareNativeSession()
+    const { queryClient } = renderShell('/time')
+    expect(await screen.findByText('Time route')).toBeVisible()
+    queryClient.setQueryData(['support', 'private-ticket'], 'old authority')
+    shared.guardPermissions = ['actions.self.view']
+    act(() => shared.authListener?.('SIGNED_IN', session))
+    expect(await screen.findByText('Platform home')).toBeVisible()
+    expect(queryClient.getQueryData(['support', 'private-ticket'])).toBeUndefined()
+    expect(screen.queryByText('Time route')).not.toBeInTheDocument()
+  })
+
+  it('discards the draft if the active session changes between SIGNED_IN and the session read', async () => {
+    const session = prepareNativeSession()
+    const { queryClient } = renderShell('/support')
+    const input = await screen.findByLabelText('Unsaved note')
+    queryClient.setQueryData(['support', 'private-ticket'], 'previous session')
+    const auth = await import('../data/auth')
+    const check = deferred<Awaited<ReturnType<typeof auth.getSessionContextWithSignal>>>()
+    vi.mocked(auth.getSessionContextWithSignal).mockReturnValueOnce(check.promise)
+    const next = nativeSession(employeeId, '46fd3017-393d-439b-9058-0caf94412184')
+    shared.authGetSessionPromise = Promise.resolve({ data: { session: next } })
+    act(() => shared.authListener?.('SIGNED_IN', session))
+    expect(await screen.findByText('Checking secure access…')).toBeVisible()
+    expect(input).not.toBeInTheDocument()
+    expect(queryClient.getQueryData(['support', 'private-ticket'])).toBeUndefined()
+    await act(async () => { check.resolve(await auth.getSessionContext()) })
+    expect(await screen.findByLabelText('Unsaved note')).not.toBe(input)
+  })
+
+  it('closes the workspace if central registration fails on a same-session return', async () => {
+    const session = prepareNativeSession()
+    const { queryClient } = renderShell('/support')
+    const input = await screen.findByLabelText('Unsaved note')
+    shared.emergencyRegistrationError = new Error('Registration unavailable')
+    act(() => shared.authListener?.('SIGNED_IN', session))
+    expect(await screen.findByText('Secure access is temporarily unavailable')).toBeVisible()
+    expect(input).not.toBeInTheDocument()
+    expect(queryClient.getQueryData(['session-context'])).toBeUndefined()
+  })
+
+  it('honors a newly required MFA checkpoint on same-session revalidation', async () => {
+    const session = prepareNativeSession()
+    renderShell('/support')
+    await screen.findByLabelText('Unsaved note')
+    shared.guardPermissions = null
+    act(() => shared.authListener?.('SIGNED_IN', session))
+    expect(await screen.findByText('Account security')).toBeVisible()
+    expect(screen.queryByLabelText('Unsaved note')).not.toBeInTheDocument()
+  })
+
+  it('retains the current avatar during refresh and revokes URLs after replacement and sign-out', async () => {
+    prepareNativeSession()
+    const accountApi = await import('../data/myAccount')
+    const account = {
+      profile: { employeeId, hasPhoto: true },
+      employment: { legalName: 'Fixture Employee', primaryRole: 'guard' },
+    } as Awaited<ReturnType<typeof accountApi.getMyAccount>>
+    const create = vi.fn().mockReturnValueOnce('blob:initial').mockReturnValueOnce('blob:replacement')
+    const revoke = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = create
+      static revokeObjectURL = revoke
+    })
+    const photo = deferred<Blob>()
+    vi.mocked(accountApi.getMyAccount).mockResolvedValueOnce(account).mockResolvedValueOnce(account)
+    vi.mocked(accountApi.getMyAccountPhoto).mockResolvedValueOnce(new Blob()).mockReturnValueOnce(photo.promise)
+    renderShell('/')
+    const avatar = await screen.findByAltText('Profile photo for Fixture Employee')
+    expect(avatar).toHaveAttribute('src', 'blob:initial')
+    window.dispatchEvent(new Event('sygshift:session-context-refresh'))
+    await waitFor(() => expect(accountApi.getMyAccountPhoto).toHaveBeenCalledTimes(2))
+    expect(avatar).toBeVisible()
+    expect(avatar).toHaveAttribute('src', 'blob:initial')
+    expect(revoke).not.toHaveBeenCalled()
+    await act(async () => { photo.resolve(new Blob()) })
+    expect(avatar).toHaveAttribute('src', 'blob:replacement')
+    expect(revoke).toHaveBeenCalledWith('blob:initial')
+    await act(async () => { shared.authListener?.('SIGNED_OUT', null) })
+    expect(avatar).not.toBeInTheDocument()
+    expect(revoke).toHaveBeenCalledWith('blob:replacement')
+  })
 })
 
 describe('AppShell shared-session lifecycle', () => {
@@ -1096,6 +1254,30 @@ describe('AppShell shared-session lifecycle', () => {
     expect(screen.getByText('Maintenance is in progress.')).toBeVisible()
   })
 
+  it('keeps one stable alert lane and pauses on keyboard focus, without duplicate active notices', async () => {
+    shared.announcementBanners = [
+      announcementBanner('Short notice'),
+      { ...announcementBanner('A longer notice with another line of text'), id: '30000000-0000-4000-8000-000000000002' },
+    ]
+    prepareSharedSession('platform')
+    renderShell('/')
+    const first = await screen.findByText('Short notice')
+    const stack = screen.getByRole('region', { name: 'Workspace alerts' })
+    const lane = first.closest('.workspace-alert-strip')
+    expect(stack.querySelectorAll('.workspace-alert-strip')).toHaveLength(2)
+    expect(stack.querySelector('[aria-hidden="true"][inert]')).toHaveTextContent('A longer notice')
+    expect(lane).not.toHaveAttribute('inert')
+    vi.useFakeTimers()
+    fireEvent.focus(stack)
+    await act(async () => { await vi.advanceTimersByTimeAsync(18_000) })
+    expect(lane).not.toHaveAttribute('inert')
+    fireEvent.blur(stack)
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_000) })
+    expect(lane).toHaveAttribute('inert')
+    expect(stack.querySelector('.workspace-alert-strip:not([inert])')).toHaveTextContent('A longer notice')
+    expect(screen.getByRole('region', { name: 'Workspace alerts' })).toBe(stack)
+  })
+
   it('shows a plain-language global warning when banner alerts cannot be verified', async () => {
     shared.announcementBannerError = new Error('Unexpected validation details')
     prepareSharedSession('platform')
@@ -1498,6 +1680,7 @@ function renderShell(initialEntry: string) {
         <Routes>
           <Route element={<AppShell />}>
             <Route path="/" element={<div>Platform home</div>} />
+            <Route path="/support" element={<label>Unsaved note<input /></label>} />
             <Route path="/actions" element={<div>Action Center workspace <Link to="/time">Attempt time route</Link></div>} />
             <Route path="/my-documents" element={<div>My Documents workspace</div>} />
             <Route path="/sygsphere" element={<div>SygSphere workspace <Link to="/time">Attempt time route</Link></div>} />
