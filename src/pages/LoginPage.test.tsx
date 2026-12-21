@@ -33,6 +33,13 @@ describe('LoginPage', () => {
     loginMocks.signOut.mockResolvedValue(undefined)
   })
 
+  it('reserves the natural logo ratio before the sign-in image loads', () => {
+    render(<MemoryRouter><LoginPage /></MemoryRouter>)
+    const logo = screen.getByRole('img', { name: 'SygShift' })
+    expect(logo).toHaveAttribute('width', '1448')
+    expect(logo).toHaveAttribute('height', '1086')
+  })
+
   it('uses a generic username placeholder', () => {
     render(
       <MemoryRouter>

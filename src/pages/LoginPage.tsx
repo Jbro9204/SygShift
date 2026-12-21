@@ -171,7 +171,7 @@ export function LoginPage() {
     <main className="login-page">
       <section className="login-card" aria-labelledby="login-title">
         <div className="login-card__brand">
-          <img src="/brand/sygshift-logo.png" alt="SygShift" />
+          <img src="/brand/sygshift-logo.png" alt="SygShift" width={1448} height={1086} />
           <span>Secure workforce access</span>
         </div>
 
