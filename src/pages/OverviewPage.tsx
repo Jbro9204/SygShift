@@ -34,8 +34,7 @@ import { getWeeklySchedule } from '../data/schedule'
 import { getMyDocumentActionCount } from '../data/documentStudio'
 import {
   activeTimeState,
-  clockInWindowOpensAt,
-  getClockableShiftChoices,
+  selfClockInPlan,
   getTimekeepingDashboard,
   isEarlyClockInBlockedError,
   recordTimeEvent,
@@ -55,6 +54,7 @@ import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { canUseOwnTimeClock, canViewOwnTime } from '../time/timePermissions'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from '../time/timeQuerySync'
 import { useEarlyClockInRestriction } from '../time/useEarlyClockInRestriction'
+import { ClockInAvailability } from '../time/ClockInAvailability'
 import {
   boundedHomeItems,
   dateKeyInTimeZone,
@@ -106,21 +106,17 @@ function routePathFromHref(href: string): string {
   return href.split(/[?#]/, 1)[0] || '/'
 }
 
-function overviewTimeAction(dashboard: TimekeepingDashboard | undefined): {
+function overviewTimeAction(state: ReturnType<typeof activeTimeState>, plan: ReturnType<typeof selfClockInPlan> | null): {
   kind: TimeEventKind | null
   label: string
   requiresTimePage: boolean
 } {
-  if (!dashboard) return { kind: 'clock_in', label: 'Clock in', requiresTimePage: false }
-  const state = activeTimeState(dashboard.lastEvent)
   if (state === 'working') return { kind: 'clock_out', label: 'Clock out', requiresTimePage: false }
   if (state === 'on_break') return { kind: 'break_end', label: 'End break', requiresTimePage: false }
-  const resumeShiftId = dashboard.lastEvent?.kind === 'clock_out' ? dashboard.lastEvent.shiftId : null
-  const choices = getClockableShiftChoices(dashboard.eligibleShifts, dashboard.serverTimestamp, resumeShiftId)
-  if (choices.shifts.length > 1) return { kind: null, label: 'Choose shift', requiresTimePage: true }
+  if (plan && plan.choices.shifts.length > 1) return { kind: null, label: 'Choose shift', requiresTimePage: true }
   return {
     kind: 'clock_in',
-    label: resumeShiftId && choices.shifts[0]?.shiftId === resumeShiftId ? 'Resume work' : 'Clock in',
+    label: plan?.resume ? 'Resume work' : 'Clock in',
     requiresTimePage: false,
   }
 }
@@ -141,18 +137,8 @@ function pendingRequestCount(center: RequestCenter | undefined): number {
 }
 
 function activeShiftForDashboard(dashboard: TimekeepingDashboard | undefined): TimekeepingShift | null {
-  if (!dashboard?.lastEvent?.shiftId) return null
+  if (!dashboard?.lastEvent?.shiftId || dashboard.lastEvent.kind === 'clock_out') return null
   return dashboard.eligibleShifts.find((shift) => shift.shiftId === dashboard.lastEvent?.shiftId) ?? null
-}
-
-function nextShiftForDashboard(dashboard: TimekeepingDashboard | undefined): TimekeepingShift | null {
-  if (!dashboard) return null
-  const activeShift = activeShiftForDashboard(dashboard)
-  if (activeShift) return activeShift
-  const serverTime = new Date(dashboard.serverTimestamp).getTime()
-  return [...dashboard.eligibleShifts]
-    .filter((shift) => new Date(shift.endsAt).getTime() >= serverTime)
-    .sort((left, right) => new Date(left.startsAt).getTime() - new Date(right.startsAt).getTime())[0] ?? null
 }
 
 export function OverviewPage() {
@@ -245,20 +231,20 @@ export function OverviewPage() {
     },
   })
 
-  const timeAction = overviewTimeAction(timekeepingQuery.data)
+  const plan = timekeepingQuery.data ? selfClockInPlan(timekeepingQuery.data) : null
   const timeState = activeTimeState(timekeepingQuery.data?.lastEvent ?? null)
+  const timeAction = overviewTimeAction(timeState, plan)
   const activeShift = activeShiftForDashboard(timekeepingQuery.data)
-  const nextShift = nextShiftForDashboard(timekeepingQuery.data)
+  const nextShift = activeShift ?? (plan?.missing ? plan.upcoming : plan?.choices.shifts[0] ?? null)
   const displayTimeZone = personalDisplayTimeZone(session?.timeZone ?? timekeepingQuery.data?.employee.timeZone ?? 'America/Denver')
 
-  function quickPunch(kind = timeAction.kind, shiftId?: string | null) {
+  function quickPunch(kind = timeAction.kind) {
     if (!kind || !timekeepingQuery.data || timekeepingQuery.isError || !punchAllowed || punchLocked.current || punchMutation.isPending) return
+    if (kind === 'clock_in' && !plan?.target) return
     punchLocked.current = true
-    const resumeShiftId = timekeepingQuery.data.lastEvent?.kind === 'clock_out' ? timekeepingQuery.data.lastEvent.shiftId : null
-    const choices = getClockableShiftChoices(timekeepingQuery.data.eligibleShifts, timekeepingQuery.data.serverTimestamp, resumeShiftId)
     punchMutation.mutate({
       kind,
-      shiftId: kind === 'clock_in' ? shiftId ?? choices.shifts[0]?.shiftId ?? null : undefined,
+      shiftId: kind === 'clock_in' ? plan?.target?.shiftId : undefined,
     })
   }
 
@@ -282,6 +268,7 @@ export function OverviewPage() {
             ? punchMutation.error instanceof Error ? punchMutation.error.message : 'The time action could not be completed.'
             : timekeepingQuery.isError ? 'Your clock status could not be loaded. Retry before recording time.' : null}
           onPunch={quickPunch}
+          plan={plan}
           onRetry={() => void timekeepingQuery.refetch()}
           unavailable={!timekeepingQuery.data || timekeepingQuery.isError}
           pending={punchMutation.isPending || timekeepingQuery.isPending}
@@ -389,12 +376,13 @@ function HomeGreeting({ displayTimeZone, mode, session }: { displayTimeZone: str
   )
 }
 
-function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPunch, onRetry, pending, punchAllowed, scheduleAllowed, showPersonalLinks, state, timeAction, unavailable }: {
+function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPunch, onRetry, pending, plan, punchAllowed, scheduleAllowed, showPersonalLinks, state, timeAction, unavailable }: {
   activeShift: TimekeepingShift | null
   dashboard: TimekeepingDashboard | undefined
   displayTimeZone: string
   error: string | null
-  onPunch: (kind: TimeEventKind | null, shiftId?: string | null) => void
+  onPunch: (kind: TimeEventKind | null) => void
+  plan: ReturnType<typeof selfClockInPlan> | null
   onRetry: () => void
   unavailable: boolean
   pending: boolean
@@ -404,23 +392,6 @@ function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPun
   state: ReturnType<typeof activeTimeState>
   timeAction: ReturnType<typeof overviewTimeAction>
 }) {
-  const clockableChoices = dashboard
-    ? getClockableShiftChoices(
-      dashboard.eligibleShifts,
-      dashboard.serverTimestamp,
-      dashboard.lastEvent?.kind === 'clock_out' ? dashboard.lastEvent.shiftId : null,
-    )
-    : null
-  const upcomingShift = dashboard && state === 'off_clock' && clockableChoices?.shifts.length === 0
-    ? nextShiftForDashboard(dashboard)
-    : null
-  const clockInOpensAt = upcomingShift ? clockInWindowOpensAt(upcomingShift) : null
-  const earlyClockInAttemptAvailable = Boolean(
-    punchAllowed
-    && state === 'off_clock'
-    && upcomingShift
-    && clockableChoices?.shifts.length === 0,
-  )
   const statusLabel = error
     ? 'Time action needs attention'
     : pending
@@ -429,9 +400,7 @@ function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPun
         ? 'You are working'
         : state === 'on_break'
           ? 'You are on break'
-          : clockInOpensAt
-            ? `Clock-in opens at ${formatDualTime(clockInOpensAt, { timeZone: displayTimeZone })}`
-            : 'You are off the clock'
+          : 'You are off the clock'
   const lastEventTime = dashboard?.lastEvent
     ? formatOperationalDateTime(dashboard.lastEvent.effectiveAt ?? dashboard.lastEvent.recordedAt, { includeTimeZoneName: true, timeZone: displayTimeZone })
     : null
@@ -442,22 +411,21 @@ function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPun
         <Timer aria-hidden="true" size={22} />
         <div>
           <strong>{statusLabel}</strong>
-          <span>{error ?? (activeShift
-            ? `${shiftLocation(activeShift)} · ${lastEventTime ?? 'Time recorded'}`
-            : upcomingShift
-              ? `Your shift begins at ${formatDualTime(upcomingShift.startsAt, { includeTimeZoneName: true, timeZone: displayTimeZone })} at ${shiftLocation(upcomingShift)}. This status updates automatically.`
-              : 'Ready for your next scheduled shift.')}</span>
+          {error ? <span role="alert">{error}</span> : activeShift ? (
+            <span>{shiftLocation(activeShift)} · {lastEventTime ?? 'Time recorded'}</span>
+          ) : plan?.target && !plan.previousSegment ? (
+            <span>{shiftLocation(plan.target)} · {formatOperationalDateTime(plan.target.startsAt, { includeTimeZoneName: true, timeZone: displayTimeZone })}</span>
+          ) : null}
+          {plan && state === 'off_clock' && punchAllowed && !unavailable ? (
+            <ClockInAvailability plan={plan} timeZone={displayTimeZone} refused={Boolean(error)} />
+          ) : null}
         </div>
       </div>
       <div className="home-time-strip__actions" role="group" aria-label="Time clock actions">
-        {earlyClockInAttemptAvailable && upcomingShift && dashboard ? (
-          <button className="primary-action" disabled={pending || unavailable} onClick={() => onPunch('clock_in', upcomingShift.shiftId)} type="button">
-            <Timer aria-hidden="true" size={18} />Clock in
-          </button>
-        ) : timeAction.requiresTimePage ? (
+        {punchAllowed && timeAction.requiresTimePage ? (
           <Link className="primary-action" to="/time/my-time"><Timer aria-hidden="true" size={18} />{timeAction.label}</Link>
         ) : punchAllowed ? (
-          <button className={timeAction.kind === 'clock_out' ? 'danger-button urgent-action-button urgent-action-button--compact' : 'primary-action'} disabled={pending || unavailable} onClick={() => onPunch(timeAction.kind)} type="button">
+          <button className={timeAction.kind === 'clock_out' ? 'danger-button urgent-action-button urgent-action-button--compact' : 'primary-action'} disabled={pending || unavailable || (timeAction.kind === 'clock_in' && !plan?.target)} onClick={() => onPunch(timeAction.kind)} type="button">
             <Timer aria-hidden="true" size={18} />{pending ? 'Saving...' : timeAction.label}
           </button>
         ) : null}

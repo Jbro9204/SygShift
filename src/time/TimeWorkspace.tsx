@@ -24,10 +24,9 @@ import {
 } from '../components/EarlyClockInWarningDialog'
 import {
   activeTimeState,
-  getClockableShiftChoices,
+  selfClockInPlan,
   getTimekeepingDashboard,
   isEarlyClockInBlockedError,
-  nextUpcomingClockInShift,
   nextTimeEventKinds,
   recordTimeEvent,
   type TimeEventKind,
@@ -35,10 +34,11 @@ import {
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
-import { formatDualTimeRange } from '../lib/time'
+import { formatDualTimeRange, formatOperationalDate } from '../lib/time'
 import { continentalUsTimeZoneShortLabel } from '../lib/usTimeZones'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from './timeQuerySync'
 import { useEarlyClockInRestriction } from './useEarlyClockInRestriction'
+import { ClockInAvailability } from './ClockInAvailability'
 import {
   canUseOwnTimeClock,
   canViewOwnTime,
@@ -102,24 +102,17 @@ function StandardTimeWorkspace() {
   const dashboard = dashboardQuery.data
   const employeeTimeZone = dashboard?.employee.timeZone
   const state = activeTimeState(dashboard?.lastEvent ?? null)
-  const resumeShiftId = dashboard?.lastEvent?.kind === 'clock_out' ? dashboard.lastEvent.shiftId : null
-  const choices = useMemo(
-    () => dashboard ? getClockableShiftChoices(dashboard.eligibleShifts, dashboard.serverTimestamp, resumeShiftId) : null,
-    [dashboard, resumeShiftId],
+  const plan = useMemo(
+    () => dashboard ? selfClockInPlan(dashboard, selectedShiftId) : null,
+    [dashboard, selectedShiftId],
   )
-  const currentShift = dashboard ? activeShift(dashboard) : null
-  const nextClockInShift = dashboard
-    ? nextUpcomingClockInShift(dashboard.eligibleShifts, dashboard.serverTimestamp)
-    : null
+  const currentShift = dashboard && state !== 'off_clock' ? activeShift(dashboard) : null
   const nextKinds = nextTimeEventKinds(state)
-  const defaultShiftId = selectedShiftId ?? choices?.shifts[0]?.shiftId ?? null
-  const clockInLabel = resumeShiftId && defaultShiftId === resumeShiftId ? 'Resume work' : actionLabels.clock_in
+  const clockInLabel = plan?.resume ? 'Resume work' : actionLabels.clock_in
 
   useEffect(() => {
-    if (!choices || state !== 'off_clock') return
-    if (choices.shifts.some((shift) => shift.shiftId === selectedShiftId)) return
-    setSelectedShiftId(choices.shifts[0]?.shiftId ?? null)
-  }, [choices, selectedShiftId, state])
+    if (selectedShiftId && plan?.target?.shiftId !== selectedShiftId) setSelectedShiftId(null)
+  }, [plan, selectedShiftId])
 
   const punchMutation = useMutation({
     mutationFn: (input: { kind: TimeEventKind; shiftId?: string | null }) => recordTimeEvent(input),
@@ -146,10 +139,11 @@ function StandardTimeWorkspace() {
 
   function record(kind: TimeEventKind) {
     if (!punchAllowed || !dashboard || dashboardQuery.isError || punchLock.current || punchMutation.isPending) return
+    if (kind === 'clock_in' && !plan?.target) return
     punchLock.current = true
     punchMutation.mutate({
       kind,
-      shiftId: kind === 'clock_in' ? defaultShiftId ?? nextClockInShift?.shiftId ?? null : undefined,
+      shiftId: kind === 'clock_in' ? plan?.target?.shiftId : undefined,
     })
   }
 
@@ -170,32 +164,35 @@ function StandardTimeWorkspace() {
                 <strong>{dashboardQuery.isError ? 'Status unavailable' : !dashboard ? 'Loading clock status...' : state === 'working' ? 'Clocked in' : state === 'on_break' ? 'On break' : 'Off clock'}</strong>
               </div>
               <TimeStatusBadge tone={state === 'working' ? 'good' : state === 'on_break' ? 'warning' : 'neutral'}>
-                {state === 'working' ? 'Working' : state === 'on_break' ? 'Break' : 'Ready'}
+                {state === 'working' ? 'Working' : state === 'on_break' ? 'Break' : !plan || dashboardQuery.isError ? 'Unavailable' : plan.missing ? 'Off duty' : plan.target ? 'Ready' : 'Choose shift'}
               </TimeStatusBadge>
             </div>
-            {state === 'off_clock' && choices && choices.shifts.length > 0 && employeeTimeZone ? (
+            {state === 'off_clock' && plan && !plan.missing && employeeTimeZone ? (
               <label className="time-workspace-clock__shift">
                 <span>Clock into</span>
                 <select
                   aria-label="Shift for clock in"
                   disabled={punchMutation.isPending}
                   onChange={(event) => setSelectedShiftId(event.target.value || null)}
-                  value={defaultShiftId ?? ''}
+                  value={plan.target?.shiftId ?? ''}
                 >
-                  {choices.shifts.map((shift) => (
+                  {plan.choices.shifts.length > 1 ? <option value="">Choose shift</option> : null}
+                  {plan.choices.shifts.map((shift) => (
                     <option key={shift.assignmentId} value={shift.shiftId}>
-                      {shiftLabel(shift)} · {employeeShiftTimeLabel(shift, employeeTimeZone)}
+                      {shiftLabel(shift)} · {formatOperationalDate(new Date(shift.startsAt), employeeTimeZone)} · {employeeShiftTimeLabel(shift, employeeTimeZone)}
                     </option>
                   ))}
                 </select>
               </label>
+            ) : plan?.missing && employeeTimeZone && punchAllowed && !dashboardQuery.isError ? (
+              <ClockInAvailability plan={plan} timeZone={employeeTimeZone} />
             ) : currentShift ? (
               <span className="time-workspace-clock__current">{shiftLabel(currentShift)}</span>
             ) : null}
             <div className="time-workspace-clock__actions">
               {nextKinds.map((kind) => (
                 <TimeButton
-                  disabled={!punchAllowed || !dashboard || dashboardQuery.isError}
+                  disabled={!punchAllowed || !dashboard || dashboardQuery.isError || (kind === 'clock_in' && !plan?.target)}
                   key={kind}
                   loading={punchMutation.isPending}
                   onClick={() => record(kind)}
@@ -213,6 +210,9 @@ function StandardTimeWorkspace() {
         <div className="time-workspace-clock-error" role="alert">
           <ShieldAlert aria-hidden="true" size={20} />
           <span>{punchMutation.error instanceof Error ? punchMutation.error.message : 'The time action could not be completed.'}</span>
+          {plan && !plan.missing && state === 'off_clock' && employeeTimeZone && punchAllowed ? (
+            <ClockInAvailability plan={plan} timeZone={employeeTimeZone} refused />
+          ) : null}
         </div>
       ) : punchMutation.isSuccess ? (
         <div className="sr-only" aria-live="polite"><CheckCircle2 aria-hidden="true" /> Time clock updated.</div>

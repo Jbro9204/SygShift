@@ -4,7 +4,7 @@ import {
   formatClockInWaitDuration,
   type EarlyClockInBlockedDetails,
 } from '../data/timekeeping'
-import { formatDualTime, formatOperationalDate } from '../lib/time'
+import { formatDualTime, formatOperationalDate, formatOperationalDateTime } from '../lib/time'
 import {
   continentalUsTimeZoneLabel,
   personalDisplayTimeZone,
@@ -52,7 +52,7 @@ export function EarlyClockInWarningDialog({
       >
         <section className="early-clock-in-availability" aria-labelledby="clock-in-window-title">
           <div>
-            <span id="clock-in-window-title">Your clock-in window opens at</span>
+            <span id="clock-in-window-title">Clock-in opens {formatOperationalDate(new Date(details.clockInEligibleAt), employeeTimeZone)}</span>
             <strong>{eligibleTime}</strong>
           </div>
           <span className="early-clock-in-availability__pill">In {eligibilityDuration}</span>
@@ -106,7 +106,7 @@ export function EarlyClockInAcknowledgmentNotice({ details }: { details: EarlyCl
       <ShieldCheck aria-hidden="true" size={20} />
       <span>
         <strong>Notice acknowledged</strong>
-        You can try clocking in again at {formatDualTime(details.clockInEligibleAt, {
+        No time was recorded. Clock-in opens {formatOperationalDateTime(details.clockInEligibleAt, {
           includeTimeZoneName: true,
           timeZone: personalDisplayTimeZone(details.employeeTimeZone ?? details.timeZone),
         })}.

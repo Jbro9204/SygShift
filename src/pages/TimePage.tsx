@@ -29,14 +29,11 @@ import { canAccessRoute } from '../app/accessPolicy'
 import { shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
 import {
   activeTimeState,
-  clockInWindowOpensAt,
   createPayrollExportBatch,
   correctTimeRecordPayrollCategory,
   correctTimeRecordWorkType,
-  getClockableShiftChoices,
+  selfClockInPlan,
   getLiveTimeRoster,
-  minutesUntilClockInOpens,
-  nextUpcomingClockInShift,
   getOwnTimekeepingReview,
   getPayrollExportHistory,
   getTeamAttendanceSummary,
@@ -67,7 +64,6 @@ import {
   type PayrollCategory,
   type PayrollExportBatch,
   type PayrollEmployeeSummary,
-  type ClockableShiftChoices,
   type TeamAttendanceSummaryRow,
   type TimeMaintenanceEvent,
   type TimeMaintenanceLocationOption,
@@ -84,7 +80,7 @@ import {
 import { getSessionContext } from '../data/auth'
 import { zonedLocalDateTimeToUtc } from '../data/timeOperations'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatDualTime, OPERATIONAL_TIME_ZONE, operationalToday } from '../lib/time'
+import { formatDualTime, formatOperationalDateTime, OPERATIONAL_TIME_ZONE, operationalToday } from '../lib/time'
 import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { TimeCommandCenterPage } from '../time/TimeCommandCenterPage'
 import { ZonedTimeOccurrenceChoice } from '../time/ZonedDateTimeField'
@@ -101,6 +97,7 @@ import {
 } from '../time/timePermissions'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from '../time/timeQuerySync'
 import { useEarlyClockInRestriction } from '../time/useEarlyClockInRestriction'
+import { ClockInAvailability } from '../time/ClockInAvailability'
 
 const actionLabels: Record<TimeEventKind, string> = {
   clock_in: 'Clock in',
@@ -1455,44 +1452,22 @@ function VerifiedTimekeepingSetup() {
 }
 
 function ShiftPicker({
-  choices,
+  plan,
   displayTimeZone,
-  nextShift,
-  serverTimestamp,
-  selectedShiftId,
   onSelect,
 }: {
-  choices: ClockableShiftChoices
+  plan: ReturnType<typeof selfClockInPlan>
   displayTimeZone: string
-  nextShift: TimekeepingShift | null
-  serverTimestamp: string
-  selectedShiftId: string | null
   onSelect: (shiftId: string | null) => void
 }) {
+  const { choices } = plan
+  const selectedShiftId = plan.target?.shiftId
   const shifts = choices.shifts
-  const minutesUntilOpen = nextShift
-    ? minutesUntilClockInOpens(nextShift, serverTimestamp)
-    : 0
-  if (shifts.length === 0) {
+  if (plan.missing) {
     return (
       <div className="time-shift-empty">
         <CalendarClock aria-hidden="true" size={25} />
-        <div>
-          <strong>No assigned shift is available for clock-in right now.</strong>
-          {nextShift ? (
-            <p>
-              Your next shift is {shiftTitle(nextShift)} at {formatTime(nextShift.startsAt, displayTimeZone)}.
-              {' '}Clock-in opens at {formatTime(clockInWindowOpensAt(nextShift), displayTimeZone)}
-              {' '}({minutesUntilOpen} {minutesUntilOpen === 1 ? 'minute' : 'minutes'} from the official server time).
-              {' '}This page updates automatically.
-            </p>
-          ) : (
-            <p>Clock-in requires an active, published assignment. Contact a supervisor if your schedule is missing.</p>
-          )}
-          {choices.hiddenCount > 0 ? (
-            <p>{choices.hiddenCount} future or duplicate schedule {choices.hiddenCount === 1 ? 'entry is' : 'entries are'} hidden from this clock-in list.</p>
-          ) : null}
-        </div>
+        <ClockInAvailability plan={plan} timeZone={displayTimeZone} />
       </div>
     )
   }
@@ -1502,7 +1477,7 @@ function ShiftPicker({
       <legend>Choose the shift you are clocking into</legend>
       {choices.hiddenCount > 0 ? (
         <p className="time-shift-list__note">
-          Showing only shifts available for clock-in right now. {choices.hiddenCount} future or duplicate schedule {choices.hiddenCount === 1 ? 'entry is' : 'entries are'} hidden.
+          Showing only shifts available for clock-in right now.
         </p>
       ) : null}
       {shifts.map((shift) => (
@@ -1516,7 +1491,7 @@ function ShiftPicker({
           <span>
             <strong>{shiftTitle(shift)}</strong>
             <small>{shiftLocation(shift)}</small>
-            <em>{formatTime(shift.startsAt, displayTimeZone)} - {formatTime(shift.endsAt, displayTimeZone)}</em>
+            <em>{formatOperationalDateTime(shift.startsAt, { timeZone: displayTimeZone })} - {formatTime(shift.endsAt, displayTimeZone)}</em>
           </span>
           <b>{shiftRequirementLabel(shift.requiresArmed)}</b>
           {shift.isOvertime ? <b>Projected OT</b> : null}
@@ -1538,32 +1513,17 @@ function PunchControls({
   onPunch: (kind: TimeEventKind, shiftId?: string | null) => void
 }) {
   const state = activeTimeState(dashboard.lastEvent)
-  const [selectedShiftId, setSelectedShiftId] = useState<string | null>(
-    dashboard.eligibleShifts.length === 1 ? dashboard.eligibleShifts[0]?.shiftId ?? null : null,
-  )
+  const [selectedShiftId, setSelectedShiftId] = useState<string | null>(null)
   const copy = stateCopy[state]
   const displayTimeZone = personalDisplayTimeZone(dashboard.employee.timeZone)
   const currentShift = activeShift(dashboard)
   const actions = nextTimeEventKinds(state)
-  const resumeShiftId = dashboard.lastEvent?.kind === 'clock_out' ? dashboard.lastEvent.shiftId : null
-  const clockableChoices = useMemo(
-    () => getClockableShiftChoices(dashboard.eligibleShifts, dashboard.serverTimestamp, resumeShiftId),
-    [dashboard.eligibleShifts, dashboard.serverTimestamp, resumeShiftId],
-  )
-  const nextClockInShift = useMemo(
-    () => nextUpcomingClockInShift(dashboard.eligibleShifts, dashboard.serverTimestamp),
-    [dashboard.eligibleShifts, dashboard.serverTimestamp],
-  )
-  const earlyClockInAttemptAvailable = state === 'off_clock'
-    && clockableChoices.shifts.length === 0
-    && nextClockInShift !== null
-  const clockInLabel = resumeShiftId && selectedShiftId === resumeShiftId ? 'Resume work' : actionLabels.clock_in
+  const plan = selfClockInPlan(dashboard, selectedShiftId)
+  const clockInLabel = plan.resume ? 'Resume work' : actionLabels.clock_in
 
   useEffect(() => {
-    if (state !== 'off_clock') return
-    if (clockableChoices.shifts.some((shift) => shift.shiftId === selectedShiftId)) return
-    setSelectedShiftId(clockableChoices.shifts[0]?.shiftId ?? null)
-  }, [clockableChoices.shifts, selectedShiftId, state])
+    if (selectedShiftId && plan.target?.shiftId !== selectedShiftId) setSelectedShiftId(null)
+  }, [plan.target, selectedShiftId])
 
   return (
     <section className={`time-clock-card time-clock-card--${state}`} aria-labelledby="time-clock-title">
@@ -1581,12 +1541,9 @@ function PunchControls({
 
       {state === 'off_clock' ? (
         <ShiftPicker
-          choices={clockableChoices}
+          plan={plan}
           displayTimeZone={displayTimeZone}
-          nextShift={nextClockInShift}
           onSelect={setSelectedShiftId}
-          serverTimestamp={dashboard.serverTimestamp}
-          selectedShiftId={selectedShiftId}
         />
       ) : currentShift ? (
         <div className="active-shift-card">
@@ -1610,14 +1567,11 @@ function PunchControls({
         {actions.map((kind) => (
           <button
             className={kind === 'clock_in' || kind === 'clock_out' ? 'primary-action' : 'secondary-button'}
-            disabled={pending || !canPunch || (kind === 'clock_in' && !selectedShiftId && !earlyClockInAttemptAvailable)}
+            disabled={pending || !canPunch || (kind === 'clock_in' && !plan.target)}
             key={kind}
             onClick={() => {
-              if (kind === 'clock_in' && !selectedShiftId && earlyClockInAttemptAvailable) {
-                onPunch(kind, nextClockInShift?.shiftId ?? null)
-                return
-              }
-              onPunch(kind, kind === 'clock_in' ? selectedShiftId : undefined)
+              if (kind === 'clock_in' && !plan.target) return
+              onPunch(kind, kind === 'clock_in' ? plan.target?.shiftId : undefined)
             }}
             type="button"
           >

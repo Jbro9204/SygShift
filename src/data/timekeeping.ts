@@ -1199,12 +1199,17 @@ function shiftChoiceKey(shift: TimekeepingShift): string {
   ].join('|')
 }
 
+function isAssignedTimeWindow(shift: TimekeepingShift): boolean {
+  return (shift.status === 'assigned' || shift.status === 'confirmed')
+    && shift.assignmentType !== 'dispatch_phone_duty'
+    && Date.parse(shift.endsAt) > Date.parse(shift.startsAt)
+}
+
 function isInsideClockInWindow(shift: TimekeepingShift, serverTimestamp: string): boolean {
   const serverTime = new Date(serverTimestamp).getTime()
   const startTime = new Date(shift.startsAt).getTime()
   const endTime = new Date(shift.endsAt).getTime()
-  if (!Number.isFinite(serverTime) || !Number.isFinite(startTime) || !Number.isFinite(endTime)) return true
-  return startTime <= serverTime + CLOCK_IN_WINDOW_BEFORE_MS && endTime >= serverTime
+  return isAssignedTimeWindow(shift) && startTime <= serverTime + CLOCK_IN_WINDOW_BEFORE_MS && endTime > serverTime
 }
 
 export const SAME_SHIFT_RESUME_WINDOW_MS = 6 * 60 * 60 * 1000
@@ -1214,11 +1219,11 @@ function isInsideSameShiftResumeWindow(
   serverTimestamp: string,
   resumeShiftId: string | null,
 ): boolean {
-  if (!resumeShiftId || shift.shiftId !== resumeShiftId) return false
+  if (!resumeShiftId || shift.shiftId !== resumeShiftId || !isAssignedTimeWindow(shift)) return false
   const serverTime = new Date(serverTimestamp).getTime()
   const endTime = new Date(shift.endsAt).getTime()
   if (!Number.isFinite(serverTime) || !Number.isFinite(endTime)) return false
-  return serverTime <= endTime + SAME_SHIFT_RESUME_WINDOW_MS
+  return serverTime >= endTime && serverTime <= endTime + SAME_SHIFT_RESUME_WINDOW_MS
 }
 
 export function nextUpcomingClockInShift(
@@ -1228,7 +1233,7 @@ export function nextUpcomingClockInShift(
   const serverTime = new Date(serverTimestamp).getTime()
   if (!Number.isFinite(serverTime)) return null
   return [...shifts]
-    .filter((shift) => new Date(shift.startsAt).getTime() > serverTime + CLOCK_IN_WINDOW_BEFORE_MS)
+    .filter((shift) => isAssignedTimeWindow(shift) && Date.parse(shift.startsAt) > serverTime + CLOCK_IN_WINDOW_BEFORE_MS)
     .sort((left, right) => new Date(left.startsAt).getTime() - new Date(right.startsAt).getTime())[0] ?? null
 }
 
@@ -1237,10 +1242,11 @@ export function getClockableShiftChoices(
   serverTimestamp: string,
   resumeShiftId: string | null = null,
 ): ClockableShiftChoices {
-  const insideWindow = shifts.filter((shift) => (
-    isInsideClockInWindow(shift, serverTimestamp)
-    || isInsideSameShiftResumeWindow(shift, serverTimestamp, resumeShiftId)
-  ))
+  const current = shifts.filter((shift) => isInsideClockInWindow(shift, serverTimestamp))
+  // A previous segment is only an explicit Resume fallback, never a competing new clock-in.
+  const insideWindow = current.length ? current : shifts.filter(
+    (shift) => isInsideSameShiftResumeWindow(shift, serverTimestamp, resumeShiftId),
+  )
   const outsideWindowCount = shifts.length - insideWindow.length
   const seen = new Set<string>()
   const deduped: TimekeepingShift[] = []
@@ -1264,6 +1270,26 @@ export function getClockableShiftChoices(
     outsideWindowCount,
     duplicateCount,
   }
+}
+
+/** Keep all self-service clock controls on the same trusted dashboard snapshot.
+ * Upcoming assignments (also used for call-offs) are information, not punch targets. */
+export function selfClockInPlan(
+  dashboard: Pick<TimekeepingDashboard, 'eligibleShifts' | 'lastEvent' | 'serverTimestamp'>,
+  requestedShiftId: string | null = null,
+) {
+  const { eligibleShifts, lastEvent, serverTimestamp } = dashboard
+  const offClock = activeTimeState(lastEvent) === 'off_clock'
+  const priorId = lastEvent?.kind === 'clock_out' && !lastEvent.voided ? lastEvent.shiftId : null
+  const choices = getClockableShiftChoices(offClock ? eligibleShifts : [], serverTimestamp, priorId)
+  const target = choices.shifts.length === 1
+    ? choices.shifts[0]
+    : choices.shifts.find((shift) => shift.shiftId === requestedShiftId) ?? null
+  const resume = Boolean(target && target.shiftId === priorId)
+  const previousSegment = resume && target && !isInsideClockInWindow(target, serverTimestamp) ? target : null
+  const missing = offClock && (!choices.shifts.length || previousSegment !== null)
+  const upcoming = missing ? nextUpcomingClockInShift(eligibleShifts, serverTimestamp) : null
+  return { choices, target, resume, previousSegment, missing, upcoming }
 }
 
 export function applyRecordedTimeEventToDashboard(

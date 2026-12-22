@@ -17,7 +17,9 @@ const post = { id: '44444444-4444-4444-8444-444444444444', name: 'Test post', re
 
 vi.mock('../lib/supabase', () => ({
   isSupabaseConfigured: true,
-  getSupabaseClient: () => ({ channel: () => mocks.channel, removeChannel: vi.fn() }),
+  getSupabaseClient: () => ({ channel: () => mocks.channel, removeChannel: vi.fn(),
+    rpc: async () => ({ data: { checkedAt: '2026-10-31T16:00:00Z', total: 0, warnings: [] }, error: null }),
+  }),
 }))
 vi.mock('../data/auth', async (original) => ({
   ...await original<typeof import('../data/auth')>(),

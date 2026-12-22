@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
     channel,
     getSessionContext: vi.fn(),
     getWeeklySchedule: vi.fn(),
+    rpc: vi.fn(),
     removeChannel: vi.fn(),
     sessionEmployeeId: '11111111-1111-4111-8111-111111111111',
     sessionPermissions: [] as string[],
@@ -22,6 +23,7 @@ vi.mock('../lib/supabase', () => ({
   getSupabaseClient: () => ({
     channel: vi.fn(() => mocks.channel),
     removeChannel: mocks.removeChannel,
+    rpc: mocks.rpc,
   }),
   isSupabaseConfigured: true,
 }))
@@ -40,6 +42,8 @@ vi.mock('../data/maintenance', async (original) => ({
     upcoming: [],
   }),
 }))
+
+vi.mock('../data/availability', () => ({ getAvailabilityWorkspace: async () => ({ availability: [] }) }))
 
 vi.mock('../data/schedule', async (original) => ({
   ...await original<typeof import('../data/schedule')>(),
@@ -95,6 +99,7 @@ describe('Schedule date retention', () => {
     mocks.getSessionContext.mockReset()
     mocks.getSessionContext.mockImplementation(async () => sessionContext())
     mocks.getWeeklySchedule.mockReset()
+    mocks.rpc.mockReset()
     mocks.getWeeklySchedule.mockImplementation(async (weekStartsOn: string) => ({
       id: '22222222-2222-4222-8222-222222222222',
       published_at: '2026-10-01T12:00:00.000Z',
@@ -153,6 +158,34 @@ describe('Schedule date retention', () => {
     await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledWith('2026-10-11'))
   })
 
+  it('shows McTester’s exact draft-only assignment to management and clears it after a publication refresh', async () => {
+    mocks.sessionPermissions = ['schedule.view', 'schedule.publish']
+    const queryClient = createQueryClient()
+    const checkedAt = '2026-10-19T16:00:00Z'
+    mocks.rpc.mockResolvedValue({ data: { checkedAt, total: 1, warnings: [{
+      assignmentId: '33333333-3333-4333-8333-333333333333', employeeName: 'Test McTester', location: 'Site T · Gate',
+      startsAt: '2026-10-19T17:00:00Z', endsAt: '2026-10-20T01:00:00Z', timeZone: 'America/Denver',
+      weekStart: '2026-10-18',
+    }] }, error: null })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/scheduler']}>
+          <SchedulePage mode="scheduler" />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByText('1 assignment is still draft-only'))
+    expect(screen.getByText('Test McTester')).toBeVisible()
+    expect(screen.getByText(/Week of 10\/18\/2026/)).toBeVisible()
+    mocks.rpc.mockResolvedValue({ data: { checkedAt, total: 0, warnings: [] }, error: null })
+    vi.setSystemTime(new Date('2026-10-19T16:01:00.000Z'))
+    await queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] })
+    await waitFor(() => expect(screen.queryByText('Test McTester')).toBeNull())
+    expect(mocks.rpc).toHaveBeenCalledWith('sygilant_schedule_publish_warnings_v1')
+    expect([...new Set(mocks.rpc.mock.calls.map(([name]) => name))]).toEqual(['sygilant_schedule_publish_warnings_v1'])
+    vi.setSystemTime(new Date('2026-10-19T16:00:00.000Z'))
+  })
+
   it('keeps Schedule and Scheduler week selections independent across route remounts', async () => {
     mocks.sessionPermissions = ['schedule.view', 'scheduler.view']
     const queryClient = createQueryClient()
@@ -187,6 +220,7 @@ describe('Schedule date retention', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Go to Schedule route' }))
     expect(await screen.findByRole('heading', { name: '10/11/2026 – 10/17/2026' })).toBeVisible()
     expect(screen.getByTestId('location')).toHaveTextContent('/schedule?week=2026-10-11&range=2w')
+    expect(mocks.rpc).not.toHaveBeenCalledWith('sygilant_schedule_publish_warnings_v1')
   })
 
   it('drops the previous employee range and falls back to the current employee-local week on account change', async () => {

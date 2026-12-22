@@ -8,6 +8,7 @@ import {
   clockInWindowOpensAt,
   minutesUntilClockInOpens,
   nextUpcomingClockInShift,
+  selfClockInPlan,
   nextTimeEventKinds,
   parsePayrollExportBatch,
   parsePayrollExportDetail,
@@ -292,6 +293,35 @@ describe('timekeeping validation', () => {
       '2026-09-10T02:00:01.000Z',
       completedShift.shiftId,
     ).shifts).toHaveLength(0)
+  })
+
+  it('McTester: refuses an ended, unpublished, malformed, ambiguous or distant assignment and preserves explicit resume', () => {
+    const serverTimestamp = '2026-12-22T15:00:00Z'
+    const prior: TimekeepingShift = {
+      assignmentId: 'prior-assignment', shiftId: 'prior', status: 'assigned',
+      startsAt: '2026-12-22T07:00:00Z', endsAt: serverTimestamp, timeZone: 'America/Denver',
+      requiresArmed: false, isOvertime: false, postName: 'Training', siteName: 'Site T',
+      siteCode: 'TEST', eventName: null, locationName: 'Site T', workType: 'post',
+    }
+    const current = { ...prior, shiftId: 'current', startsAt: '2026-12-22T15:05:00Z', endsAt: '2026-12-22T23:00:00Z' }
+    const next = { ...current, shiftId: 'next', startsAt: '2026-12-25T15:05:00Z', endsAt: '2026-12-25T23:00:00Z' }
+    const lastEvent = { id: 'out', kind: 'clock_out', shiftId: prior.shiftId, recordedAt: serverTimestamp, source: 'web', workType: 'post' } as const
+    const context = { serverTimestamp, lastEvent, eligibleShifts: [prior, next] }
+    expect(selfClockInPlan(context)).toMatchObject({ previousSegment: prior, resume: true, missing: true, upcoming: next })
+    expect(selfClockInPlan({ ...context, lastEvent: null }).target).toBeNull()
+    expect(selfClockInPlan({ ...context, lastEvent: { ...lastEvent, shiftId: next.shiftId } }).target).toBeNull()
+    expect(selfClockInPlan({ ...context, eligibleShifts: [prior, next, current] }, prior.shiftId)).toMatchObject({
+      target: current, missing: false, resume: false, previousSegment: null,
+    })
+    const ambiguous = { ...context, eligibleShifts: [current, { ...current, shiftId: 'other', siteName: 'Site 2' }] }
+    expect(selfClockInPlan(ambiguous).target).toBeNull()
+    expect(selfClockInPlan(ambiguous, 'other').target?.shiftId).toBe('other')
+    expect(selfClockInPlan({ ...ambiguous, lastEvent: { ...lastEvent, kind: 'break_start' } }, 'other').target).toBeNull()
+    expect(selfClockInPlan({ ...context, serverTimestamp: 'invalid' }).target).toBeNull()
+    expect(selfClockInPlan({ ...context, eligibleShifts: [
+      { ...current, status: 'canceled' }, { ...current, status: 'completed' }, { ...current, endsAt: 'invalid' },
+      { ...current, startsAt: current.endsAt }, { ...next, status: 'canceled' }, { ...current, assignmentType: 'dispatch_phone_duty' },
+    ] })).toMatchObject({ target: null, missing: true, upcoming: null })
   })
 
   it('deduplicates time maintenance location options while preserving distinct posts', () => {

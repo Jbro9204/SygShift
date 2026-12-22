@@ -8,6 +8,7 @@ for (const surface of ['home', 'workspace']) {
       await page.getByRole('button', { name: 'Clock in', exact: true }).click()
       const dialog = page.getByRole('alertdialog', { name: 'Your shift hasn’t started yet' })
       await expect(dialog).toBeVisible()
+      await expect(dialog).toContainText('09/09/2026')
       await expect(dialog).toContainText('3:55 PM (15:55) EDT')
       await expect(dialog).toContainText('Acknowledging this notice will not clock you in.')
       await page.keyboard.press('Escape')
@@ -16,6 +17,12 @@ for (const surface of ['home', 'workspace']) {
       await dialog.getByRole('button', { name: 'Acknowledge & close' }).click()
       await expect(dialog).toHaveCount(0)
       await expect(page.getByText('Notice acknowledged')).toBeVisible()
+      if (scenario === 'empty') {
+        await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Clock in', exact: true })).toBeDisabled()
+        await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 0 punches')
+        return
+      }
       await page.getByRole('button', { name: 'Clock in', exact: true }).click()
       await expect(dialog).toBeVisible()
       await expect(page.locator('#clock-fixture-records')).toHaveText('2 attempts · 0 punches')
@@ -24,6 +31,31 @@ for (const surface of ['home', 'workspace']) {
       await expect(dialog.getByRole('button', { name: 'Acknowledge & close' })).toBeInViewport()
     })
   }
+  for (const scenario of ['missing', 'ended', 'distant']) {
+    test(`${surface}: McTester cannot accidentally clock in · ${scenario} shift`, async ({ page }) => {
+      await page.goto(`${fixture}?surface=${surface}&scenario=${scenario}`)
+      const link = page.getByRole('link', { name: 'Report Missing Shift' })
+      await expect(link).toHaveAttribute('href', 'https://sygilant.us/report-missing-shift')
+      await expect(link).toBeVisible()
+      const bounds = await link.boundingBox()
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width)
+      await expect(page.getByRole('button', { name: 'Clock in', exact: true })).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Resume work' })).toHaveCount(0)
+      await expect(page.getByRole('combobox', { name: 'Shift for clock in' })).toHaveCount(0)
+      if (scenario === 'distant') {
+        await expect(page.getByText(/Clock-in opens 09\/09\/2026, 3:55 PM \(15:55\) EDT/)).toBeVisible()
+        await expect(page.getByText(/Next: Test site · 09\/09\/2026, 4:00 PM/)).toBeVisible()
+      }
+      await expect(page.locator('#clock-fixture-records')).toHaveText('0 attempts · 0 punches')
+    })
+  }
+  test(`${surface}: McTester gets the active assignment instead of the last ended segment`, async ({ page }) => {
+    await page.goto(`${fixture}?surface=${surface}&scenario=prior-current`)
+    await page.getByRole('button', { name: 'Clock in', exact: true }).click()
+    await expect(page.locator('#clock-fixture-records')).toHaveAttribute('data-shift', '20000000-0000-4000-8000-000000000002')
+    await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 1 punches')
+    await expect(page.getByRole('button', { name: 'Clock out', exact: true })).toBeEnabled()
+  })
   test(`${surface}: real clock-in, break, clock-out and same-shift return remain usable`, async ({ page }) => {
     await page.goto(`${fixture}?surface=${surface}&scenario=ready`)
     for (const label of ['Clock in', 'Start break', 'End break', 'Clock out']) {
@@ -54,6 +86,9 @@ for (const surface of ['home', 'workspace']) {
     await page.goto(`${fixture}?surface=${surface}&scenario=no-assignment`)
     await page.getByRole('button', { name: 'Clock in', exact: true }).click()
     await expect(page.getByText('No active published shift is assigned for clock-in.', { exact: false })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Clock in', exact: true })).toBeDisabled()
+    await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+    await expect(page.getByRole('alert').filter({ hasText: 'No active published shift is assigned for clock-in.' })).toBeVisible()
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 0 punches')
   })
@@ -71,7 +106,12 @@ test('Home offers selection instead of silently punching an ambiguous shift', as
   await page.goto(`${fixture}?scenario=multiple`)
   await page.getByRole('link', { name: 'Choose shift' }).click()
   await expect(page.getByRole('combobox', { name: 'Shift for clock in' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Clock in', exact: true })).toBeDisabled()
   await expect(page.locator('#clock-fixture-records')).toHaveText('0 attempts · 0 punches')
+  await page.getByRole('combobox', { name: 'Shift for clock in' }).selectOption('20000000-0000-4000-8000-000000000002')
+  await page.getByRole('button', { name: 'Clock in', exact: true }).click()
+  await expect(page.locator('#clock-fixture-records')).toHaveAttribute('data-shift', '20000000-0000-4000-8000-000000000002')
+  await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 1 punches')
 })
 test('Read-only time access does not gain punch permission', async ({ page }) => {
   await page.goto(`${fixture}?scenario=working&viewonly`)

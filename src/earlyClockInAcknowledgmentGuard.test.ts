@@ -72,10 +72,13 @@ describe('production early clock-in restriction', () => {
       expect(surface).toContain('recordTimeEvent(input)')
       expect(surface).toContain('<EarlyClockInWarningDialog')
       expect(surface).toContain('useEarlyClockInRestriction()')
+      expect(surface).toContain('selfClockInPlan(')
+      expect(surface).toContain("kind === 'clock_in' && !plan")
+      expect(surface).not.toMatch(/(?:upcomingShift|nextClockInShift)\??\.shiftId/)
     }
-    expect(home).toContain("onPunch('clock_in', upcomingShift.shiftId)")
-    expect(myTime).toContain('onPunch(kind, nextClockInShift?.shiftId ?? null)')
-    expect(workspace).toContain('defaultShiftId ?? nextClockInShift?.shiftId ?? null')
+    expect(home).toContain("kind === 'clock_in' ? plan?.target?.shiftId : undefined")
+    expect(myTime).toContain("kind === 'clock_in' ? plan.target?.shiftId : undefined")
+    expect(workspace).toContain("kind === 'clock_in' ? plan?.target?.shiftId : undefined")
   })
 
   it('enforces the boundary with trusted server time and never inserts a blocked punch', () => {

@@ -7,6 +7,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { ScheduleTimeBasisPanel, type ScheduleTimePreviewRow } from '../components/ScheduleTimeBasisPanel'
+import { SchedulePublicationWarning } from '../components/SchedulePublicationWarning'
+import { canCheckSchedulePublication } from '../data/schedulePublication'
 import { VacancyPatrolRecoveryDialog } from '../components/VacancyPatrolRecoveryDialog'
 import {
   getAvailabilityWorkspace,
@@ -3710,6 +3712,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           </div>
         ) : null}
       </section>
+
+      {isSupabaseConfigured && isSchedulerHome && selectionReady && sessionQuery.isSuccess
+        && sessionQuery.data?.employeeId && canCheckSchedulePublication(sessionQuery.data.permissions) ? (
+        <SchedulePublicationWarning key={sessionQuery.data.employeeId} employeeId={sessionQuery.data.employeeId}
+          refreshedAt={scheduleQuery.dataUpdatedAt} />
+      ) : null}
 
       {builderMessage ? (
         <p className={builderMessage.toLowerCase().includes('could not') ? 'form-feedback form-feedback--error' : 'form-feedback form-feedback--success'} role="status">

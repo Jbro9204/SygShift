@@ -12694,6 +12694,8 @@ a.home-metric-card:focus-visible {
 
 .time-workspace-clock__shift {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
 }
 
@@ -12706,7 +12708,23 @@ a.home-metric-card:focus-visible {
 
 .time-workspace-clock__shift select {
   width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
   min-height: 44px;
+}
+
+.clock-in-availability {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  align-content: center;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.clock-in-availability > a {
+  justify-self: start;
 }
 
 .time-workspace-clock__current {
