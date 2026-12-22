@@ -1,4 +1,4 @@
-import type { FloatingPatrolPostScope, FloatingPatrolScope, FloatingPatrolTarget, PatrolRouteInput, PatrolWorkspace } from '../../src/data/patrol'
+import type { FloatingChange, FloatingPatrolPostScope, FloatingPatrolScope, FloatingPatrolTarget, PatrolRouteInput, PatrolWorkspace } from '../../src/data/patrol'
 
 export const isSupabaseConfigured = true
 export class PatrolRouteSaveError extends Error {
@@ -6,6 +6,7 @@ export class PatrolRouteSaveError extends Error {
 }
 export const postlessSite = '10000000-0000-4000-8000-000000000010'
 export const postedSite = '10000000-0000-4000-8000-000000000011'
+let savedVersion = 0
 let saved: PatrolRouteInput | null = null
 const scenario = new URLSearchParams(location.search).get('scenario')
 const floatingScenario = scenario === 'floating'
@@ -107,37 +108,37 @@ if (guardReviewScenario) {
 export async function getPatrolWorkspace() {
   workspaceReadCount += 1
   document.body.dataset.fixtureWorkspaceReadCount = String(workspaceReadCount)
-  return structuredClone({ ...fixture, routes: saved ? [{ ...saved, id: '10000000-0000-4000-8000-000000000030', versionId: '10000000-0000-4000-8000-000000000031', versionNumber: 1 }] : fixture.routes })
+  return structuredClone({ ...fixture, routes: saved ? [{ ...saved, id: '10000000-0000-4000-8000-000000000030', versionId: `10000000-0000-4000-8000-${String(30 + savedVersion).padStart(12, '0')}`, versionNumber: savedVersion }] : fixture.routes })
 }
 let floatingScope: FloatingPatrolScope | null = null
 export async function getFloatingPatrolScope({ shiftId, employeeId }: FloatingPatrolTarget): Promise<FloatingPatrolScope> {
   if (!floatingScenario || shiftId !== connectFridayShiftId || employeeId !== connectEmployeeId) return forbidden()
   return structuredClone(floatingScope ?? {
     shiftId, employeeId, approvedSiteIds: [], siteIds: [], revision: null, active: false,
-    configured: false, eligible: true, status: 'not_configured',
+    hitCounts: {}, managedSiteIds: [], postRevision: null, configured: false, eligible: true, status: 'not_configured',
   })
 }
-export async function saveFloatingPatrolScope(target: FloatingPatrolTarget, siteIds: string[], revision: number | null, reason: string) {
+export async function saveFloatingPatrolScope(target: FloatingPatrolTarget, { siteIds, revision, reason, hitCounts, postRevision }: FloatingChange & { postRevision: number | null }) {
   const prior = await getFloatingPatrolScope(target)
-  if (prior.revision !== revision || siteIds.some((id) => !fixture.locations.some((site) => site.siteId === id))) return forbidden()
+  if (postRevision !== prior.postRevision || prior.revision !== revision || siteIds.some((id) => !fixture.locations.some((site) => site.siteId === id))) return forbidden()
   mutationCount += 1
   document.body.dataset.fixtureMutationCount = String(mutationCount)
-  document.body.dataset.fixtureFloatingRequest = JSON.stringify({ shiftId: target.shiftId, employeeId: target.employeeId, siteIds, revision, reason })
-  floatingScope = { ...prior, approvedSiteIds: siteIds, siteIds, configured: true, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length), status: siteIds.length ? 'ready' : 'blocked' }
+  document.body.dataset.fixtureFloatingRequest = JSON.stringify({ shiftId: target.shiftId, employeeId: target.employeeId, siteIds, revision, reason, hitCounts, postRevision })
+  floatingScope = { ...prior, hitCounts, postRevision: null, approvedSiteIds: siteIds, siteIds, configured: true, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length), status: siteIds.length ? 'ready' : 'blocked' }
   return structuredClone(floatingScope)
 }
 let floatingPostScope: FloatingPatrolPostScope | null = null
 export async function getFloatingPatrolPostScope(postId: string): Promise<FloatingPatrolPostScope> {
   if (!floatingScenario || !fixture.locations.some((site) => site.postId === postId)) return forbidden()
-  return structuredClone(floatingPostScope ?? { postId, siteIds: [], approvedSiteIds: [], active: false, revision: null })
+  return structuredClone(floatingPostScope ?? { postId, hitCounts: {}, managedSiteIds: [], siteIds: [], approvedSiteIds: [], active: false, revision: null })
 }
-export async function saveFloatingPatrolPostScope(postId: string, siteIds: string[], revision: number | null, reason: string) {
+export async function saveFloatingPatrolPostScope(postId: string, { siteIds, revision, reason, hitCounts }: FloatingChange) {
   const prior = await getFloatingPatrolPostScope(postId)
-  if (prior.revision !== revision || !siteIds.length || siteIds.some((id) => !fixture.locations.some((site) => site.siteId === id))) return forbidden()
+  if (prior.revision !== revision || siteIds.some((id) => !fixture.locations.some((site) => site.siteId === id))) return forbidden()
   mutationCount += 1
   document.body.dataset.fixtureMutationCount = String(mutationCount)
-  document.body.dataset.fixtureFloatingPostRequest = JSON.stringify({ postId, siteIds, revision, reason })
-  floatingPostScope = { ...prior, siteIds, approvedSiteIds: siteIds, revision: (revision ?? 0) + 1, active: true }
+  document.body.dataset.fixtureFloatingPostRequest = JSON.stringify({ postId, siteIds, revision, reason, hitCounts })
+  floatingPostScope = { ...prior, hitCounts, siteIds, approvedSiteIds: siteIds, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length) }
   return structuredClone(floatingPostScope)
 }
 export async function getPatrolReleaseReadiness() {
@@ -147,6 +148,9 @@ export async function savePatrolRoute(input: PatrolRouteInput) {
   mutationCount += 1
   document.body.dataset.fixtureMutationCount = String(mutationCount)
   if (readinessScenario) throw new Error('The readiness fixture is read-only.')
+  const previous = saved ? (await getPatrolWorkspace()).routes[0] : null
+  if (input.expectedVersionId !== (previous?.versionId ?? null) || input.id !== (previous?.id ?? null)) return forbidden()
+  savedVersion += 1
   saved = structuredClone(input)
   document.body.dataset.savedRoute = JSON.stringify(saved)
   return '10000000-0000-4000-8000-000000000030'

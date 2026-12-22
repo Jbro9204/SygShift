@@ -1,0 +1,7 @@
+# SygShift | December 21, 2026 | Patrol route management and report counts
+
+- Patrol → Routes & requirements: Delete Route archives a version after confirmation and a reason. Archived routes → Edit and restore allows recovery. Existing assignments, obligations and history stay attached. No mass deletion. Uses existing route-management authority and protected writer, including Operations Managers.
+- Floating Patrol: set 1–48 report hits per eligible property on a post list or one employee shift. Blank uses the site's plan. Separate exact-approval revisions, explicit post-wide confirmation, readback and stale-write checks. Governed cadence remains automatic.
+- Installed paired migrations 20261222012619 and Sygilant 20261222012806 after rollback rehearsal. Verified both statement-array hashes and catalog postflights. Refreshed migration inventory for these and five already applied field migrations. No backfill or schedule, role, pay or report changes.
+- Isolated testing: 110 focused UI/data, 20 rendered browser cases, 89 route writer checks, 100 count and policy checks, 435 schedule cases and 11 lock checks. Existing inactive site/post links may need correction in Edit route.
+- Candidate requires detached release verification, hosted quality and CodeQL, production database gate, fresh build and Worker checks. Prior main b25c1b35293c1469b84f3c50ce4fee22c0372e74. Restore the recorded predecessor Worker if necessary; leave additive database changes and Sygilant report reader intact.

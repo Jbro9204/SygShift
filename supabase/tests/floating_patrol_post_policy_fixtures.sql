@@ -14,7 +14,7 @@ create table public.shift_assignments(id uuid primary key,shift_id uuid referenc
 create table public.patrol_assignments(id uuid primary key,shift_id uuid,employee_id uuid,status text,canceled_at timestamptz);
 create table private.patrol_schedule_continuity(id uuid,assignment_id uuid,target_shift_id uuid);
 create table private.patrol_schedule_resolution_receipts(continuity_id uuid);
-create table private.schedule_shift_revision_links(source_shift_id uuid,draft_shift_id uuid);
+create table private.schedule_shift_revision_links(source_shift_id uuid,draft_shift_id uuid,source_schedule_id uuid,draft_schedule_id uuid);
 create table private.audit_events(auth_user_id uuid,employee_id uuid,schema_name text,table_name text,operation text,row_id text,old_record jsonb,new_record jsonb);
 create table public.time_events(id uuid primary key);
 create table private.payroll_rows(id uuid primary key);

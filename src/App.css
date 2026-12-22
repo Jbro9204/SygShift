@@ -29340,6 +29340,12 @@ button.patrol-overview-row:focus-visible {
   padding: 12px 4px;
 }
 
+.patrol-route-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .patrol-hit-dialog {
   width: min(760px, calc(100vw - 28px));
 }
@@ -29365,6 +29371,23 @@ button.patrol-overview-row:focus-visible {
 
 .patrol-floating-panel .patrol-form:not(.patrol-route-fields) {
   padding: 16px 0 0;
+}
+
+.patrol-floating-property {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.patrol-floating-property > :last-child:not(:first-child) {
+  max-width: 8rem;
+}
+
+.patrol-floating-property input[aria-invalid="true"] {
+  border-color: var(--warning);
 }
 
 .patrol-stop-readiness {
@@ -29676,6 +29699,10 @@ button.patrol-overview-row:focus-visible {
 @media (max-width: 760px) {
   .patrol-floating-panel .patrol-section-heading {
     flex-wrap: wrap;
+  }
+
+  .patrol-route-row .patrol-route-actions {
+    grid-column: 1 / -1;
   }
 
   .patrol-tabs {

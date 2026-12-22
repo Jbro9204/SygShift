@@ -254,9 +254,19 @@ function routeConfiguration(value: PatrolRouteInput): string {
   return JSON.stringify(normalize(configuration))
 }
 
-function RouteEditor({ locations, onClose, onSaved, route }: { locations: PatrolWorkspace['locations'], onClose: () => void, onSaved: () => void, route: PatrolRoute | null }) {
+function RouteEditor({ deleting, workspace, onClose, onSaved, route }: {
+  deleting: boolean; workspace: PatrolWorkspace; onClose: () => void; onSaved: (saved: PatrolRoute) => void; route: PatrolRoute | null
+}) {
+  const { locations } = workspace
+  const activeLinks = workspace.assignments.filter((assignment) => assignment.routeId === route?.id && assignment.status === 'active').length
   const queryClient = useQueryClient()
-  const [draft, setDraft] = useState<PatrolRouteInput>(() => route ? routeToInput(route) : emptyRoute())
+  const restoring = route?.status === 'archived'
+  const makeDraft = (source: PatrolRoute): PatrolRouteInput => ({
+    ...routeToInput(source), status: deleting ? 'archived' : source.status === 'archived' ? 'draft' : source.status,
+  })
+  const [draft, setDraft] = useState<PatrolRouteInput>(() => route ? makeDraft(route) : emptyRoute())
+  const [reviewVersion, setReviewVersion] = useState(route?.versionNumber)
+  const [confirmation, setConfirmation] = useState('')
   const [stage, setStage] = useState<'editing' | 'saving' | 'uncertain' | 'refreshing' | 'refresh-needed' | 'conflict'>('editing')
   const [feedback, setFeedback] = useState('')
   const pendingSave = useRef<{ input: PatrolRouteInput, routeId: string | null } | null>(null)
@@ -267,6 +277,11 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
   const canClose = !busy && stage !== 'uncertain' && stage !== 'refresh-needed'
   const properties = [...new Map(locations.map((location) => [location.siteId, location])).values()]
   const activationIssues = draft.stops.flatMap((stop, index) => routeStopIssues(stop, locations).map((issue) => `Stop ${index + 1}: ${issue}`))
+  const reasonMin = deleting ? 8 : 5
+  const invalidReason = draft.changeReason.trim().length < reasonMin
+  const blocked = invalidReason || (deleting
+    ? !draft.id || confirmation.trim() !== draft.name.trim()
+    : draft.status === 'active' && (activationIssues.length > 0 || !draft.stops.length))
   const refreshWorkspace = async () => {
     await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'], refetchType: 'none' })
     return queryClient.fetchQuery({ queryKey: ['patrol-workspace'], queryFn: getPatrolWorkspace, staleTime: 0 })
@@ -278,11 +293,11 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
     try {
       const latest = await refreshWorkspace()
       const saved = latest.routes.find((item) => item.id === pending.routeId)
-      if (!saved || saved.versionId === pending.input.expectedVersionId
+      if (!saved || (pending.input.id && saved.id !== pending.input.id) || saved.versionId === pending.input.expectedVersionId
         || routeConfiguration({ ...routeToInput(saved), changeReason: saved.changeReason, id: pending.input.id }) !== routeConfiguration(pending.input)) {
         throw new Error('The saved version is not the current workspace version.')
       }
-      onSaved()
+      onSaved(saved)
       onClose()
     } catch {
       setStage('refresh-needed')
@@ -291,9 +306,9 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
   }
   const save = async () => {
     if (running.current || (stage !== 'editing' && stage !== 'uncertain')) return
-    if (stage === 'editing' && draft.status === 'active' && (activationIssues.length || !draft.stops.length)) return
+    if (stage === 'editing' && blocked) return
     running.current = true
-    pendingSave.current ??= { input: structuredClone(draft), routeId: null }
+    pendingSave.current ??= { input: structuredClone({ ...draft, changeReason: draft.changeReason.trim() }), routeId: null }
     setStage('saving')
     setFeedback('Saving this exact route version. Existing assignments are not changed.')
     try {
@@ -303,6 +318,7 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
       const kind = error instanceof PatrolRouteSaveError ? error.kind : 'uncertain'
       setFeedback(error instanceof Error ? error.message : 'The save outcome could not be confirmed. Retry the same save request.')
       if (kind === 'rejected') {
+        if (deleting) setFeedback('The route could not be archived. Check route management access and review the saved property and post links in Edit route. No route details were removed.')
         pendingSave.current = null
         setDraft((current) => ({ ...current, idempotencyKey: crypto.randomUUID() }))
         setStage('editing')
@@ -321,9 +337,16 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
       const latest = await refreshWorkspace()
       const current = targetId ? latest.routes.find((item) => item.id === targetId) : null
       if (targetId && !current) throw new Error('This route is not present in the refreshed workspace. The save has not been reconciled; retry the read or contact Operations.')
-      setDraft(current ? routeToInput(current) : { ...draft, idempotencyKey: crypto.randomUUID() })
+      if (current && (current.status === 'archived') !== restoring) {
+        setStage('conflict')
+        setFeedback('The archive status changed. Close this editor and review the current or archived routes before continuing.')
+        return
+      }
+      setDraft(current ? makeDraft(current) : { ...draft, idempotencyKey: crypto.randomUUID() })
+      setReviewVersion(current?.versionNumber)
+      setConfirmation('')
       pendingSave.current = null
-      setFeedback(acceptedSave
+      setFeedback(deleting ? 'The route changed. Review the latest version, then confirm the name and reason again.' : acceptedSave
         ? 'The earlier save was accepted. The latest route is now loaded for review and may include later changes. Review every stop and enter a new change reason before saving again.'
         : 'Latest route loaded. Review every stop and enter the change reason before saving.')
       setStage('editing')
@@ -339,17 +362,31 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
   const addRequirement = (stopIndex: number) => updateStop(stopIndex, { requirements: [...draft.stops[stopIndex].requirements, { dayOfWeek: 1, label: 'Night patrol', minimumSpacingMinutes: null, requiredHits: 1, sequenceRequired: false, status: 'active', windowEnd: null, windowStart: null }] })
   const updateRequirement = (stopIndex: number, requirementIndex: number, changes: Partial<PatrolRouteInput['stops'][number]['requirements'][number]>) => updateStop(stopIndex, { requirements: draft.stops[stopIndex].requirements.map((requirement, index) => index === requirementIndex ? { ...requirement, ...changes } : requirement) })
 
-  return <ModalDialog busy={busy} busyLabel="Saving a new audited route version..." className="patrol-route-dialog" description="Saving creates a new route version. Existing assignments and historical patrol records remain unchanged." dismissible={canClose} onClose={onClose} title={draft.id ? `Edit ${route?.name ?? draft.name}` : 'Build patrol route'}>
+  return <ModalDialog busy={busy} busyLabel="Saving a new audited route version..." className={deleting ? undefined : 'patrol-route-dialog'}
+    description={deleting
+      ? 'This archives the route so it cannot be assigned to new shifts. Current assignments, reports and history stay intact. You can restore it from Archived routes.'
+      : 'Saving creates a new route version. Existing assignments and historical patrol records remain unchanged.'}
+    dismissible={canClose} onClose={onClose} title={deleting ? `Delete ${draft.name}?` : restoring ? `Restore ${route.name}` : draft.id ? `Edit ${route?.name ?? draft.name}` : 'Build patrol route'}>
     <form className="patrol-form" onSubmit={(event) => { event.preventDefault(); void save() }}>
       <fieldset className="patrol-form patrol-route-fields patrol-form--wide" disabled={locked}>
-      <label><span>Route name</span><input onChange={(event) => setDraft({ ...draft, name: event.target.value })} required value={draft.name} /></label>
-      <label><span>Route code</span><input onChange={(event) => setDraft({ ...draft, code: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} pattern="[a-z0-9][a-z0-9-]{1,62}" required value={draft.code} /></label>
-      <label><span>Route status</span><select onChange={(event) => setDraft({ ...draft, status: event.target.value as PatrolRouteInput['status'] })} value={draft.status}><option value="draft">Draft</option><option value="active">Active</option><option value="paused">Paused</option><option value="archived">Archived</option></select></label>
-      <label><span>Operational time zone</span><select onChange={(event) => setDraft({ ...draft, timeZone: event.target.value })} value={draft.timeZone}><option value="America/New_York">Eastern</option><option value="America/Chicago">Central</option><option value="America/Denver">Mountain</option><option value="America/Los_Angeles">Pacific</option></select></label>
+      {activeLinks > 0 && (deleting || restoring) ? <p className="inline-alert patrol-form--wide" role="status">
+        {activeLinks} active {activeLinks === 1 ? 'assignment in this workspace keeps its' : 'assignments in this workspace keep their'} original route version and hit requirements.
+      </p> : null}
+      {deleting ? <>
+        <p className="patrol-form--wide">{draft.code} · Version {reviewVersion} · {draft.stops.length} {draft.stops.length === 1 ? 'stop' : 'stops'}</p>
+        {draft.stops.length ? <details className="patrol-form--wide"><summary>Review route stops</summary><ol>{draft.stops.map((stop) => <li key={stop.stableKey}>{stop.locationLabel}</li>)}</ol></details> : null}
+        <label className="patrol-form--wide"><span>Type “{draft.name}” to confirm</span><input autoComplete="off" required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+        <label className="patrol-form--wide"><span>Reason for deleting this route (at least {reasonMin} characters)</span><textarea minLength={reasonMin} maxLength={500} required rows={2} value={draft.changeReason} onChange={(event) => setDraft({ ...draft, changeReason: event.target.value })} /></label>
+      </> : <>
+      {restoring ? <p className="patrol-form--wide">Review the stops and choose a status. Draft keeps the route unavailable for new assignments. To change shared route details, use Edit route after restoring.</p> : null}
+      <label><span>Route name</span><input disabled={restoring} onChange={(event) => setDraft({ ...draft, name: event.target.value })} required value={draft.name} /></label>
+      <label><span>Route code</span><input disabled={restoring} onChange={(event) => setDraft({ ...draft, code: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })} pattern="[a-z0-9][a-z0-9\-]{1,62}" required value={draft.code} /></label>
+      <label><span>Route status</span><select onChange={(event) => setDraft({ ...draft, status: event.target.value as PatrolRouteInput['status'] })} value={draft.status}><option value="draft">Draft</option><option value="active">Active</option><option value="paused">Paused</option></select></label>
+      <label><span>Operational time zone</span><select disabled={restoring} onChange={(event) => setDraft({ ...draft, timeZone: event.target.value })} value={draft.timeZone}><option value="America/New_York">Eastern</option><option value="America/Chicago">Central</option><option value="America/Denver">Mountain</option><option value="America/Los_Angeles">Pacific</option></select></label>
       <label><span>Effective from (optional)</span><input onChange={(event) => setDraft({ ...draft, effectiveFrom: event.target.value || null })} type="date" value={draft.effectiveFrom ?? ''} /></label>
       <label><span>Effective through (optional)</span><input onChange={(event) => setDraft({ ...draft, effectiveThrough: event.target.value || null })} type="date" value={draft.effectiveThrough ?? ''} /></label>
-      <label className="patrol-check"><input checked={draft.requiresArmed} onChange={(event) => setDraft({ ...draft, requiresArmed: event.target.checked })} type="checkbox" /><span>Armed route</span></label>
-      <label className="patrol-form--wide"><span>Change reason</span><input minLength={5} onChange={(event) => setDraft({ ...draft, changeReason: event.target.value })} placeholder="Why this route version is being created" required value={draft.changeReason} /></label>
+      <label className="patrol-check"><input disabled={restoring} checked={draft.requiresArmed} onChange={(event) => setDraft({ ...draft, requiresArmed: event.target.checked })} type="checkbox" /><span>Armed route</span></label>
+      <label className="patrol-form--wide"><span>Change reason</span><input minLength={reasonMin} onChange={(event) => setDraft({ ...draft, changeReason: event.target.value })} placeholder={`Why this version is needed (at least ${reasonMin} characters)`} required value={draft.changeReason} /></label>
 
       <section className="patrol-route-stops patrol-form--wide">
         <div className="patrol-section-heading"><div><p className="eyebrow">Stops & requirements</p><h3>{draft.stops.length} route stop{draft.stops.length === 1 ? '' : 's'}</h3></div><button className="secondary-button" onClick={addStop} type="button"><Plus aria-hidden="true" size={17} />Add stop</button></div>
@@ -388,11 +425,15 @@ function RouteEditor({ locations, onClose, onSaved, route }: { locations: Patrol
           </div><details className="patrol-requirement-advanced"><summary>Optional time window, spacing, and sequence</summary><div><label><span>Start time</span><input onChange={(event) => updateRequirement(stopIndex, requirementIndex, { windowStart: event.target.value || null })} type="time" value={requirement.windowStart ?? ''} /></label><label><span>End time</span><input onChange={(event) => updateRequirement(stopIndex, requirementIndex, { windowEnd: event.target.value || null })} type="time" value={requirement.windowEnd ?? ''} /></label><label><span>Minimum spacing (minutes)</span><input max={720} min={1} onChange={(event) => updateRequirement(stopIndex, requirementIndex, { minimumSpacingMinutes: event.target.value === '' ? null : Number(event.target.value) })} type="number" value={requirement.minimumSpacingMinutes ?? ''} /></label><label className="patrol-check"><input checked={requirement.sequenceRequired} onChange={(event) => updateRequirement(stopIndex, requirementIndex, { sequenceRequired: event.target.checked })} type="checkbox" /><span>Require route sequence</span></label></div></details></article>)}</div>}
         </div></details>)}
       </section>
+      </>}
       </fieldset>
+      {invalidReason && draft.changeReason.length > 0 ? <p className="patrol-form--wide" role="status">Enter at least {reasonMin} characters, excluding leading and trailing spaces.</p> : null}
       {draft.status === 'active' && activationIssues.length ? <div className="inline-alert patrol-form--wide" role="status"><p>Complete route setup before activating. Incomplete routes can be saved as Draft.</p><ul>{activationIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul></div> : null}
       {feedback ? <div className="inline-alert patrol-form--wide" role={stage === 'saving' || stage === 'refreshing' || stage === 'editing' ? 'status' : 'alert'}>{feedback}</div> : null}
       <div className="modal-actions patrol-form--wide">
-        {stage === 'editing' ? <button className="primary-action" disabled={draft.status === 'active' && (activationIssues.length > 0 || draft.stops.length === 0)} type="submit"><BadgeCheck aria-hidden="true" size={18} />Save route version</button> : null}
+        {stage === 'editing' && (deleting
+          ? <button className="danger-primary" disabled={blocked} type="submit">Confirm Delete Route</button>
+          : <button className="primary-action" disabled={blocked} type="submit"><BadgeCheck aria-hidden="true" size={18} />{restoring ? 'Restore route' : 'Save route version'}</button>)}
         {stage === 'uncertain' ? <button className="primary-action" onClick={() => void save()} type="button">Retry same save</button> : null}
         {stage === 'refresh-needed' ? <><button className="primary-action" onClick={() => { if (!running.current) { running.current = true; void verifySaved().finally(() => { running.current = false }) } }} type="button">Refresh saved route</button><button className="secondary-button" onClick={() => void loadLatest()} type="button">Review latest route</button></> : null}
         {stage === 'conflict' ? <button className="primary-action" onClick={() => void loadLatest()} type="button">Load latest route for review</button> : null}
@@ -482,6 +523,8 @@ export function PatrolPage() {
   const [pageSize, setPageSize] = useState<(typeof pageSizes)[number]>(10)
   const [hitTarget, setHitTargetValue] = useState<{ assignment: PatrolAssignment, obligation: PatrolObligation | PatrolMakeupObligation | null } | null>(null)
   const [routeTarget, setRouteTargetValue] = useState<PatrolRoute | null | undefined>(undefined)
+  const [deletingRoute, setDeletingRoute] = useState(false)
+  const [showArchived, setShowArchived] = useState(false)
   const [routeOwnerId, setRouteOwnerId] = useState<string | null>(null)
   const [routeNotice, setRouteNotice] = useState('')
   const setHitTarget = (target: typeof hitTarget) => {
@@ -503,7 +546,9 @@ export function PatrolPage() {
   const [makeupReason, setMakeupReason] = useState('Missed patrol hit assigned for documented makeup completion.')
 
   const workspaceQuery = useQuery({ queryKey: ['patrol-workspace'], queryFn: getPatrolWorkspace, enabled: isSupabaseConfigured })
-  const setRouteTarget = (target: PatrolRoute | null | undefined) => {
+  const setRouteTarget = (target: PatrolRoute | null | undefined, deleting = false) => {
+    setDeletingRoute(deleting)
+    if (target !== undefined) setRouteNotice('')
     setRouteOwnerId(workspaceQuery.data?.actor.employeeId ?? null)
     setRouteTargetValue(target)
   }
@@ -550,7 +595,7 @@ export function PatrolPage() {
   }), [operationNow, term, workspace?.assignments])
   const ownAssignments = filteredAssignments.filter((assignment) => assignment.employeeId === workspace?.actor.employeeId)
   const operationsAssignments = filteredAssignments.filter((assignment) => operationStatus === 'all' || getPatrolOperationState(assignment, operationNow) === operationStatus)
-  const filteredRoutes = (workspace?.routes ?? []).filter((route) => !term || `${route.name} ${route.code} ${route.status} ${route.stops.map((stop) => stop.locationLabel).join(' ')}`.toLowerCase().includes(term))
+  const filteredRoutes = (workspace?.routes ?? []).filter((route) => (route.status === 'archived') === showArchived && (!term || `${route.name} ${route.code} ${route.status} ${route.stops.map((stop) => stop.locationLabel).join(' ')}`.toLowerCase().includes(term)))
   const currentItems = tab === 'routes' ? filteredRoutes : tab === 'my-patrol' ? ownAssignments : operationsAssignments
   const visibleItems = currentItems.slice((page - 1) * pageSize, page * pageSize)
 
@@ -570,7 +615,7 @@ export function PatrolPage() {
   const missed = allObligations.filter((item) => item.status === 'missed').length
   const activeAssignments = workspace.assignments.filter((assignment) => assignment.status === 'active').length
   const selectedLinkCandidate = findPatrolScheduleCandidate(workspace.scheduleCandidates, linkCandidate)
-  const selectedLinkRoute = workspace.routes.find((route) => route.id === linkRouteId)
+  const selectedLinkRoute = workspace.routes.find((route) => route.id === linkRouteId && route.status === 'active')
   const existingCandidateAssignments = selectedLinkCandidate ? workspace.assignments.filter((assignment) => assignment.shiftId === selectedLinkCandidate.shiftId && assignment.employeeId === selectedLinkCandidate.employeeId) : []
   const needsRouteReconciliation = existingCandidateAssignments.some((assignment) => assignment.routeId === selectedLinkRoute?.id && assignment.routeVersionId !== selectedLinkRoute.versionId)
 
@@ -624,7 +669,7 @@ export function PatrolPage() {
       {tab === 'routes' ? <button className="primary-action" onClick={() => setRouteTarget(null)} type="button"><Plus aria-hidden="true" size={18} />Build route</button> : null}
     </section> : null}
 
-    {tab === 'routes' && workspace.actor.canManageRoutes ? (visibleItems as PatrolRoute[]).map((route) => <RouteSetupNotice key={route.id} locations={workspace.locations} route={route} />) : null}
+    {tab === 'routes' && !showArchived && workspace.actor.canManageRoutes ? (visibleItems as PatrolRoute[]).map((route) => <RouteSetupNotice key={route.id} locations={workspace.locations} route={route} />) : null}
 
     {tab === 'my-patrol' && ownAssignments.some((assignment) => assignment.continuityStatus === 'review_required') ? <div className="inline-alert" role="status"><strong>Patrol schedule changes need review</strong><p>Existing work stays visible. Operations must confirm these changed connections before new hits are recorded:</p><ul>{ownAssignments.filter((assignment) => assignment.continuityStatus === 'review_required').map((assignment) => <li key={assignment.id}>{assignment.routeName} · {formatPatrolDateTime(assignment.startsAt, assignment.timeZone)}</li>)}</ul></div> : null}
     {tab === 'my-patrol' ? <section className="patrol-assignment-list">
@@ -654,7 +699,7 @@ export function PatrolPage() {
       </section> : null}
       {workspace.actor.canManageAssignments ? <FloatingPatrolProperties key={workspace.actor.employeeId} workspace={workspace} /> : null}
       {workspace.actor.canManageAssignments ? <section className="operations-panel patrol-link-panel"><div className="patrol-section-heading"><div><p className="eyebrow">Scheduled route only</p><h2>Connect route to published shift</h2><p>Use this for a preplanned route with assigned stops. The employee and times come from the published schedule. Use Floating patrol properties above for locations Dispatch can change during a shift.</p></div></div>
-        <form className="patrol-link-form" onSubmit={(event) => { event.preventDefault(); if (!needsRouteReconciliation) linkMutation.mutate() }}><label><span>Active route</span><select onChange={(event) => { setLinkRouteId(event.target.value); linkMutation.reset() }} required value={linkRouteId}><option value="">Choose route</option>{workspace.routes.filter((route) => route.status === 'active').map((route) => <option key={route.id} value={route.id}>{route.name}</option>)}</select></label><label><span>Published assigned shift</span><select onChange={(event) => { setLinkCandidate(event.target.value); linkMutation.reset() }} required value={linkCandidate}><option value="">Choose shift and employee</option>{workspace.scheduleCandidates.map((candidate) => { const value = patrolScheduleCandidateValue(candidate); return <option key={value} value={value}>{candidate.employeeName} · {candidate.siteName ?? candidate.postName ?? 'Scheduled shift'} · {formatPatrolDateTime(candidate.startsAt, candidate.timeZone)}</option> })}</select></label><button className="primary-action" disabled={linkMutation.isPending || !linkRouteId || !linkCandidate || needsRouteReconciliation} type="submit">{linkMutation.isPending ? 'Connecting...' : 'Connect patrol'}</button></form>
+        <form className="patrol-link-form" onSubmit={(event) => { event.preventDefault(); if (selectedLinkRoute && !needsRouteReconciliation) linkMutation.mutate() }}><label><span>Active route</span><select onChange={(event) => { setLinkRouteId(event.target.value); linkMutation.reset() }} required value={linkRouteId}><option value="">Choose route</option>{workspace.routes.filter((route) => route.status === 'active').map((route) => <option key={route.id} value={route.id}>{route.name}</option>)}</select></label><label><span>Published assigned shift</span><select onChange={(event) => { setLinkCandidate(event.target.value); linkMutation.reset() }} required value={linkCandidate}><option value="">Choose shift and employee</option>{workspace.scheduleCandidates.map((candidate) => { const value = patrolScheduleCandidateValue(candidate); return <option key={value} value={value}>{candidate.employeeName} · {candidate.siteName ?? candidate.postName ?? 'Scheduled shift'} · {formatPatrolDateTime(candidate.startsAt, candidate.timeZone)}</option> })}</select></label><button className="primary-action" disabled={linkMutation.isPending || !selectedLinkRoute || !linkCandidate || needsRouteReconciliation} type="submit">{linkMutation.isPending ? 'Connecting...' : 'Connect patrol'}</button></form>
         {selectedLinkRoute && workspace.actor.canManageRoutes ? <RouteSetupNotice locations={workspace.locations} route={selectedLinkRoute} /> : null}
         {selectedLinkCandidate && !existingCandidateAssignments.length ? <div className="inline-alert" role="status"><strong>No patrol route is connected to this employee and shift.</strong><p>{selectedLinkCandidate.employeeName} has a published schedule assignment, but that alone does not supply a patrol property list. Confirm the appropriate route, then connect it to this exact employee and shift. Unchanged schedule revisions retain verified connections; changed or unverified assignments need review. Do not grant broader site access to work around a missing route.</p></div> : null}
         {existingCandidateAssignments.length ? <div className="inline-alert" role="status"><p>Existing patrol links for this employee and shift:</p><ul>{existingCandidateAssignments.map((assignment) => <li key={assignment.id}>{assignment.routeName} · {statusLabel(assignment.status)} · Version reference: {assignment.routeVersionId}</li>)}</ul><p>Saving a new route version does not replace these links or combine their properties.</p></div> : null}
@@ -665,7 +710,24 @@ export function PatrolPage() {
       <PatrolMakeupPanel key={`makeup-${workspace.actor.employeeId}`} recent={makeupQueue.recent} older={makeupQueue.older} workspace={workspace} onAssign={(id) => { setMakeupTarget(id); setMakeupAssignment('') }} />
     </> : null}
 
-    {tab === 'routes' && workspace.actor.canManageRoutes ? <>{readinessQuery.data ? <section className={`operations-panel patrol-readiness ${readinessQuery.data.readyForBroadRelease ? 'patrol-readiness--ready' : ''}`}><div className="patrol-section-heading"><div><p className="eyebrow">Field release</p><h2>{readinessQuery.data.readyForBroadRelease ? 'Patrol release checks are ready' : 'Complete these checks before broad release'}</h2><p>This live checklist is derived from canonical clients, sites, routes, assignments, and stored field evidence.</p></div><button className="secondary-button" disabled={readinessQuery.isFetching} onClick={() => void readinessQuery.refetch()} type="button">Refresh checks</button></div><div className="patrol-readiness__checks">{readinessQuery.data.checks.map((check) => <article className={`patrol-readiness__check patrol-readiness__check--${check.state}`} key={check.code}>{check.state === 'ready' ? <CheckCircle2 aria-hidden="true" size={20} /> : <AlertTriangle aria-hidden="true" size={20} />}<div><strong>{check.label}</strong><span>{check.detail}</span><small>{check.action}</small></div></article>)}</div></section> : readinessQuery.isError ? <div className="inline-alert" role="alert">{readinessQuery.error.message}</div> : <p role="status">Loading field-release checks…</p>}<section className="operations-panel patrol-route-library"><div className="patrol-section-heading"><div><p className="eyebrow">Versioned configuration</p><h2>Routes & requirements</h2><p>Only the current version is editable. Prior versions remain attached to historical assignments.</p></div></div>{(visibleItems as PatrolRoute[]).map((route) => <article className="patrol-route-row" key={route.id}><div><strong>{route.name}</strong><span>{route.code} · Version {route.versionNumber} · {route.timeZone.replace('America/', '')}</span></div><span className={`patrol-status patrol-status--${route.status}`}>{statusLabel(route.status)}</span><div><strong>{route.stops.length}</strong><span>stops</span></div><div><strong>{route.stops.reduce((total, stop) => total + stop.requirements.filter((item) => item.status === 'active').reduce((sum, item) => sum + item.requiredHits, 0), 0)}</strong><span>weekly configured hits</span></div><button className="secondary-button" onClick={() => setRouteTarget(route)} type="button">Edit route</button></article>)}{visibleItems.length === 0 ? <p className="patrol-empty-inline">No routes match this search.</p> : null}<Pagination page={page} pageSize={pageSize} setPage={setPage} total={filteredRoutes.length} /></section></> : null}
+    {tab === 'routes' && workspace.actor.canManageRoutes ? <>{readinessQuery.data ? <section className={`operations-panel patrol-readiness ${readinessQuery.data.readyForBroadRelease ? 'patrol-readiness--ready' : ''}`}><div className="patrol-section-heading"><div><p className="eyebrow">Field release</p><h2>{readinessQuery.data.readyForBroadRelease ? 'Patrol release checks are ready' : 'Complete these checks before broad release'}</h2><p>This live checklist is derived from canonical clients, sites, routes, assignments, and stored field evidence.</p></div><button className="secondary-button" disabled={readinessQuery.isFetching} onClick={() => void readinessQuery.refetch()} type="button">Refresh checks</button></div><div className="patrol-readiness__checks">{readinessQuery.data.checks.map((check) => <article className={`patrol-readiness__check patrol-readiness__check--${check.state}`} key={check.code}>{check.state === 'ready' ? <CheckCircle2 aria-hidden="true" size={20} /> : <AlertTriangle aria-hidden="true" size={20} />}<div><strong>{check.label}</strong><span>{check.detail}</span><small>{check.action}</small></div></article>)}</div></section> : readinessQuery.isError ? <div className="inline-alert" role="alert">{readinessQuery.error.message}</div> : <p role="status">Loading field-release checks…</p>}
+      <section className="operations-panel patrol-route-library"><div className="patrol-section-heading"><div><p className="eyebrow">Versioned configuration</p><h2>{showArchived ? 'Archived routes' : 'Routes & requirements'}</h2><p>Only the current version is editable. Prior versions remain attached to historical assignments.</p></div>
+          <button className="secondary-button" type="button" onClick={() => { setShowArchived(!showArchived); setSearch(''); setPage(1) }}>{showArchived ? 'Current routes' : 'Archived routes'}</button>
+        </div>
+        {(visibleItems as PatrolRoute[]).map((route) => <article className="patrol-route-row" key={route.id}>
+          <div><strong>{route.name}</strong><span>{route.code} · Version {route.versionNumber} · {route.timeZone.replace('America/', '')}</span></div>
+          <span className={`patrol-status patrol-status--${route.status}`}>{statusLabel(route.status)}</span>
+          <div><strong>{route.stops.length}</strong><span>stops</span></div>
+          <div><strong>{route.stops.reduce((total, stop) => total + stop.requirements.filter((item) => item.status === 'active').reduce((sum, item) => sum + item.requiredHits, 0), 0)}</strong><span>weekly configured hits</span></div>
+          <div className="patrol-route-actions">
+            <button className="secondary-button" onClick={() => setRouteTarget(route)} type="button">{showArchived ? 'Edit and restore' : 'Edit route'}</button>
+            {!showArchived ? <button className="secondary-button danger-button" onClick={() => setRouteTarget(route, true)} type="button">Delete Route</button> : null}
+          </div>
+        </article>)}
+        {visibleItems.length === 0 ? <p className="patrol-empty-inline">{term ? 'No routes match this search.' : showArchived ? 'No archived routes.' : 'No current routes.'}</p> : null}
+        <Pagination page={page} pageSize={pageSize} setPage={setPage} total={filteredRoutes.length} />
+      </section>
+    </> : null}
 
     {tab === 'recovery' && workspace.actor.canManageAssignments ? <VacancyPatrolRecoveryWorkspace /> : null}
 
@@ -679,7 +741,14 @@ export function PatrolPage() {
         <div className="modal-actions"><button className="primary-action" type="submit" disabled={continuityMutation.isPending || continuityReviewReason.trim().length < 8 || Boolean(continuityTarget.targetShiftId && !continuityEmployeeId)}>{continuityMutation.isPending ? 'Confirming...' : continuityTarget.targetShiftId ? 'Confirm patrol reconnection' : 'Close unworked patrol'}</button><button className="secondary-button" type="button" disabled={continuityMutation.isPending} onClick={() => setContinuityTarget(null)}>Cancel</button></div>
       </form>
     </ModalDialog> : null}
-    {routeTarget !== undefined && routeOwnerId === workspace.actor.employeeId && workspace.actor.canManageRoutes ? <RouteEditor locations={workspace.locations} onClose={() => setRouteTarget(undefined)} onSaved={() => setRouteNotice('Route version saved and verified. Existing assignments and historical patrol records were not changed.')} route={routeTarget} /> : null}
+    {routeTarget !== undefined && routeOwnerId === workspace.actor.employeeId && workspace.actor.canManageRoutes ? <RouteEditor deleting={deletingRoute} workspace={workspace} onClose={() => setRouteTarget(undefined)} onSaved={(saved) => {
+      if (saved.id === linkRouteId) { setLinkRouteId(''); linkMutation.reset() }
+      if (deletingRoute || showArchived) { setPage(1); setSearch(''); setShowArchived(false) }
+      setRouteNotice(saved.status === 'archived'
+        ? 'Route archived and verified. Existing assignments and reports are unchanged. Select Archived routes to restore it.'
+        : 'Route version saved and verified. Existing assignments and historical patrol records were not changed.')
+      void queryClient.invalidateQueries({ queryKey: ['patrol-release-readiness'] })
+    }} route={routeTarget} /> : null}
     {makeupTarget ? <ModalDialog busy={makeupMutation.isPending} description="Makeup work remains separate from the original missed requirement and does not rewrite compliance history." onClose={() => setMakeupTarget(null)} title="Assign makeup patrol hit"><form className="patrol-form" onSubmit={(event: FormEvent) => { event.preventDefault(); makeupMutation.mutate() }}><label className="patrol-form--wide"><span>Current or upcoming assignment on the same route</span><select onChange={(event) => setMakeupAssignment(event.target.value)} required value={makeupAssignment}><option value="">Choose assignment</option>{makeupEligibleAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>{assignment.employeeName} · {assignment.routeName} · {assignment.serviceDate}</option>)}</select><small>{makeupEligibleAssignments.length ? 'The guard will see a Complete Makeup action in My Patrol.' : 'Connect this route to a current or upcoming assigned shift before assigning makeup work.'}</small></label><label className="patrol-form--wide"><span>Reason</span><textarea minLength={5} onChange={(event) => setMakeupReason(event.target.value)} required rows={3} value={makeupReason} /></label>{makeupMutation.isError ? <div className="inline-alert patrol-form--wide" role="alert">{makeupMutation.error.message}</div> : null}<div className="modal-actions patrol-form--wide"><button className="primary-action" disabled={makeupMutation.isPending || makeupEligibleAssignments.length === 0} type="submit">Assign makeup</button><button className="secondary-button" onClick={() => setMakeupTarget(null)} type="button">Cancel</button></div></form></ModalDialog> : null}
   </div>
 }

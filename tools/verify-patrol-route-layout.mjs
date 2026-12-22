@@ -9,7 +9,7 @@ await mkdir(output, { recursive: true })
 const browser = await chromium.launch()
 const results = []
 try {
-  for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
+  for (const width of [390, 1280, 1440]) for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width, height: 1000 } })
     const page = await context.newPage()
     const errors = [], external = []
@@ -46,6 +46,28 @@ try {
     assert.equal(payload.stops[0].requirements.length, 1)
     assert.match(payload.idempotencyKey, /^[a-f0-9-]{36}$/i)
     assert.equal(payload.expectedVersionId, null)
+    const deleteRoute = page.getByRole('button', { name: 'Delete Route', exact: true })
+    await deleteRoute.click()
+    const confirm = dialog.getByRole('button', { name: 'Confirm Delete Route' })
+    assert(await confirm.isDisabled())
+    await dialog.getByLabel(/Type “Sample route”/).fill('Sample route')
+    await dialog.getByLabel(/Reason for deleting/).fill('Remove the sample route from assignment options')
+    assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1 && element.getBoundingClientRect().right <= innerWidth + 1))
+    await page.screenshot({ path: resolve(output, `archive-${width}-${theme}.png`) })
+    await confirm.click()
+    await page.getByText(/Route archived and verified/).waitFor()
+    const archived = JSON.parse(await page.locator('body').getAttribute('data-saved-route'))
+    assert.equal(archived.status, 'archived')
+    assert.deepEqual(archived.stops, payload.stops)
+    assert.equal(await deleteRoute.count(), 0)
+    await page.getByRole('button', { name: 'Archived routes' }).click()
+    await page.getByRole('button', { name: 'Edit and restore' }).click()
+    assert.equal(await dialog.getByLabel('Route status').inputValue(), 'draft')
+    await dialog.getByLabel('Change reason').fill('Return sample route for review')
+    await dialog.getByRole('button', { name: 'Restore route' }).click()
+    await page.getByText(/Route version saved and verified/).waitFor()
+    await deleteRoute.waitFor()
+    assert.equal(await page.locator('body').getAttribute('data-fixture-mutation-count'), '3')
     assert.deepEqual(errors, [])
     assert.deepEqual(external, [])
     results.push({ width, theme, passed: true, geometry, siteOnlySaveVerified: true })
@@ -85,7 +107,7 @@ try {
     results.push({ width, theme, tab, scenario: 'readiness', passed: true, geometry, mutationCount: 0 })
     await context.close()
   }
-  for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {
+  for (const width of [390, 1280, 1440]) for (const theme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width, height: 1000 } })
     const page = await context.newPage()
     const errors = [], external = []
@@ -103,11 +125,14 @@ try {
     await property.focus()
     await page.keyboard.press('Space')
     assert(await property.isChecked())
+    const courtHits = page.getByRole('textbox', { name: /Report hits for Sample Court/ })
+    await courtHits.fill('6')
     await page.getByRole('searchbox', { name: 'Find a property' }).fill('Gardens')
     assert.equal(await property.count(), 0)
     await page.getByRole('checkbox', { name: /Sample Gardens/ }).check()
     await page.getByRole('searchbox', { name: 'Find a property' }).fill('')
     assert(await property.isChecked())
+    assert.equal(await courtHits.inputValue(), '6')
     await page.getByLabel('Reason for changing this assignment').fill('Approved properties for overnight dispatch coverage')
     const form = page.getByRole('group', { name: 'Properties Dispatch can send this guard to' })
     const geometry = await form.evaluate(element => ({ width: element.clientWidth, scroll: element.scrollWidth, left: element.getBoundingClientRect().left, right: element.getBoundingClientRect().right, viewport: innerWidth }))
@@ -117,6 +142,7 @@ try {
     assert.deepEqual(JSON.parse(await page.locator('body').getAttribute('data-fixture-floating-request')), {
       shiftId: '10000000-0000-4000-8000-000000000062', employeeId: '10000000-0000-4000-8000-000000000060', revision: null,
       siteIds: ['10000000-0000-4000-8000-000000000010', '10000000-0000-4000-8000-000000000011'],
+      postRevision: null, hitCounts: { '10000000-0000-4000-8000-000000000010': 6 },
       reason: 'Approved properties for overnight dispatch coverage',
     })
     assert.equal(await page.locator('body').getAttribute('data-fixture-mutation-count'), '1')
@@ -126,6 +152,7 @@ try {
     const postId = '10000000-0000-4000-8000-000000000021'
     await page.getByRole('combobox', { name: 'Scheduling post', exact: true }).selectOption(postId)
     await page.getByRole('checkbox', { name: /Sample Court/ }).check()
+    await courtHits.fill('3')
     await page.getByLabel('Reason for changing this post’s list').fill('Approved recurring dispatch locations for this post')
     const saveList = page.getByRole('button', { name: 'Save reusable list' })
     assert.equal(await saveList.isEnabled(), false)
@@ -136,6 +163,7 @@ try {
     await page.getByText(/Verified\. This post now has a reusable list/).waitFor()
     assert.deepEqual(JSON.parse(await page.locator('body').getAttribute('data-fixture-floating-post-request')), {
       postId, revision: null, siteIds: ['10000000-0000-4000-8000-000000000010'],
+      hitCounts: { '10000000-0000-4000-8000-000000000010': 3 },
       reason: 'Approved recurring dispatch locations for this post',
     })
     assert.equal(await page.locator('body').getAttribute('data-fixture-mutation-count'), '2')

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   formatPatrolDateTime, getFloatingPatrolPostScope, getFloatingPatrolScope, saveFloatingPatrolPostScope,
-  saveFloatingPatrolScope, type FloatingPatrolPostScope, type FloatingPatrolScope,
+  saveFloatingPatrolScope, type FloatingChange, type FloatingPatrolPostScope, type FloatingPatrolScope,
   type PatrolScheduleCandidate, type PatrolWorkspace,
 } from '../data/patrol'
 import { findPatrolScheduleCandidate, patrolScheduleCandidateValue } from '../patrolOperations'
@@ -10,9 +10,21 @@ import { findPatrolScheduleCandidate, patrolScheduleCandidateValue } from '../pa
 type PolicyPost = { id: string; label: string }
 type PropertyTarget = { assignment: PatrolScheduleCandidate; post?: never } | { post: PolicyPost; assignment?: never }
 type SavedProperties = FloatingPatrolScope | FloatingPatrolPostScope
+type PropertyEdit = { source: SavedProperties; ids: string[]; counts: Record<string, string>; reviewed: boolean }
 
 function sameProperties(saved: string[], selected: string[]) {
   return saved.length === selected.length && selected.every((id) => saved.includes(id))
+}
+
+function sameCounts(saved: SavedProperties['hitCounts'], selected: SavedProperties['hitCounts']) {
+  return Object.keys(saved).length === Object.keys(selected).length
+    && Object.entries(selected).every(([id, hits]) => saved[id] === hits)
+}
+
+function matchesUpdate(scope: SavedProperties, update: FloatingChange) {
+  return scope.revision === (update.revision ?? 0) + 1 && scope.active === Boolean(update.siteIds.length)
+    && sameProperties(scope.siteIds, update.siteIds) && sameProperties(scope.approvedSiteIds, update.siteIds)
+    && sameCounts(scope.hitCounts, update.hitCounts)
 }
 
 function PropertyEditor({
@@ -27,7 +39,7 @@ function PropertyEditor({
     : ['floating-patrol-properties', actorId, target.assignment.shiftId, target.assignment.employeeId] as const
   const loadScope = (): Promise<SavedProperties> => target.post ? getFloatingPatrolPostScope(target.post.id) : getFloatingPatrolScope(target.assignment)
   const scopeQuery = useQuery({ queryKey, queryFn: loadScope, retry: false, staleTime: 0, refetchOnWindowFocus: false })
-  const [edit, setEdit] = useState<{ revision: number | null; ids: string[] } | null>(null)
+  const [edit, setEdit] = useState<PropertyEdit | null>(null)
   const [search, setSearch] = useState('')
   const [reason, setReason] = useState('')
   const [confirmed, setConfirmed] = useState(false)
@@ -38,13 +50,13 @@ function PropertyEditor({
     .sort((left, right) => left.siteName.localeCompare(right.siteName)), [options])
   const save = useMutation({
     retry: false,
-    mutationFn: async ({ revision, ids, reason: submittedReason }: NonNullable<typeof edit> & { reason: string }) => {
+    mutationFn: async ({ update, postRevision }: { update: FloatingChange; postRevision: number | null }) => {
       let saved: SavedProperties | undefined
       let writeError: unknown
       try {
         saved = target.post
-          ? await saveFloatingPatrolPostScope(target.post.id, ids, revision, submittedReason)
-          : await saveFloatingPatrolScope(target.assignment, ids, revision, submittedReason)
+          ? await saveFloatingPatrolPostScope(target.post.id, update)
+          : await saveFloatingPatrolScope(target.assignment, { ...update, postRevision })
       } catch (error) {
         writeError = error
       }
@@ -54,10 +66,8 @@ function PropertyEditor({
       } catch {
         throw new Error('The result could not be verified. Reload the saved list before making another change.')
       }
-      if (verified.revision !== (revision ?? 0) + 1 || (saved && saved.revision !== verified.revision)
-          || verified.active !== Boolean(ids.length) || !sameProperties(verified.siteIds, ids)
-          || !sameProperties(verified.approvedSiteIds, ids)) {
-        throw writeError instanceof Error ? writeError : new Error('The saved list did not match this request. Reload and review the current list.')
+      if (!matchesUpdate(verified, update) || (saved && !matchesUpdate(saved, update))) {
+        throw writeError instanceof Error ? writeError : new Error('The saved properties or report hits did not match this request. Reload and review the current list.')
       }
       return verified
     },
@@ -87,16 +97,24 @@ function PropertyEditor({
   const inherited = !postPolicy && current.revision === null && current.active && current.siteIds.length > 0
   const baseline = inherited ? current.siteIds : current.approvedSiteIds
   const ids = edit?.ids ?? baseline
+  const counts = edit?.counts ?? Object.fromEntries(Object.entries(current.hitCounts).map(([id, hits]) => [id, String(hits)]))
+  const invalid = ids.filter((id) => counts[id] && (!/^\d{1,2}$/.test(counts[id]) || Number(counts[id]) < 1 || Number(counts[id]) > 48))
+  const hitCounts = Object.fromEntries(ids.filter((id) => counts[id]).map((id) => [id, Number(counts[id])]))
   const term = search.trim().toLowerCase()
   const visible = available.filter((location) => `${location.siteName} ${location.siteCode ?? ''} ${location.clientName ?? ''} ${location.city ?? ''}`.toLowerCase().includes(term))
   const unavailable = ids.filter((id) => !available.some((location) => location.siteId === id))
-  const stale = Boolean(edit && edit.revision !== current.revision)
-  const changed = Boolean(edit && (!sameProperties(baseline, ids) || !sameProperties(current.siteIds, ids)))
+  const stale = Boolean(edit && (edit.source.revision !== current.revision
+    || ('postRevision' in edit.source && 'postRevision' in current && edit.source.postRevision !== current.postRevision)
+    || !sameProperties(edit.source.siteIds, current.siteIds) || !sameCounts(edit.source.hitCounts, current.hitCounts)))
+  const changed = Boolean(edit && (!sameProperties(baseline, ids) || !sameProperties(current.siteIds, ids)
+    || !sameCounts(current.hitCounts, hitCounts) || invalid.length))
+  const needsReview = !edit?.reviewed && ids.some((id) => current.approvedSiteIds.includes(id) && !current.siteIds.includes(id))
   const lock = save.isPending || scopeQuery.isFetching
-  const canSave = Boolean(edit && !lock && !stale && changed && !unavailable.length && ids.length <= 100
+  const canSave = Boolean(edit && !lock && !stale && changed && !needsReview && !invalid.length && !unavailable.length && ids.length <= 100
     && reason.trim().length >= 8 && (!postPolicy || confirmed) && !save.isError && !scopeQuery.isError)
-  const change = (next: string[]) => {
-    setEdit({ revision: edit ? edit.revision : current.revision, ids: next })
+  const change = (next: string[], values = counts, reviewed = false) => {
+    const nextCounts = Object.fromEntries(next.filter((id) => values[id]).map((id) => [id, values[id]]))
+    setEdit({ source: edit?.source ?? current, ids: next, counts: nextCounts, reviewed })
     setNotice('')
     setConfirmed(false)
   }
@@ -109,20 +127,37 @@ function PropertyEditor({
     if (!edit || inFlight.current || !canSave) return
     inFlight.current = true
     setBusy(true)
-    save.mutate({ ...edit, reason })
+    save.mutate({
+      update: { siteIds: ids, revision: edit.source.revision, reason, hitCounts },
+      postRevision: 'postRevision' in edit.source ? edit.source.postRevision : null,
+    })
   }}>
     <fieldset className="patrol-form patrol-form--wide patrol-route-fields" disabled={lock || save.isError || stale || scopeQuery.isError}>
       <legend>{postPolicy ? 'Properties Dispatch can use for this post' : 'Properties Dispatch can send this guard to'}</legend>
-      {inherited ? <div className="inline-alert patrol-form--wide" role="status"><p>This shift uses the post’s reusable property list. Saving here changes only this shift and employee.</p><button className="secondary-button" type="button" onClick={() => change([])}>Block inherited access for this shift</button></div> : null}
+      {inherited ? <div className="inline-alert patrol-form--wide" role="status"><p>This shift uses the post’s reusable properties and report hits. Saving here replaces those defaults for this employee and shift only.</p><button className="secondary-button" type="button" onClick={() => change([])}>Block inherited access for this shift</button></div> : null}
       <label className="patrol-form--wide"><span>Find a property</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
       <p className="patrol-form--wide" role="status">{ids.length} selected{current.active ? ` · ${current.siteIds.length} ${postPolicy ? 'approved for this post' : 'currently available to the guard'}` : ' · no active list'}</p>
-      {visible.map((location) => <label key={location.siteId} className="patrol-check"><input type="checkbox" checked={ids.includes(location.siteId)} onChange={(event) => {
-          change(event.target.checked ? [...ids, location.siteId] : ids.filter((id) => id !== location.siteId))
-        }} /><span><strong>{location.siteName}</strong>{location.clientName && location.clientName !== location.siteName ? ` · ${location.clientName}` : ''} {location.siteCode ? `(${location.siteCode})` : ''}</span></label>)}
+      <p className="patrol-form--wide">Report hits per property (optional): enter a whole number from 1 to 48, or leave blank to use the site default.</p>
+      {visible.map(({ siteId, siteName, siteCode, clientName }) => {
+        const selected = ids.includes(siteId)
+        return <div className="patrol-floating-property" key={siteId}>
+          <label className="patrol-check"><input type="checkbox" checked={selected} onChange={(event) => {
+            change(event.target.checked ? [...ids, siteId] : ids.filter((id) => id !== siteId))
+          }} /><span><strong>{siteName}</strong>{clientName && clientName !== siteName ? ` · ${clientName}` : ''} {siteCode ? `(${siteCode})` : ''}</span></label>
+          {selected && (current.managedSiteIds.includes(siteId)
+            ? <span>Fixed half-hour schedule</span>
+            : <label><span>Report hits</span>
+                <input type="text" aria-label={`Report hits for ${siteName}${siteCode ? ` (${siteCode})` : ''}`}
+                  aria-invalid={invalid.includes(siteId)} inputMode="numeric" placeholder="Site default"
+                  value={counts[siteId] ?? ''} onChange={(event) => change(ids, { ...counts, [siteId]: event.target.value })} />
+              </label>)}
+        </div>
+      })}
       {!visible.length ? <p className="patrol-form--wide">No matching properties.</p> : null}
       {ids.length > 100 ? <p className="patrol-form--wide" role="alert">Select no more than 100 properties.</p> : null}
+      {invalid.length ? <p className="patrol-form--wide" role="alert">Enter whole numbers from 1 to 48 or leave report hits blank. Check: {available.filter((site) => invalid.includes(site.siteId)).map((site) => site.siteName).join(', ')}.</p> : null}
       {unavailable.length ? <p className="patrol-form--wide" role="status">Some previously approved properties are no longer available in this catalog. <button className="secondary-button" type="button" onClick={() => change(ids.filter((id) => !unavailable.includes(id)))}>Remove unavailable properties from this selection</button></p> : null}
-      {current.approvedSiteIds.length > current.siteIds.length ? <div className="patrol-form--wide" role="status"><p>Some saved properties are blocked. Review their current client links before approving again.</p>{!edit && !unavailable.length ? <button className="secondary-button" onClick={() => change(current.approvedSiteIds)} type="button">Review saved selection for reapproval</button> : null}</div> : null}
+      {needsReview ? <div className="patrol-form--wide" role="status"><p>Some saved properties are blocked. Review their current client links before approving again, or deselect them.</p>{!unavailable.length ? <button className="secondary-button" onClick={() => change(ids, counts, true)} type="button">Review saved selection for reapproval</button> : null}</div> : null}
       {changed ? <label className="patrol-form--wide"><span>{postPolicy ? 'Reason for changing this post’s list' : 'Reason for changing this assignment'}</span><input value={reason} required minLength={8} maxLength={500} onChange={(event) => setReason(event.target.value)} /></label> : null}
       {postPolicy && changed ? <label className="patrol-form--wide patrol-check"><input type="checkbox" checked={confirmed} required onChange={(event) => setConfirmed(event.target.checked)} /><span>I confirm this change applies to eligible published shifts at this post, not just one employee.</span></label> : null}
     </fieldset>

@@ -123,6 +123,28 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
     check(sql(`select has_function_privilege('${role}','${predecessor}','execute')`), 'f', 'Predecessor helper stays private')
   }
 
+  const countsMigration = read('supabase/migrations/20261222012619_floating_patrol_hit_counts.sql')
+  const countReader = 'private.floating_patrol_site_hit_count_v1(uuid,uuid,uuid)'
+  sql(`begin;\n${migrationBody(countsMigration)}\nrollback;`)
+  check(sql(`select to_regprocedure('${countReader}') is null`), 't', 'Hit-count rehearsal rolled back the new API')
+  sql(countsMigration)
+  sql(read('supabase/tests/floating_patrol_hit_counts_postflight.sql'))
+  check(protectedSnapshot(), beforeContinuity, 'Count migration leaves schedules, clocks, payroll and reports untouched')
+  const readHits = (shift, employee = guard) => `private.floating_patrol_site_hit_count_v1('${employee}','${shift}','${siteB}')`
+  const override = (revision) => `public.save_floating_patrol_scope_v2('${floatingShift}','${guard}',${uuidArray([siteB])},
+    ${revision},'Confirm explicit reporting count',jsonb_build_object('${siteB}',7),null)`
+  check(sql(`select ${readHits(floatingShift)} is null`), 't', 'Existing approvals retain their site template')
+  check(sql(context() + `select ${override(3)}->>'revision';`), '4', 'Operations can add an explicit count to a prior exact approval')
+  const activeReport = await holdTransaction(`select ${readHits(floatingShift)}`)
+  try {
+    rejected(context() + `perform ${override(4)};`, 'PT409')
+    rejected(context() + `perform public.save_floating_patrol_post_scope_v2('${postId}',${uuidArray([siteA])},1,
+      'Concurrent change cannot win',jsonb_build_object('${siteA}',3));`, 'PT409')
+  } finally { await activeReport() }
+  const activeEditor = await holdTransaction(`select pg_advisory_xact_lock(hashtextextended('patrol:route-link:${floatingShift}:${guard}',0))`)
+  try { rejected(`perform ${readHits(floatingShift)};`, 'PT409') }
+  finally { await activeEditor() }
+
   const floatingDraft = materialize()
   let successor = newShiftFor(floatingDraft, floatingShift)
   sql(`update public.sites set client_id='${clientA}' where id='${siteB}';`)
@@ -130,12 +152,15 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
   check(serviceScopes(guard, [floatingShift]), floatingRow(floatingShift, guard, []), 'Superseded assignment loses current write authority')
   check(getScope(successor).approvedSiteIds, [siteB], 'Unchanged copy preserves the approved property ID even when it is unavailable')
   check(getScope(successor).status, 'blocked', 'Approved property cannot be reused under a different client')
+  check(sql(`select ${readHits(successor)} is null;`), 't', 'Client reassignment withholds the saved count')
   check(getScope(successor, otherGuard).status, 'blocked', 'Empty exact approval stays revoked on full publication')
   check(getScope(successor, otherGuard).revision, 1, 'Revocation has an exact new generation ahead of reusable scope')
   check(authorizeScope(successor, guard, siteA), 'f', 'Exact continuity does not add a recurring property')
   sql(`update public.sites set client_id='${clientB}' where id='${siteB}';`)
   check(serviceScopes(guard, [successor]), floatingRow(successor, guard, [siteB]), 'Original client binding is effective after the original relationship is restored')
   check(authorizeScope(successor, guard, siteB), 't', 'Unchanged full publication preserves exact report authorization')
+  check(sql(`select ${readHits(successor)};`), '7', 'Full publication retains exact count for the original client')
+  check(sql(`select ${readHits(floatingShift)} is null;`), 't', 'Superseded shift has no current count')
   check(authorizeScope(floatingShift, guard, siteB), 'f', 'Retained predecessor does not authorize a new report')
 
   const findSuccessor = (previous, employee, targetSchedule = null) => sql(`select target.id from public.shifts target
@@ -151,6 +176,8 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
     successor = findSuccessor(prior, guard)
     const revokedSuccessor = findSuccessor(prior, otherGuard)
     check(getScope(successor).siteIds, [siteB], 'Employee-only publication preserves unchanged exact approval')
+    check(sql(`select ${readHits(successor)};`), '7', 'Employee-only publication retains the reviewed hit count')
+    check(sql(`select ${readHits(revokedSuccessor, otherGuard)} is null;`), 't', 'Revoked scope has no hit count')
     check(getScope(revokedSuccessor, otherGuard).status, 'blocked', 'Employee-only publication preserves explicit revocation')
     check(getScope(revokedSuccessor, otherGuard).revision, 1, 'Revocation is copied as history and continues to override recurring scope')
     check(authorizeScope(prior, guard, siteB), 'f', 'Only the current published successor authorizes a new report')
@@ -165,6 +192,11 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
   const coverageRelease = sql(`select schedule_id from public.shifts where id='${opening}';`)
   successor = findSuccessor(coverageSource, guard, coverageRelease)
   check(getScope(successor).siteIds, [siteB], 'The existing Dispatch publisher keeps the unchanged exact approval')
+  check(sql(`select ${readHits(successor)};`), '7', 'Dispatch retains the exact count')
+  check(sql(`select ${readHits(opening)} is null;`), 't', 'Separate coverage vacancy does not inherit the count')
+  check(sql(`select new_record->'hitCounts'->>'${siteB}' from private.audit_events
+    where operation='preserve_schedule_revision' and row_id='${successor}' and new_record->>'employeeId'='${guard}';`),
+  '7', 'Publication audit records the preserved hit count')
   check(authorizeScope(successor, guard, siteB), 't', 'Sygilant report authority follows the unchanged assignment through Dispatch publication')
   check(authorizeScope(successor, guard, siteA), 'f', 'Dispatch publication does not add the recurring property')
   check(authorizeScope(coverageSource, guard, siteB), 'f', 'Dispatch supersedes the former assignment without reusing it for new reports')
@@ -189,6 +221,7 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
   sql(context() + `select public.publish_employee_schedule_slice('${changedDraft}','${guard}');`)
   successor = findSuccessor(successor, guard)
   check(getScope(successor).status, 'review_required', 'Reassigning the same employee requires a new approval')
+  check(sql(`select ${readHits(successor)} is null;`), 't', 'Unreviewed replacement cannot reuse the original count')
   check(serviceScopes(guard, [successor]), floatingRow(successor, guard, []), 'Changed assignment stays blocked ahead of recurring scope')
   check(save(successor, guard, [siteB], null).revision, 1, 'Operations can approve the changed assignment explicitly')
   sql(`update public.shift_assignments set assigned_at=assigned_at+interval '1 second' where shift_id='${successor}' and employee_id='${guard}';`)

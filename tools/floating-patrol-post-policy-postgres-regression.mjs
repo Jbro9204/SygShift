@@ -32,9 +32,16 @@ const sql = [
   read('tests/floating_patrol_post_policy_fixtures.sql'),
   migration('20261121203920_floating_patrol_shift_scope.sql'),
   migration('20261124151311_floating_patrol_post_policy.sql'),
+  migration('20261127211000_floating_patrol_schedule_continuity.sql'),
+  migration('20261222012619_floating_patrol_hit_counts.sql'),
+  read('tests/floating_patrol_hit_counts_postflight.sql'),
   read('tests/floating_patrol_post_policy_checks.sql'),
+  read('tests/floating_patrol_hit_counts_checks.sql'),
+  `select jsonb_build_object('checks',count(*),'passed',coalesce(bool_and(passed is true),false),
+      'failed',coalesce(jsonb_agg(name) filter(where passed is distinct from true),'[]'::jsonb)) from results;`,
   "rollback; select to_regclass('private.floating_patrol_post_policies') is null;",
 ].join('\n')
+assert.deepEqual([...sql.matchAll(/^(begin|commit|rollback);/gimu)].map(([item]) => item.toLowerCase()), ['begin;', 'rollback;'])
 let started = false
 let priorError
 try {

@@ -133,73 +133,95 @@ export type PatrolScheduleCandidate = z.infer<typeof scheduleCandidateSchema>
 export type PatrolReleaseReadiness = z.infer<typeof patrolReadinessSchema>
 
 const floatingPatrolTargetSchema = z.object({ shiftId: z.string().uuid(), employeeId: z.string().uuid() })
+const floatingHitCountsSchema = z.record(z.string().uuid(), z.number().int().min(1).max(48))
+const floatingChangeSchema = z.object({
+  siteIds: z.array(z.string().uuid()).max(100), revision: z.number().int().positive().nullable(),
+  reason: z.string().trim().min(8).max(500), hitCounts: floatingHitCountsSchema,
+}).refine(({ hitCounts, siteIds }) => Object.keys(hitCounts).every((id) => siteIds.includes(id)),
+  'Only selected properties can have report hit counts.')
+export type FloatingChange = z.infer<typeof floatingChangeSchema>
+const postRevisionSchema = z.number().int().positive().nullable()
 const floatingPatrolScopeSchema = floatingPatrolTargetSchema.extend({
   active: z.boolean(), configured: z.boolean(), eligible: z.boolean(),
   status: z.enum(['not_configured', 'ready', 'blocked', 'review_required', 'native_route', 'ineligible', 'ended']),
   revision: z.number().int().positive().nullable(), siteIds: z.array(z.string().uuid()),
-  approvedSiteIds: z.array(z.string().uuid()),
+  approvedSiteIds: z.array(z.string().uuid()), hitCounts: floatingHitCountsSchema,
+  managedSiteIds: z.array(z.string().uuid()), postRevision: postRevisionSchema,
 })
 export type FloatingPatrolTarget = z.infer<typeof floatingPatrolTargetSchema>
 export type FloatingPatrolScope = z.infer<typeof floatingPatrolScopeSchema>
 const floatingPatrolPostScopeSchema = z.object({
   postId: z.string().uuid(), active: z.boolean(), revision: z.number().int().positive().nullable(),
-  siteIds: z.array(z.string().uuid()), approvedSiteIds: z.array(z.string().uuid()),
+  siteIds: z.array(z.string().uuid()), approvedSiteIds: z.array(z.string().uuid()), hitCounts: floatingHitCountsSchema,
+  managedSiteIds: z.array(z.string().uuid()),
 })
 export type FloatingPatrolPostScope = z.infer<typeof floatingPatrolPostScopeSchema>
 
+function validateFloatingHits(scope: FloatingPatrolScope | FloatingPatrolPostScope) {
+  const ids = 'shiftId' in scope && scope.revision === null ? scope.siteIds : scope.approvedSiteIds
+  if (Object.keys(scope.hitCounts).some((id) => !ids.includes(id) || scope.managedSiteIds.includes(id))) {
+    throw new Error('Report hits could not be verified for the approved properties. Reload the list.')
+  }
+}
+
 function parseFloatingPatrolScope(data: unknown, target: FloatingPatrolTarget) {
-  const scope = floatingPatrolScopeSchema.parse(data)
+  const result = floatingPatrolScopeSchema.safeParse(data)
+  if (!result.success) throw new Error('The shift’s properties and report hits could not be verified. Reload the list.')
+  const scope = result.data
   if (scope.shiftId !== target.shiftId || scope.employeeId !== target.employeeId) {
     throw new Error('The saved property list does not match the selected employee and shift.')
   }
+  validateFloatingHits(scope)
   return scope
 }
 
 export async function getFloatingPatrolScope(target: FloatingPatrolTarget) {
   const input = floatingPatrolTargetSchema.parse(target)
-  const { data, error } = await getSupabaseClient().rpc('get_floating_patrol_scope_v1', {
+  const { data, error } = await getSupabaseClient().rpc('get_floating_patrol_scope_v2', {
     target_shift_id: input.shiftId, target_employee_id: input.employeeId,
   })
   if (error) throw messageFromError(error, 'The approved property list could not be loaded.')
   return parseFloatingPatrolScope(data, input)
 }
 
-export async function saveFloatingPatrolScope(target: FloatingPatrolTarget, siteIds: string[], revision: number | null, reason: string) {
-  const input = floatingPatrolTargetSchema.extend({
-    siteIds: z.array(z.string().uuid()).max(100), revision: z.number().int().positive().nullable(),
-    reason: z.string().trim().min(8).max(500),
-  }).parse({ ...target, siteIds, revision, reason })
-  const { data, error } = await getSupabaseClient().rpc('save_floating_patrol_scope_v1', {
-    target_shift_id: input.shiftId, target_employee_id: input.employeeId, target_site_ids: input.siteIds,
-    target_expected_revision: input.revision, target_reason: input.reason,
+export async function saveFloatingPatrolScope(target: FloatingPatrolTarget, update: FloatingChange & { postRevision: number | null }) {
+  const input = floatingPatrolTargetSchema.parse(target)
+  const change = floatingChangeSchema.parse(update)
+  const postRevision = postRevisionSchema.parse(update.postRevision)
+  const { data, error } = await getSupabaseClient().rpc('save_floating_patrol_scope_v2', {
+    target_shift_id: input.shiftId, target_employee_id: input.employeeId, target_site_ids: change.siteIds,
+    target_expected_revision: change.revision, target_reason: change.reason, target_hit_counts: change.hitCounts,
+    target_expected_post_revision: postRevision,
   })
   if (error) throw messageFromError(error, 'The approved property list could not be saved.')
   return parseFloatingPatrolScope(data, input)
 }
 
 function parseFloatingPatrolPostScope(data: unknown, postId: string) {
-  const scope = floatingPatrolPostScopeSchema.parse(data)
+  const result = floatingPatrolPostScopeSchema.safeParse(data)
+  if (!result.success) throw new Error('The post’s properties and report hits could not be verified. Reload the list.')
+  const scope = result.data
   if (scope.postId !== postId) throw new Error('The saved property list does not match the selected scheduling post.')
+  validateFloatingHits(scope)
   return scope
 }
 
 export async function getFloatingPatrolPostScope(postId: string) {
   const id = z.string().uuid().parse(postId)
-  const { data, error } = await getSupabaseClient().rpc('get_floating_patrol_post_scope_v1', { target_post_id: id })
+  const { data, error } = await getSupabaseClient().rpc('get_floating_patrol_post_scope_v2', { target_post_id: id })
   if (error) throw messageFromError(error, 'The reusable property list could not be loaded.')
   return parseFloatingPatrolPostScope(data, id)
 }
 
-export async function saveFloatingPatrolPostScope(postId: string, siteIds: string[], revision: number | null, reason: string) {
-  const input = floatingPatrolPostScopeSchema.pick({ postId: true, revision: true }).extend({
-    siteIds: z.array(z.string().uuid()).max(100), reason: z.string().trim().min(8).max(500),
-  }).parse({ postId, siteIds, revision, reason })
-  const { data, error } = await getSupabaseClient().rpc('save_floating_patrol_post_scope_v1', {
-    target_post_id: input.postId, target_site_ids: input.siteIds,
-    target_expected_revision: input.revision, target_reason: input.reason,
+export async function saveFloatingPatrolPostScope(postId: string, update: FloatingChange) {
+  const id = z.string().uuid().parse(postId)
+  const change = floatingChangeSchema.parse(update)
+  const { data, error } = await getSupabaseClient().rpc('save_floating_patrol_post_scope_v2', {
+    target_post_id: id, target_site_ids: change.siteIds,
+    target_expected_revision: change.revision, target_reason: change.reason, target_hit_counts: change.hitCounts,
   })
   if (error) throw messageFromError(error, 'The reusable property list could not be saved.')
-  return parseFloatingPatrolPostScope(data, input.postId)
+  return parseFloatingPatrolPostScope(data, id)
 }
 
 export interface PatrolRouteInput {

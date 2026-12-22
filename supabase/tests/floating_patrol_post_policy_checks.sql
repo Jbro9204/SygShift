@@ -89,5 +89,3 @@ insert into results values
    and not has_function_privilege('anon','public.save_floating_patrol_post_scope_v1(uuid,uuid[],integer,text)','execute')
    and not has_function_privilege('service_role','public.save_floating_patrol_post_scope_v1(uuid,uuid[],integer,text)','execute')),
   ('unchanged-published-schedule-clock-payroll-and-native-records',(select state from protected_before)=(select state from protected_state));
-select jsonb_build_object('checks',count(*),'passed',coalesce(bool_and(passed is true),false),
-  'failed',coalesce(jsonb_agg(name) filter(where passed is distinct from true),'[]'::jsonb)) from results;

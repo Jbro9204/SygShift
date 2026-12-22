@@ -31,6 +31,7 @@ const workspace: PatrolWorkspace = {
 }
 const empty: FloatingPatrolScope = {
   shiftId: shift.shiftId, employeeId: shift.employeeId, siteIds: [], approvedSiteIds: [],
+  hitCounts: {}, postRevision: null, managedSiteIds: [],
   active: false, configured: false, eligible: true, status: 'not_configured', revision: null,
 }
 const approved: FloatingPatrolScope = { ...empty, active: true, configured: true, status: 'ready', revision: 1, siteIds: ['neon'], approvedSiteIds: ['neon'] }
@@ -59,7 +60,7 @@ describe('Floating patrol properties', () => {
     await user.type(screen.getByLabelText('Reason for changing this assignment'), 'Tonight’s dispatch coverage')
     await user.click(screen.getByRole('button', { name: 'Save approved properties' }))
     expect(await screen.findByText(/Verified. Have the guard refresh/)).toBeInTheDocument()
-    expect(data.save).toHaveBeenCalledExactlyOnceWith(shift, ['neon'], null, 'Tonight’s dispatch coverage')
+    expect(data.save).toHaveBeenCalledExactlyOnceWith(shift, { siteIds: ['neon'], revision: null, postRevision: null, hitCounts: {}, reason: 'Tonight’s dispatch coverage' })
     expect(data.get).toHaveBeenCalledTimes(2)
   })
 
@@ -71,6 +72,75 @@ describe('Floating patrol properties', () => {
     await user.type(screen.getByLabelText('Reason for changing this assignment'), 'Tonight’s dispatch coverage')
     await user.click(screen.getByRole('button', { name: 'Save approved properties' }))
     expect(await screen.findByText(/Verified. Have the guard refresh/)).toBeInTheDocument()
+    expect(data.save).toHaveBeenCalledTimes(1)
+  })
+
+  it('inherits post counts, overrides only the exact shift, then clears back to site defaults after reopening', async () => {
+    const inherited = { ...approved, revision: null, postRevision: 6, approvedSiteIds: [], hitCounts: { neon: 4 } }
+    const exact = { ...approved, hitCounts: { neon: 48 } }
+    const cleared = { ...approved, revision: 2 }
+    data.get.mockResolvedValueOnce(inherited).mockResolvedValue(exact)
+    data.save.mockResolvedValueOnce(exact).mockResolvedValue(cleared)
+    const user = await openEditor()
+    const input = await screen.findByRole('textbox', { name: /Report hits for Neon Local/ })
+    expect(input).toHaveValue('4')
+    await user.clear(input)
+    await user.type(input, '48')
+    await user.type(screen.getByLabelText('Reason for changing this assignment'), 'Increase overnight coverage')
+    await user.click(screen.getByRole('button', { name: 'Save approved properties' }))
+    await screen.findByText(/Verified. Have the guard refresh/)
+    expect(data.save).toHaveBeenCalledExactlyOnceWith(shift, { siteIds: ['neon'], hitCounts: { neon: 48 }, revision: null, postRevision: 6, reason: 'Increase overnight coverage' })
+    await user.click(screen.getByRole('button', { name: 'Close shift setup' }))
+    await user.click(screen.getByRole('button', { name: 'Set up floating patrol' }))
+    const reopened = await screen.findByRole('textbox', { name: /Report hits for Neon Local/ })
+    expect(reopened).toHaveValue('48')
+    data.get.mockResolvedValue(cleared)
+    await user.clear(reopened)
+    await user.type(screen.getByLabelText('Reason for changing this assignment'), 'Use the site default')
+    await user.click(screen.getByRole('button', { name: 'Save approved properties' }))
+    await screen.findByText(/Verified. Have the guard refresh/)
+    expect(data.save).toHaveBeenLastCalledWith(shift, { siteIds: ['neon'], hitCounts: {}, revision: 1, postRevision: null, reason: 'Use the site default' })
+    expect(reopened).toHaveValue('')
+    expect(data.savePost).not.toHaveBeenCalled()
+  })
+
+  it('blocks invalid or managed counts, including when search hides a property, and drops deselected counts', async () => {
+    data.get.mockResolvedValue({ ...approved, managedSiteIds: ['cherry'] })
+    const user = await openEditor()
+    const input = await screen.findByRole('textbox', { name: /Report hits for Neon Local/ })
+    await user.click(screen.getByRole('checkbox', { name: /Cherry Tree/ }))
+    expect(screen.getByText('Fixed half-hour schedule')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: /Cherry Tree/ })).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Reason for changing this assignment'), 'Dispatch update')
+    const save = screen.getByRole('button', { name: 'Save approved properties' })
+    for (const value of ['0', '49', '1.5', '1e1', '-2']) {
+      await user.clear(input)
+      await user.type(input, value)
+      expect(screen.getByRole('alert')).toHaveTextContent('Neon Local')
+      expect(save).toBeDisabled()
+    }
+    const search = screen.getByRole('searchbox', { name: 'Find a property' })
+    await user.type(search, 'Cherry')
+    expect(save).toBeDisabled()
+    await user.clear(search)
+    await user.click(screen.getByRole('checkbox', { name: /Neon Local/ }))
+    expect(save).toBeEnabled()
+    await user.click(screen.getByRole('checkbox', { name: /Neon Local/ }))
+    expect(screen.getByRole('textbox', { name: /Report hits for Neon Local/ })).toHaveValue('')
+    expect(data.save).not.toHaveBeenCalled()
+  })
+
+  it('rejects a count mismatch even if the properties and revision match, then reloads without rewriting', async () => {
+    const other = { ...approved, revision: 2, hitCounts: { neon: 2 } }
+    data.get.mockResolvedValueOnce(approved).mockResolvedValue(other)
+    data.save.mockResolvedValue({ ...other, hitCounts: { neon: 3 } })
+    const user = await openEditor()
+    await user.type(await screen.findByRole('textbox', { name: /Report hits for Neon Local/ }), '3')
+    await user.type(screen.getByLabelText('Reason for changing this assignment'), 'Increase coverage')
+    await user.click(screen.getByRole('button', { name: 'Save approved properties' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('did not match')
+    await user.click(screen.getByRole('button', { name: 'Reload saved list' }))
+    expect(await screen.findByDisplayValue('2')).toBeEnabled()
     expect(data.save).toHaveBeenCalledTimes(1)
   })
 
@@ -109,8 +179,8 @@ describe('Floating patrol properties', () => {
 
   it('shows a reusable list only to an authorized route and assignment manager and verifies exact post readback', async () => {
     const postId = 'floating-dispatch-post'
-    const initial: FloatingPatrolPostScope = { postId, active: false, siteIds: [], approvedSiteIds: [], revision: null }
-    const saved = { ...initial, active: true, siteIds: ['neon'], approvedSiteIds: ['neon'], revision: 1 }
+    const initial: FloatingPatrolPostScope = { postId, active: false, siteIds: [], approvedSiteIds: [], revision: null, hitCounts: {}, managedSiteIds: [] }
+    const saved = { ...initial, active: true, siteIds: ['neon'], approvedSiteIds: ['neon'], revision: 1, hitCounts: { neon: 7 } }
     data.get.mockResolvedValue(empty)
     data.getPost.mockResolvedValueOnce(initial).mockResolvedValue(saved)
     data.savePost.mockResolvedValue(saved)
@@ -120,18 +190,21 @@ describe('Floating patrol properties', () => {
     await user.selectOptions(screen.getByLabelText('Scheduling post'), postId)
     await user.click(await screen.findByRole('checkbox', { name: /Neon Local/ }))
     await user.type(screen.getByLabelText('Reason for changing this post’s list'), 'Recurring dispatch coverage')
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this change applies/ }))
+    await user.type(screen.getByRole('textbox', { name: /Report hits for Neon Local/ }), '7')
     expect(screen.getByRole('button', { name: 'Save reusable list' })).toBeDisabled()
     await user.click(screen.getByRole('checkbox', { name: /I confirm this change applies/ }))
     await user.click(screen.getByRole('button', { name: 'Save reusable list' }))
     expect(await screen.findByText(/Verified. This post now has a reusable list/)).toBeInTheDocument()
-    expect(data.savePost).toHaveBeenCalledExactlyOnceWith(postId, ['neon'], null, 'Recurring dispatch coverage')
+    expect(data.savePost).toHaveBeenCalledExactlyOnceWith(postId, { siteIds: ['neon'], hitCounts: { neon: 7 }, revision: null, reason: 'Recurring dispatch coverage' })
+    expect(screen.getByRole('textbox', { name: /Report hits for Neon Local/ })).toHaveValue('7')
     expect(data.getPost).toHaveBeenNthCalledWith(1, postId)
     expect(data.getPost).toHaveBeenNthCalledWith(2, postId)
     expect(data.save).not.toHaveBeenCalled()
   })
 
   it('cannot manage reusable lists with only assignment access, and can explicitly block inherited sites for one shift', async () => {
-    const inherit = { ...approved, approvedSiteIds: [], revision: null }
+    const inherit = { ...approved, approvedSiteIds: [], revision: null, postRevision: 5, hitCounts: { neon: 4 } }
     const blocked = { ...approved, siteIds: [], approvedSiteIds: [], active: false, status: 'blocked' as const }
     data.get.mockResolvedValueOnce(inherit).mockResolvedValue(blocked)
     data.save.mockResolvedValue(blocked)
@@ -142,12 +215,12 @@ describe('Floating patrol properties', () => {
     await user.type(screen.getByLabelText('Reason for changing this assignment'), 'This specific shift is not floating')
     await user.click(screen.getByRole('button', { name: 'Remove floating patrol access' }))
     expect(await screen.findByText(/Verified. Floating patrol locations are now removed/)).toBeInTheDocument()
-    expect(data.save).toHaveBeenCalledExactlyOnceWith(shift, [], null, 'This specific shift is not floating')
+    expect(data.save).toHaveBeenCalledExactlyOnceWith(shift, { siteIds: [], hitCounts: {}, revision: null, postRevision: 5, reason: 'This specific shift is not floating' })
   })
 
   it('requires a reason and explicit review before reapproving a blocked reusable selection', async () => {
     const postId = 'floating-dispatch-post'
-    const initial: FloatingPatrolPostScope = { postId, active: false, siteIds: [], approvedSiteIds: ['neon'], revision: 1 }
+    const initial: FloatingPatrolPostScope = { postId, active: false, siteIds: [], approvedSiteIds: ['neon'], revision: 1, hitCounts: {}, managedSiteIds: [] }
     const updated = { ...initial, active: true, siteIds: ['neon'], revision: 2 }
     data.get.mockResolvedValue(empty)
     data.getPost.mockResolvedValueOnce(initial).mockResolvedValue(updated)
@@ -161,6 +234,6 @@ describe('Floating patrol properties', () => {
     await user.click(screen.getByRole('checkbox', { name: /I confirm this change applies/ }))
     await user.click(screen.getByRole('button', { name: 'Save reusable list' }))
     expect(await screen.findByText(/Verified. This post now has a reusable list/)).toBeInTheDocument()
-    expect(data.savePost).toHaveBeenCalledExactlyOnceWith(postId, ['neon'], 1, 'Reverified exact property and client')
+    expect(data.savePost).toHaveBeenCalledExactlyOnceWith(postId, { siteIds: ['neon'], hitCounts: {}, revision: 1, reason: 'Reverified exact property and client' })
   })
 })

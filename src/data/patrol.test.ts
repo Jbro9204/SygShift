@@ -69,30 +69,52 @@ describe('patrol route data contracts', () => {
     await expect(reconcilePatrolScheduleConnection(crypto.randomUUID(), null, 'Reviewed removed shift.')).rejects.toThrow('result could not be confirmed')
   })
 
-  it('uses the exact employee, published shift and reviewed revision for floating approvals', async () => {
+  it('uses the exact employee, published shift and inherited post revision for floating approvals', async () => {
     const target = { shiftId: crypto.randomUUID(), employeeId: crypto.randomUUID() }
     const siteIds = [crypto.randomUUID(), crypto.randomUUID()]
-    const saved = { ...target, approvedSiteIds: siteIds, siteIds, revision: 2, active: true, configured: true, eligible: true, status: 'ready' }
+    const hitCounts = { [siteIds[0]]: 48 }
+    const saved = { ...target, approvedSiteIds: siteIds, siteIds, hitCounts, managedSiteIds: [], postRevision: null, revision: 1, active: true, configured: true, eligible: true, status: 'ready' }
     rpc.mockResolvedValue({ error: null, data: saved })
-    await expect(saveFloatingPatrolScope(target, siteIds, 1, 'Updated Dispatch properties')).resolves.toEqual(saved)
-    expect(rpc).toHaveBeenCalledExactlyOnceWith('save_floating_patrol_scope_v1', {
-      target_shift_id: target.shiftId, target_employee_id: target.employeeId, target_site_ids: siteIds, target_expected_revision: 1, target_reason: 'Updated Dispatch properties',
+    await expect(saveFloatingPatrolScope(target, { siteIds, hitCounts, revision: null, postRevision: 7, reason: 'Updated Dispatch properties' })).resolves.toEqual(saved)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('save_floating_patrol_scope_v2', {
+      target_shift_id: target.shiftId, target_employee_id: target.employeeId, target_site_ids: siteIds, target_expected_revision: null,
+      target_expected_post_revision: 7, target_hit_counts: hitCounts, target_reason: 'Updated Dispatch properties',
     })
     rpc.mockResolvedValue({ error: null, data: { ...saved, employeeId: crypto.randomUUID() } })
     await expect(getFloatingPatrolScope(target)).rejects.toThrow('does not match the selected employee and shift')
+    expect(rpc).toHaveBeenLastCalledWith('get_floating_patrol_scope_v2', { target_shift_id: target.shiftId, target_employee_id: target.employeeId })
+    const inherited = { ...saved, revision: null, postRevision: 7, approvedSiteIds: [] }
+    rpc.mockResolvedValue({ error: null, data: inherited })
+    await expect(getFloatingPatrolScope(target)).resolves.toEqual(inherited)
   })
 
   it('fences reusable property reads and approvals to the selected post and version', async () => {
     const postId = crypto.randomUUID()
     const siteIds = [crypto.randomUUID()]
-    const saved = { postId, active: true, revision: 2, siteIds, approvedSiteIds: siteIds }
+    const hitCounts = { [siteIds[0]]: 1 }
+    const saved = { postId, active: true, revision: 2, siteIds, approvedSiteIds: siteIds, hitCounts, managedSiteIds: [] }
     rpc.mockResolvedValue({ error: null, data: saved })
-    await expect(saveFloatingPatrolPostScope(postId, siteIds, 1, 'Recurring dispatch coverage')).resolves.toEqual(saved)
-    expect(rpc).toHaveBeenCalledExactlyOnceWith('save_floating_patrol_post_scope_v1', {
-      target_post_id: postId, target_site_ids: siteIds, target_expected_revision: 1, target_reason: 'Recurring dispatch coverage',
+    await expect(saveFloatingPatrolPostScope(postId, { siteIds, hitCounts, revision: 1, reason: 'Recurring dispatch coverage' })).resolves.toEqual(saved)
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('save_floating_patrol_post_scope_v2', {
+      target_post_id: postId, target_site_ids: siteIds, target_expected_revision: 1, target_hit_counts: hitCounts, target_reason: 'Recurring dispatch coverage',
     })
     rpc.mockResolvedValue({ error: null, data: { ...saved, postId: crypto.randomUUID() } })
     await expect(getFloatingPatrolPostScope(postId)).rejects.toThrow('does not match the selected scheduling post')
-    expect(rpc).toHaveBeenLastCalledWith('get_floating_patrol_post_scope_v1', { target_post_id: postId })
+    expect(rpc).toHaveBeenLastCalledWith('get_floating_patrol_post_scope_v2', { target_post_id: postId })
+    for (const malformed of [{ hitCounts: undefined }, { hitCounts: { [crypto.randomUUID()]: 1 } }, { managedSiteIds: siteIds }]) {
+      rpc.mockResolvedValue({ error: null, data: { ...saved, ...malformed } })
+      await expect(getFloatingPatrolPostScope(postId)).rejects.toThrow('could not be verified')
+    }
+  })
+
+  it('rejects out-of-scope, fractional and out-of-bounds hits before requesting a write', async () => {
+    const target = { shiftId: crypto.randomUUID(), employeeId: crypto.randomUUID() }
+    const site = crypto.randomUUID()
+    for (const hitCounts of [{ [crypto.randomUUID()]: 2 }, { [site]: 0 }, { [site]: 2.5 }, { [site]: 49 }]) {
+      const change = { siteIds: [site], hitCounts, revision: null, reason: 'Updated report hits' }
+      await expect(saveFloatingPatrolScope(target, { ...change, postRevision: null })).rejects.toThrow()
+      await expect(saveFloatingPatrolPostScope(crypto.randomUUID(), change)).rejects.toThrow()
+    }
+    expect(rpc).not.toHaveBeenCalled()
   })
 })

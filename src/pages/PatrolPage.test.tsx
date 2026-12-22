@@ -202,7 +202,82 @@ describe('Patrol route editor', () => {
     await screen.findByRole('heading', { name: 'Patrol Command Center' })
     expect(screen.queryByRole('button', { name: 'Build route' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Edit route' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete Route' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Archived routes' })).not.toBeInTheDocument()
     expect(dataMocks.savePatrolRoute).not.toHaveBeenCalled()
+  })
+
+  it('archives the confirmed legacy route as a version, keeps its stops and restores as a draft without changing assignments', async () => {
+    const user = userEvent.setup()
+    const value = routeWorkspace()
+    const original = persistedRoute(emptyRouteInput(), value.routes[0].id)
+    value.routes = [original]
+    value.assignments[0] = { ...value.assignments[0], routeId: original.id, routeVersionId: original.versionId, status: 'active' }
+    const { queryClient } = renderRoutes(value)
+    let latest = original
+    const persist = async (input: PatrolRouteInput) => {
+      latest = persistedRoute(input, original.id)
+      dataMocks.getPatrolWorkspace.mockResolvedValue({ ...value, routes: [latest] })
+      return original.id
+    }
+    dataMocks.savePatrolRoute.mockImplementationOnce(persist).mockImplementationOnce(persist)
+    await user.click(await screen.findByRole('button', { name: 'Delete Route' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Delete Sample Route?' }))
+    expect(dialog.getByText(/1 active assignment in this workspace keeps its original route version/)).toBeInTheDocument()
+    await user.click(dialog.getByText('Review route stops'))
+    expect(dialog.getByText('Sample stop')).toBeVisible()
+    const submit = dialog.getByRole('button', { name: 'Confirm Delete Route' })
+    const name = dialog.getByLabelText(/Type “Sample Route”/)
+    await user.type(name, 'Sample')
+    await user.type(dialog.getByLabelText(/Reason for deleting/), 'Retire obsolete route')
+    expect(submit).toBeDisabled()
+    expect(dataMocks.savePatrolRoute).not.toHaveBeenCalled()
+    await user.type(name, ' Route')
+    await user.click(submit)
+    expect(await screen.findByText(/Route archived and verified/)).toBeInTheDocument()
+    expect(dataMocks.savePatrolRoute).toHaveBeenCalledTimes(1)
+    expect(dataMocks.savePatrolRoute.mock.calls[0][0]).toMatchObject({
+      id: original.id, expectedVersionId: original.versionId, changeReason: 'Retire obsolete route', status: 'archived',
+      stops: [expect.objectContaining({ stableKey: original.stops[0].stableKey, siteId: null, requirements: [] })],
+    })
+    expect(screen.queryByRole('button', { name: 'Edit route' })).not.toBeInTheDocument()
+    const archivedVersion = latest.versionId
+    await user.click(screen.getByRole('button', { name: 'Archived routes' }))
+    expect(screen.queryByRole('button', { name: 'Delete Route' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit and restore' }))
+    expect(screen.getByLabelText('Route status')).toHaveValue('draft')
+    for (const label of ['Route name', 'Route code', 'Operational time zone', 'Armed route']) {
+      expect(screen.getByLabelText(label)).toBeDisabled()
+    }
+    await user.type(screen.getByLabelText('Change reason'), '     ')
+    expect(screen.getByRole('button', { name: 'Restore route' })).toBeDisabled()
+    await user.type(screen.getByLabelText('Change reason'), 'Review restored stops')
+    await user.click(screen.getByRole('button', { name: 'Restore route' }))
+    await screen.findByText(/Route version saved and verified/)
+    expect(dataMocks.savePatrolRoute).toHaveBeenCalledTimes(2)
+    expect(dataMocks.savePatrolRoute.mock.calls[1][0]).toMatchObject({ status: 'draft', id: original.id, expectedVersionId: archivedVersion, changeReason: 'Review restored stops', name: original.name, requiresArmed: original.requiresArmed })
+    expect(screen.getByRole('button', { name: 'Edit route' })).toBeInTheDocument()
+    expect(queryClient.getQueryData<PatrolWorkspace>(['patrol-workspace'])?.assignments).toEqual(value.assignments)
+    expect(dataMocks.linkPatrolRouteShift).not.toHaveBeenCalled()
+  })
+
+  it('requires confirmation again after a stale delete and allows cancellation with no further write', async () => {
+    const user = userEvent.setup()
+    const value = routeWorkspace()
+    renderRoutes(value)
+    await user.click(await screen.findByRole('button', { name: 'Delete Route' }))
+    await user.type(screen.getByLabelText(/Type “Sample Route”/), 'Sample Route')
+    await user.type(screen.getByLabelText(/Reason for deleting/), 'Retire obsolete route')
+    dataMocks.savePatrolRoute.mockRejectedValueOnce(new PatrolRouteSaveError('Version changed', 'conflict'))
+    await user.click(screen.getByRole('button', { name: 'Confirm Delete Route' }))
+    dataMocks.getPatrolWorkspace.mockResolvedValue({ ...value, routes: [{ ...value.routes[0], versionId: crypto.randomUUID(), name: 'Current Route' }] })
+    await user.click(await screen.findByRole('button', { name: 'Load latest route for review' }))
+    expect(await screen.findByLabelText(/Type “Current Route”/)).toHaveValue('')
+    expect(screen.getByLabelText(/Reason for deleting/)).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Confirm Delete Route' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(dataMocks.savePatrolRoute).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('cancels an unsaved draft without a mutation', async () => {

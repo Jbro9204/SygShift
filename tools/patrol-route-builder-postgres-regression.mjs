@@ -156,7 +156,7 @@ try {
   for(const role of ['anon','authenticated','service_role'])check(sql(`select has_function_privilege('${role}','private.save_patrol_route_version_body_v1(jsonb)','execute')`),'f','No internal writer bypass')
   rejected(context(guard)+save(route()),'42501');rejected(context(manager,false)+save(route()),'42501')
   rejected(context()+save({...route(),idempotencyKey:undefined}),'22023')
-  for(const [label,change] of [['unlinked',{siteId:null}],['inactive',{siteId:inactiveSite}],['inactive-client',{siteId:inactiveClientSite}],['no-client',{siteId:noClientSite}],['wrong-post',{siteId:site,postId:otherPost}],['no-requirements',{requirements:[]}]]){
+  for(const [,change] of [['unlinked',{siteId:null}],['inactive',{siteId:inactiveSite}],['inactive-client',{siteId:inactiveClientSite}],['no-client',{siteId:noClientSite}],['wrong-post',{siteId:site,postId:otherPost}],['no-requirements',{requirements:[]}]]){
     const payload=route(id(100+checks));payload.stops[0]={...payload.stops[0],...change};rejected(context()+save(payload),'22023')
   }
   const catalog=JSON.parse(sql(context()+"select public.get_patrol_workspace()->'locations';"))
@@ -191,6 +191,10 @@ try {
   rejected("update private.patrol_route_save_receipts set request_checksum=repeat('0',64);",'42501')
   const draft=route(id(5),{code:'incomplete-draft',status:'draft'});draft.stops[0].siteId=null;draft.stops[0].requirements=[]
   const draftId=sql(context()+save(draft));check(Boolean(draftId),true,'Incomplete draft retained honestly')
+  const currentRoute=(target)=>JSON.parse(sql(context()+"select public.get_patrol_workspace()->'routes';")).find((item)=>item.id===target)
+  const legacyArchive={...draft,id:draftId,expectedVersionId:currentRoute(draftId).versionId,idempotencyKey:id(20),status:'archived',changeReason:'Retire an unlinked draft'}
+  check(sql(context()+save(legacyArchive)),draftId,'Unlinked draft can be archived without inventing a site or requirement')
+  check(currentRoute(draftId).stops[0].siteId,null,'Legacy draft remains unlinked')
   const link=`select public.link_patrol_route_shift('${routeId}','${shift}','${guard}');`
   rejected(context(guard)+link,'42501');rejected(context(manager,false)+link,'42501')
   const assignmentId=sql(context()+link);check(sql(context()+link),assignmentId,'Link retry retains identity')
@@ -221,8 +225,42 @@ try {
   wrongDayPayload.stops[0].requirements[0].dayOfWeek=2
   const wrongDayRoute=sql(context()+save(wrongDayPayload))
   rejected(context()+`select public.link_patrol_route_shift('${wrongDayRoute}','${shift}','${guard}');`,'22023')
-  const latest=sql(`select current_version_id from public.patrol_routes where id='${routeId}'`)
+  // Archive and restore through the same audited writer as the production editor.
+  const original=currentRoute(routeId)
+  const historySnapshot=`select jsonb_build_object(
+    'assignments',(select jsonb_agg(to_jsonb(a) order by a.id) from public.patrol_assignments a),
+    'obligations',(select jsonb_agg(to_jsonb(o) order by o.id) from public.patrol_hit_obligations o),
+    'version',(select to_jsonb(v) from public.patrol_route_versions v where v.id='${original.versionId}'),
+    'stops',(select jsonb_agg(to_jsonb(s) order by s.id) from public.patrol_route_stops s where s.route_version_id='${original.versionId}'),
+    'requirements',(select jsonb_agg(to_jsonb(r) order by r.id) from public.patrol_stop_requirements r join public.patrol_route_stops s on s.id=r.stop_id where s.route_version_id='${original.versionId}'))`
+  const beforeArchive=sql(historySnapshot)
+  const archive={...update,idempotencyKey:id(21),expectedVersionId:original.versionId,status:'archived',changeReason:'Retire this route after review'}
+  for(const denied of [context(guard),context(assignmentManager),context(manager,false)])rejected(denied+save(archive),'42501')
+  rejected(context()+save({...archive,expectedVersionId:version}),'PT409')
+  rejected(context()+save({...archive,changeReason:'  '}),'23514')
+  check(sql(context()+save(archive)),routeId,'Manager archives the reviewed route')
+  check(sql(context()+save(archive)),routeId,'Lost archive response reuses the original receipt')
+  const archived=currentRoute(routeId)
+  check([archived.status,archived.versionNumber,archived.changeReason],['archived',original.versionNumber+1,archive.changeReason],'One new archived version and reason visible to Operations')
+  check(sql(`select count(*) from private.audit_events where row_id='${routeId}' and new_record->>'status'='archived' and new_record->>'changeReason'='${archive.changeReason}'`),'1','Archive decision recorded exactly once')
+  check(sql(historySnapshot),beforeArchive,'Archive preserves all current assignment, obligation and source-version records')
+  const retained=JSON.parse(sql(context(guard)+"select public.get_patrol_workspace()->'assignments';")).find((item)=>item.id===assignmentId)
+  check([retained.status,retained.routeVersionId,retained.obligations.length],['active',original.versionId,2],'Guard retains original active work after archive')
+  rejected(context()+link,'22023')
+  rejected(context()+`select public.link_patrol_route_shift('${routeId}','${candidateShift}','${guard}');`,'22023')
+  const restore={...update,idempotencyKey:id(22),expectedVersionId:archived.versionId,status:'draft',changeReason:'Restore this route for review'}
+  rejected(context(assignmentManager)+save(restore),'42501')
+  check(sql(context()+save(restore)),routeId,'Restore keeps the same route identity')
+  const restored=currentRoute(routeId)
+  check([restored.status,restored.versionNumber,restored.stops[0].stableKey,restored.stops[0].requirements[0].requiredHits],
+    ['draft',archived.versionNumber+1,original.stops[0].stableKey,2],'Restore creates a draft with the retained stop key and required hits')
+  rejected(context()+link,'22023')
+  check(sql(context()+save(archive)),routeId,'Late retry is a receipt lookup')
+  check(currentRoute(routeId).versionId,restored.versionId,'Late retry cannot rearchive the restored draft')
+  check(sql(historySnapshot),beforeArchive,'Draft restore does not rewrite assigned or historical work')
+  const latest=restored.versionId
   sql(context()+save(route(id(6),{id:routeId,expectedVersionId:latest,name:'New version for future assignments'})))
+  check(sql(historySnapshot),beforeArchive,'Reactivation preserves historical assignment and obligations')
   rejected(context()+link,'PT409')
   sql(`update public.patrol_assignments set status='completed' where id='${assignmentId}';`)
   rejected(context()+link,'PT409')
@@ -239,7 +277,7 @@ try {
     const child=spawn(join(bin,'psql'+extension),connection,{env:environment,windowsHide:true,stdio:'pipe'});let output='',error=''
     child.stdout.on('data',(value)=>{output+=value});child.stderr.on('data',(value)=>{error+=value})
     const timer=setTimeout(()=>child.kill(),15_000)
-    child.once('error',no);child.once('close',(code)=>{clearTimeout(timer);code===0?yes(output.trim()):no(new Error(error))});child.stdin.end(context()+statement)
+    child.once('error',no);child.once('close',(code)=>{clearTimeout(timer);if(code===0)yes(output.trim());else no(new Error(error))});child.stdin.end(context()+statement)
   })
   const copies=await Promise.all([concurrent(save(concurrentPayload)),concurrent(save(concurrentPayload))])
   check(copies[0],copies[1],'Concurrent exact retry deduplicates')
