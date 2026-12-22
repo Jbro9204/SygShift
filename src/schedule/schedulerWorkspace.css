@@ -1,0 +1,87 @@
+.scheduler-display-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.scheduler-display-tools > [role="status"] {
+  flex: 1 1 300px;
+}
+
+/* Scope the chrome change to a mounted, authorized Scheduler. Security,
+   inactivity, maintenance, required actions and urgent alerts stay visible. */
+.app-shell:has(.page--scheduler[data-grid-focus]) > :is(.sidebar, .navigation-scrim, .mobile-menu-button),
+.workspace:has(.page--scheduler[data-grid-focus]) > .topbar,
+.workspace:has(.page--scheduler[data-grid-focus]) > .workspace-alert-stack:not(:has(.workspace-alert-strip--urgent)),
+.page--scheduler[data-grid-focus] > .schedule-intro,
+.page--scheduler[data-grid-focus] .scheduler-planner__heading :is(p, .scheduler-planner__totals) {
+  display: none;
+}
+
+.app-shell:has(.page--scheduler[data-grid-focus]) > .workspace {
+  margin-left: 0;
+  transition: none;
+}
+
+.page--scheduler[data-grid-focus] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100dvh;
+  padding: 0;
+}
+
+.page--scheduler[data-grid-focus] .scheduler-display-tools {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--paper);
+}
+
+.page--scheduler[data-grid-focus] .scheduler-planner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  margin: 0;
+  border-radius: 0;
+}
+
+.page--scheduler[data-grid-focus] .scheduler-planner__heading {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 8px 12px;
+}
+
+.page--scheduler[data-grid-focus] .scheduler-planner__heading > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.page--scheduler[data-grid-focus] :is(.scheduler-focus-controls, .scheduler-planner__week-nav, .scheduler-planner__heading h2) {
+  max-width: 100%;
+  margin: 0;
+}
+
+.page--scheduler[data-grid-focus] .scheduler-board-shell {
+  flex: 1;
+  min-height: 0;
+}
+
+.page--scheduler[data-grid-focus] .scheduler-coverage-board {
+  padding: 6px;
+}
+
+.page--scheduler[data-grid-focus] .scheduler-coverage-board__scroller {
+  max-height: max(360px, calc(100dvh - 132px));
+}
+
+@media (min-width: 1200px) {
+  .page--scheduler[data-grid-focus] .scheduler-location-list {
+    max-height: max(320px, calc(100dvh - 260px));
+  }
+}

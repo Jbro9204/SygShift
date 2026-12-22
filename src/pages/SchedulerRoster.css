@@ -1,0 +1,116 @@
+.scheduler-roster,
+.roster-settings__body,
+.roster-picker {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.scheduler-roster {
+  container-type: inline-size;
+  padding: 14px;
+  background: light-dark(#fffdf8, #171b1f);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+}
+
+.scheduler-roster h3,
+.roster-list,
+.roster-list p {
+  margin: 0;
+}
+
+.roster-line,
+.scheduler-roster .segmented-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.roster-line > *,
+.roster-picker,
+.roster-list li > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.scheduler-roster .segmented-control {
+  gap: 3px;
+}
+
+.scheduler-roster .segmented-control button {
+  min-height: 36px;
+}
+
+.scheduler-roster .scheduler-employee-search,
+.roster-settings .field-stack {
+  flex: 1 1 190px;
+}
+
+.roster-settings__body {
+  margin-top: 10px;
+  padding: 12px;
+  background: light-dark(#f7f3ec, #22272c);
+  border-radius: 10px;
+}
+
+.roster-settings .roster-line {
+  align-items: end;
+}
+
+.roster-list {
+  padding: 0;
+  list-style: none;
+}
+
+.roster-list li {
+  display: grid;
+  align-items: center;
+  gap: 8px 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(130px, 33%) auto;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.roster-list li:has(button) {
+  grid-template-columns: minmax(0, 1fr) minmax(130px, 33%) auto auto;
+}
+
+.roster-hours {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.roster-hours .status-badge {
+  white-space: normal;
+}
+
+.roster-blocked {
+  color: light-dark(#7a271a, #ffc5bd);
+}
+
+.roster-warning {
+  color: light-dark(#744118, #e0b65a);
+}
+
+@container (width < 640px) {
+  .roster-list li,
+  .roster-list li:has(button) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .roster-list li > div {
+    grid-column: 1 / -1;
+  }
+
+  .roster-list .status-badge {
+    justify-self: start;
+  }
+}

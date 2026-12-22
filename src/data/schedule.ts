@@ -401,6 +401,7 @@ export interface CreateCoveragePlanInput {
 
 export interface CreateCoveragePlanBatchInput extends Omit<CreateCoveragePlanInput, 'shiftDate'> {
   shiftDates: string[]
+  dispatchOverlapAcknowledged?: boolean
   expectedTimeZone: string
 }
 
@@ -663,7 +664,7 @@ export async function createSupervisorCoveragePlanBatch(
     target_credential_override_note: input.credentialOverrideNote?.trim() || null,
     target_overtime_override_note: input.overtimeOverrideNote?.trim() || null,
     target_dispatch_mode: input.dispatchMode ?? 'primary_shift',
-    target_dispatch_overlap_acknowledged: false,
+    target_dispatch_overlap_acknowledged: input.dispatchOverlapAcknowledged ?? false,
     use_employee_time_zone: input.useEmployeeTimeZone ?? false,
     expected_time_zone: input.expectedTimeZone,
   })
@@ -730,11 +731,13 @@ export async function addScheduleDraftShiftAssignment(input: AddDraftShiftAssign
 export async function getConcurrentDispatchOverlapPreview(
   shiftId: string,
   employeeId: string,
+  signal?: AbortSignal,
 ): Promise<ConcurrentDispatchOverlapPreview> {
-  const { data, error } = await getSupabaseClient().rpc('get_concurrent_dispatch_overlap_preview', {
+  const request = getSupabaseClient().rpc('get_concurrent_dispatch_overlap_preview', {
     target_shift_id: shiftId,
     target_employee_id: employeeId,
   })
+  const { data, error } = await (signal ? request.abortSignal(signal) : request)
 
   if (error) throw new Error(error.message || 'Concurrent Dispatch duty could not be checked.')
   return concurrentDispatchOverlapPreviewSchema.parse(data)
@@ -743,11 +746,13 @@ export async function getConcurrentDispatchOverlapPreview(
 export async function getScheduledOvertimePreview(
   shiftId: string,
   employeeId: string,
+  signal?: AbortSignal,
 ): Promise<ScheduledOvertimePreview> {
-  const { data, error } = await getSupabaseClient().rpc('get_scheduled_overtime_preview', {
+  const request = getSupabaseClient().rpc('get_scheduled_overtime_preview', {
     target_shift_id: shiftId,
     target_employee_id: employeeId,
   })
+  const { data, error } = await (signal ? request.abortSignal(signal) : request)
 
   if (error) throw new Error(error.message || 'Scheduled overtime could not be calculated.')
   return scheduledOvertimePreviewSchema.parse(data)
@@ -760,8 +765,9 @@ export async function getScheduledOvertimeUpdatePreview(
   startTime: string,
   endTime: string,
   dispatchMode: 'primary_shift' | 'concurrent_duty' = 'primary_shift',
+  signal?: AbortSignal,
 ): Promise<ScheduledOvertimePreview> {
-  const { data, error } = await getSupabaseClient().rpc('get_scheduled_overtime_update_preview_v2', {
+  const request = getSupabaseClient().rpc('get_scheduled_overtime_update_preview_v2', {
     target_shift_id: shiftId,
     target_employee_id: employeeId,
     shift_operational_date: shiftDate,
@@ -769,6 +775,7 @@ export async function getScheduledOvertimeUpdatePreview(
     shift_end_time: endTime,
     target_dispatch_mode: dispatchMode,
   })
+  const { data, error } = await (signal ? request.abortSignal(signal) : request)
 
   if (error) throw new Error(error.message || 'Scheduled overtime could not be calculated for this change.')
   return scheduledOvertimePreviewSchema.parse(data)
@@ -776,8 +783,9 @@ export async function getScheduledOvertimeUpdatePreview(
 
 export async function getScheduledOvertimeCreatePreview(
   input: ScheduledOvertimeCreatePreviewInput,
+  signal?: AbortSignal,
 ): Promise<ScheduledOvertimeCreatePreview> {
-  const { data, error } = await getSupabaseClient().rpc('get_scheduled_overtime_create_preview_v2', {
+  const request = getSupabaseClient().rpc('get_scheduled_overtime_create_preview_v2', {
     target_week_starts_on: input.weekStartsOn,
     target_employee_id: input.employeeId,
     target_post_id: input.postId || null,
@@ -788,6 +796,7 @@ export async function getScheduledOvertimeCreatePreview(
     use_employee_time_zone: input.useEmployeeTimeZone,
     target_dispatch_mode: input.dispatchMode ?? 'primary_shift',
   })
+  const { data, error } = await (signal ? request.abortSignal(signal) : request)
 
   if (error) throw new Error(error.message || 'Scheduled overtime could not be calculated for this coverage plan.')
   return scheduledOvertimeCreatePreviewSchema.parse(data)

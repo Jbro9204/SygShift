@@ -1,0 +1,25 @@
+.scheduler-hours, .scheduler-readiness {
+  display: grid;
+  gap: .4rem;
+  min-width: 0;
+  border: 1px solid var(--border, #8885);
+  border-radius: .75rem;
+  padding: .85rem 1rem;
+  background: color-mix(in srgb, currentColor 3%, transparent);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.scheduler-hours[data-tone=ot] { border-inline-start: 4px solid #c06526; }
+.scheduler-hours[data-tone=limit] { border-inline-start: 4px solid #c69a38; }
+.scheduler-hours[data-tone=clear] { border-inline-start: 4px solid #34917d; }
+.scheduler-hours p, .scheduler-readiness p { margin: 0; line-height: 1.5; }
+.scheduler-readiness, .scheduler-coverage-search { font-size: .875rem; }
+.scheduler-readiness summary { cursor: pointer; line-height: 1.75; }
+.scheduler-readiness summary > * { margin-inline-end: 1.25rem; display:inline-block; }
+.scheduler-readiness__list { margin-top: .6rem; max-height: min(22rem, 45dvh); overflow: auto; }
+.scheduler-readiness__list p { padding: .6rem 0; border-top: 1px solid var(--border,#8885); }
+.scheduler-readiness__list button { margin-inline-start: .75rem; }
+.scheduler-coverage-search { display: flex; gap: 1rem; flex-wrap: wrap; min-width: 0; }
+.scheduler-coverage-search label { flex: 1 1 18rem; display:grid; grid-template-columns:minmax(0,1fr); gap:.4rem; font-weight: 700; min-width:0; }
+.scheduler-coverage-search select { width:100%; min-width:0; max-width:100%; text-overflow:ellipsis; }
+.scheduler-coverage-search:empty { display:none; }

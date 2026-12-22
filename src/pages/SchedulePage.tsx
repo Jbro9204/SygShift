@@ -71,10 +71,16 @@ import {
 } from '../lib/sessionViewDateSelection'
 import { canAccessRoute, scheduleTeamViewPermissions } from '../app/accessPolicy'
 import { scheduledOvertimePreviewBlocksSave } from '../scheduleDraftEdit'
-import { scheduledOvertimeLines } from '../lib/scheduledOvertime'
+import { hourLabel, schedulerCheck } from '../lib/schedulerCheck'
+import { ShiftHours } from './SchedulerHours'
+import { SchedulerRoster, RosterOptions, RosterStatus } from './SchedulerRoster'
+import { useSchedulerRoster, type RosterQuery } from '../data/schedulerRoster'
+import './schedulerHours.css'
 import { downloadScheduleCalendar } from '../schedule/calendar'
 import { copyWeekFailureMessage } from '../schedule/copyWeekFeedback'
 import { usePersonalScheduleDateBasis } from '../schedule/personalScheduleDate'
+import { useSchedulerWorkspace } from '../schedule/schedulerWorkspace'
+import '../schedule/schedulerWorkspace.css'
 import {
   runAfterScheduleWallClockPreflight,
   inspectScheduleWallClockRange,
@@ -301,6 +307,15 @@ function selectedBuilderEmployee(employees: ScheduleBuilderEmployee[], employeeI
   return employees.find((employee) => employee.id === employeeId) ?? null
 }
 
+function verifiedSuggestions(suggestions: StaffingSuggestion | undefined, roster: RosterQuery) {
+  return suggestions?.suggestions.filter(({employeeId}) => {
+    const row = roster.byId.get(employeeId)
+    return row?.available && row.qualified && !row.blockers.length && !row.warnings.length
+      && (row.fieldStaff || (!row.expired && ['approved','preferred'].includes(row.status)))
+      && row.projection && !row.projection.requiresOverride
+  }).sort((a,b) => roster.byId.get(a.employeeId)!.currentMinutes - roster.byId.get(b.employeeId)!.currentMinutes) ?? []
+}
+
 function staffingCandidateName(
   employees: ScheduleBuilderEmployee[],
   candidate: StaffingSuggestion['suggestions'][number],
@@ -336,8 +351,10 @@ function filterBuilderEmployees(
   return [selected, ...matches]
 }
 
-function needsArmedCredentialOverride(requiresArmed: boolean, employee: ScheduleBuilderEmployee | null): boolean {
-  return Boolean(requiresArmed && employee && !employee.has_armed_guard_credential)
+function needsArmedCredentialOverride(requiresArmed: boolean, employee: ScheduleBuilderEmployee | null, assignment?: { qualified: boolean, blockers: string[] }): boolean {
+  // Advance planning must use the qualification on the shift date, not today's badge.
+  const qualified = assignment && !assignment.blockers.length ? assignment.qualified : employee?.has_armed_guard_credential
+  return Boolean(requiresArmed && employee && !qualified)
 }
 
 function credentialOverrideComplete(required: boolean, note: string, confirmedKnown: boolean, confirmedResponsibility: boolean): boolean {
@@ -588,57 +605,20 @@ function employeeScheduleMatchesSearch(shift: ScheduleShift, query: string): boo
   return searchable.includes(term)
 }
 
-function scheduleShiftLocalWindow(shift: ScheduleShift, timeZone = shift.time_zone): { end: number, start: number } {
-  const start = timeToMinutes(shiftLocalTimeValue(shift, shift.starts_at, timeZone)) ?? 0
-  const rawEnd = timeToMinutes(shiftLocalTimeValue(shift, shift.ends_at, timeZone)) ?? 0
-  return {
-    start,
-    end: rawEnd <= start ? rawEnd + 24 * 60 : rawEnd,
-  }
-}
-
-function requestedShiftLocalWindow(startTime: string, endTime: string): { end: number, start: number } {
-  const start = timeToMinutes(startTime) ?? 0
-  const rawEnd = timeToMinutes(endTime) ?? 0
-  return {
-    start,
-    end: rawEnd <= start ? rawEnd + 24 * 60 : rawEnd,
-  }
-}
-
-function windowsOverlap(left: { end: number, start: number }, right: { end: number, start: number }): boolean {
-  return left.start < right.end && left.end > right.start
-}
-
 function employeeAlreadyAssignedDateKeys(
-  schedule: WeeklySchedule | null | undefined,
-  employeeId: string | null | undefined,
-  dateKeys: string[],
-  startTime: string,
-  endTime: string,
-  timeZone?: string,
+  schedule: WeeklySchedule | null | undefined, employeeId: string | null | undefined,
+  dateKeys: string[], startTime: string, endTime: string, zone?: string | null,
 ): string[] {
-  if (!schedule || !employeeId) return []
-
-  const requestedWindow = requestedShiftLocalWindow(startTime, endTime)
-  const selectedDateKeys = new Set(dateKeys)
-  const overlappingDateKeys = new Set<string>()
-
-  for (const shift of schedule.shifts) {
-    const shiftDate = shiftOperationalDate(shift, timeZone)
-    if (!selectedDateKeys.has(shiftDate)) continue
-
-    const hasActiveAssignment = shift.assignments.some((assignment) =>
-      assignment.employee.id === employeeId
-      && ['assigned', 'confirmed', 'completed'].includes(assignment.status),
-    )
-    if (!hasActiveAssignment) continue
-    if (windowsOverlap(scheduleShiftLocalWindow(shift, timeZone), requestedWindow)) {
-      overlappingDateKeys.add(shiftDate)
-    }
-  }
-
-  return dateKeys.filter((dateKey) => overlappingDateKeys.has(dateKey))
+  if (!schedule || !employeeId || !zone || !startTime || !endTime) return []
+  const assigned = schedule.shifts.filter(shift => shift.assignment_type !== 'dispatch_phone_duty'
+    && shift.assignments.some(a => a.employee.id === employeeId && ['assigned', 'confirmed', 'completed'].includes(a.status)))
+  // Compare instants, not matching local calendar dates. A previous night's
+  // shift can still occupy the start of a proposed shift in another zone.
+  return dateKeys.filter(date => {
+    const [range] = inspectScheduleWallClockRangesForDates([date], startTime, endTime, zone)
+    return range && assigned.some(s => Date.parse(s.starts_at) < Date.parse(range.endsAt)
+      && Date.parse(s.ends_at) > Date.parse(range.startsAt))
+  })
 }
 
 function shiftLocalTimeValue(shift: ScheduleShift, instant: string, timeZone = shift.time_zone): string {
@@ -987,6 +967,7 @@ function EmployeePersonalSchedulePanel({
 }
 
 function EditShiftDialog({
+  weekKey, ownerId,
   availabilityRecords,
   employees,
   focusEmployeeId,
@@ -997,6 +978,8 @@ function EditShiftDialog({
   onClose,
   onRequestRemove,
 }: {
+  weekKey: string
+  ownerId: string | null
   availabilityRecords: AvailabilityRecord[]
   employees: ScheduleBuilderEmployee[]
   focusEmployeeId?: string | null
@@ -1053,6 +1036,11 @@ function EditShiftDialog({
   const selectedEmployee = selectedBuilderEmployee(employees, selectedEmployeeId)
   const timeBasisEmployee = selectedBuilderEmployee(employees, shift.time_zone_employee_id)
   const shiftSiteId = shift.post?.site.id ?? shift.event?.site?.id ?? null
+  const roster = useSchedulerRoster({
+    ownerId, weekKey, siteId: shiftSiteId, shiftId: shift.id, dates: [shiftDate],
+    startTime, endTime, dispatchMode, requiresArmed: shift.requires_armed, training: workType === 'training',
+    enabled: Boolean(shiftDate && startTime && endTime),
+  })
   const shiftSite = posts.find((post) => post.site.id === shiftSiteId)?.site
   const shiftSiteTimeZone = shiftSite?.time_zone
     ?? (shift.time_zone_source === 'site' ? shift.time_zone : null)
@@ -1103,7 +1091,7 @@ function EditShiftDialog({
     : shift.time_zone_source === 'site'
       ? 'This block was entered in Site Time. Reassigning it keeps the same stored start and end instant; the date and time fields remain in the work location’s time basis.'
       : 'This block keeps its recorded time zone. Reassigning it preserves the same stored start and end instant; no employee or browser time zone silently reinterprets it.'
-  const credentialOverrideRequired = needsArmedCredentialOverride(shift.requires_armed, selectedEmployee)
+  const credentialOverrideRequired = needsArmedCredentialOverride(shift.requires_armed, selectedEmployee, roster.byId.get(selectedEmployeeId))
   const credentialOverrideReady = credentialOverrideComplete(
     credentialOverrideRequired,
     credentialOverrideNote,
@@ -1111,15 +1099,17 @@ function EditShiftDialog({
     credentialConfirmedResponsibility,
   )
   const overtimePreviewQuery = useQuery({
-    queryKey: ['scheduled-overtime-update-preview', shift.id, selectedEmployeeId, shiftDate, startTime, endTime, dispatchMode],
-    queryFn: () => getScheduledOvertimeUpdatePreview(
+    queryKey: ['scheduled-overtime-update-preview', ownerId, shift.id, selectedEmployeeId, shiftDate, startTime, endTime, dispatchMode],
+    queryFn: ({ signal }) => schedulerCheck(signal, (bounded) => getScheduledOvertimeUpdatePreview(
       shift.id,
       selectedEmployeeId,
       shiftDate,
       startTime,
       endTime,
       isDispatchCoverageShift(shift) ? dispatchMode : 'primary_shift',
-    ),
+      bounded,
+    )),
+    retry: false,
     enabled: Boolean(selectedEmployeeId && shiftDate && startTime && endTime),
     staleTime: 0,
   })
@@ -1127,6 +1117,7 @@ function EditShiftDialog({
   const overtimeOverrideRequired = Boolean(selectedEmployeeId && overtimePreview?.requiresOverride)
   const overtimeOverrideReady = !overtimeOverrideRequired || Boolean(overtimeOverrideNote.trim())
   const overtimePreviewBlocksSave = scheduledOvertimePreviewBlocksSave(selectedEmployeeId, overtimePreviewQuery)
+    || Boolean(selectedEmployeeId && (overtimePreviewQuery.isFetching || !shiftDate || !startTime || !endTime || roster.blocksSelection(selectedEmployeeId)))
   const hasUnsavedChanges = selectedEmployeeId !== assignedEmployeeId
     || shiftDate !== shiftOperationalDate(shift)
     || startTime !== shiftLocalTimeValue(shift, shift.starts_at)
@@ -1153,6 +1144,7 @@ function EditShiftDialog({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (overtimePreviewBlocksSave || (selectedEmployeeId && !selectedEmployee) || !credentialOverrideReady || !overtimeOverrideReady) return
     mutation.reset()
     const form = new FormData(event.currentTarget)
     try {
@@ -1175,7 +1167,7 @@ function EditShiftDialog({
       isOpen,
       isOvertime,
       notes: restoreShiftNoteReferences(shift.notes, notes),
-      employeeId: String(form.get('employeeId') ?? '') || null,
+      employeeId: selectedEmployeeId || null,
       availabilityOverrideNote: availabilityConflict ? overrideNote : null,
       credentialOverrideNote: credentialOverrideRequired ? credentialOverrideNote : null,
       overtimeOverrideNote: overtimeOverrideRequired ? overtimeOverrideNote : null,
@@ -1266,13 +1258,10 @@ function EditShiftDialog({
               value={selectedEmployeeId}
             >
               <option value="">Leave open / unassigned</option>
-              {employees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {builderEmployeeOptionLabel(employee)}
-                </option>
-              ))}
+              <RosterOptions roster={roster} employees={employees} selectedId={selectedEmployeeId} label={builderEmployeeOptionLabel} />
             </select>
           </label>
+          <RosterStatus roster={roster} selectedId={selectedEmployeeId} />
           <label className="field-stack">
             <span>Notes</span>
             <textarea name="notes" onChange={(event) => setNotes(event.target.value)} rows={3} value={notes} />
@@ -1309,20 +1298,13 @@ function EditShiftDialog({
             onNoteChange={setCredentialOverrideNote}
           />
         ) : null}
-        {overtimePreviewQuery.isPending && selectedEmployeeId ? (
-          <p className="form-note">Calculating this employee's Sunday–Saturday scheduled hours...</p>
-        ) : null}
-        {overtimePreviewQuery.isError && selectedEmployeeId ? (
-          <p className="form-feedback form-feedback--error" role="alert">
-            {overtimePreviewQuery.error instanceof Error ? overtimePreviewQuery.error.message : 'Scheduled overtime could not be calculated.'}
-          </p>
-        ) : null}
+        {selectedEmployeeId && <ShiftHours editing={assignedEmployeeId === selectedEmployeeId} query={overtimePreviewQuery}
+          missing={!shiftDate || !startTime || !endTime ? 'Enter the shift date, start and end times to check hours.' : null} />}
         {overtimePreview?.requiresOverride && selectedEmployeeId ? (
           <div className="availability-override-card availability-override-card--overtime">
             <AlertCircle aria-hidden="true" size={18} />
             <div>
               <strong>Scheduled overtime approval required</strong>
-              {scheduledOvertimeLines(overtimePreview).map((line) => <p key={line}>{line}</p>)}
               <label>
                 Approval note
                 <textarea
@@ -1342,12 +1324,12 @@ function EditShiftDialog({
           <label className="check-field"><input checked={isOvertime} name="isOvertime" onChange={(event) => setIsOvertime(event.target.checked)} type="checkbox" /> Mark as overtime (schedule label only)</label>
         </div>
         {shift.requires_armed ? <p className="form-note">This shift requires an active armed credential. If the credential is not on file yet, SygShift requires a double-confirmed override reason before saving.</p> : null}
-        {suggestions?.suggestions.length ? (
+        {verifiedSuggestions(suggestions, roster).length ? (
           <div className="staffing-suggestion-card">
             <Sparkles aria-hidden="true" size={18} />
             <div>
               <strong>Suggested staffing</strong>
-              <p>{suggestions.suggestions.slice(0, 3).map((candidate) => `${staffingCandidateName(employees, candidate)} (${candidate.reason})`).join('; ')}</p>
+              <p>{verifiedSuggestions(suggestions, roster).slice(0, 3).map((candidate) => `${staffingCandidateName(employees, candidate)} (${candidate.reason})`).join('; ')}</p>
             </div>
           </div>
         ) : null}
@@ -1572,6 +1554,7 @@ function RemoveShiftDialog({
 }
 
 function SchedulerShiftModal({
+  weekKey, ownerId, suggestedId,
   availabilityRecords,
   canResolveVacancy,
   employees,
@@ -1587,6 +1570,9 @@ function SchedulerShiftModal({
   shift,
   suggestion,
 }: {
+  weekKey: string
+  ownerId: string | null
+  suggestedId?: string
   availabilityRecords: AvailabilityRecord[]
   canResolveVacancy: boolean
   employees: ScheduleBuilderEmployee[]
@@ -1606,7 +1592,11 @@ function SchedulerShiftModal({
   const openSlots = operationalOpenSlots(shift)
   const title = shiftPostLabel(shift)
   const location = shift.post?.site.name ?? shift.event?.location_name ?? shift.event?.site?.name ?? 'Unassigned location'
-  const [manualEmployeeId, setManualEmployeeId] = useState('')
+  const [manualEmployeeId, setManualEmployeeId] = useState(suggestedId ?? '')
+  const roster = useSchedulerRoster({
+    ownerId, weekKey, siteId: shift.post?.site.id ?? shift.event?.site?.id ?? null,
+    shiftId: shift.id, enabled: openSlots > 0,
+  })
   const [manualEmployeeSearch, setManualEmployeeSearch] = useState('')
   const [overrideNote, setOverrideNote] = useState('')
   const [credentialOverrideNote, setCredentialOverrideNote] = useState('')
@@ -1626,7 +1616,7 @@ function SchedulerShiftModal({
     shiftLocalTimeValue(shift, shift.ends_at),
   )
   const manualEmployee = selectedBuilderEmployee(employees, manualEmployeeId)
-  const credentialOverrideRequired = needsArmedCredentialOverride(shift.requires_armed, manualEmployee)
+  const credentialOverrideRequired = needsArmedCredentialOverride(shift.requires_armed, manualEmployee, roster.byId.get(manualEmployeeId))
   const credentialOverrideReady = credentialOverrideComplete(
     credentialOverrideRequired,
     credentialOverrideNote,
@@ -1634,8 +1624,9 @@ function SchedulerShiftModal({
     credentialConfirmedResponsibility,
   )
   const overtimePreviewQuery = useQuery({
-    queryKey: ['scheduled-overtime-preview', shift.id, manualEmployeeId],
-    queryFn: () => getScheduledOvertimePreview(shift.id, manualEmployeeId),
+    queryKey: ['scheduled-overtime-preview', ownerId, shift.id, manualEmployeeId],
+    queryFn: ({ signal }) => schedulerCheck(signal, bounded => getScheduledOvertimePreview(shift.id, manualEmployeeId, bounded)),
+    retry: false,
     enabled: Boolean(manualEmployeeId && openSlots > 0),
     staleTime: 0,
   })
@@ -1644,7 +1635,8 @@ function SchedulerShiftModal({
   const overtimeOverrideReady = !overtimeOverrideRequired || Boolean(overtimeOverrideNote.trim())
   const dispatchOverlapPreviewQuery = useQuery({
     queryKey: ['concurrent-dispatch-overlap-preview', shift.id, manualEmployeeId],
-    queryFn: () => getConcurrentDispatchOverlapPreview(shift.id, manualEmployeeId),
+    queryFn: ({ signal }) => schedulerCheck(signal, bounded => getConcurrentDispatchOverlapPreview(shift.id, manualEmployeeId, bounded)),
+    retry: false,
     enabled: Boolean(manualEmployeeId && openSlots > 0),
     staleTime: 0,
   })
@@ -1653,7 +1645,7 @@ function SchedulerShiftModal({
 
   function submitAssignment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!manualEmployeeId || openSlots === 0) return
+    if (!manualEmployeeId || openSlots === 0 || roster.blocksSelection(manualEmployeeId) || !overtimePreviewQuery.isSuccess || overtimePreviewQuery.isFetching || !dispatchOverlapPreviewQuery.isSuccess || dispatchOverlapPreviewQuery.isFetching || !overtimeOverrideReady || !dispatchOverlapReady) return
     onAssignEmployee(
       manualEmployeeId,
       manualConflict ? overrideNote : null,
@@ -1768,9 +1760,9 @@ function SchedulerShiftModal({
 
           <section className="scheduler-shift-panel__section">
           <span className="scheduler-shift-panel__label">Suggested staffing</span>
-          {suggestion?.suggestions.length ? (
+          {verifiedSuggestions(suggestion, roster).length ? (
             <div className="scheduler-panel-suggestions">
-              {suggestion.suggestions.slice(0, 5).map((candidate) => (
+              {verifiedSuggestions(suggestion, roster).slice(0, 5).map((candidate) => (
                 <article key={candidate.employeeId}>
                   <div>
                     <strong>{staffingCandidateName(employees, candidate)}</strong>
@@ -1835,13 +1827,10 @@ function SchedulerShiftModal({
               value={manualEmployeeId}
             >
               <option value="">Choose a guard</option>
-              {visibleManualEmployees.map((employee) => (
-                <option key={employee.id} value={employee.id}>
-                  {builderEmployeeOptionLabel(employee)}
-                </option>
-              ))}
+              <RosterOptions roster={roster} employees={visibleManualEmployees} selectedId={manualEmployeeId} label={builderEmployeeOptionLabel} />
             </select>
           </label>
+          <RosterStatus roster={roster} selectedId={manualEmployeeId} />
           {visibleManualEmployees.length === 0 ? (
             <p className="scheduler-select-empty">No active guards match that search.</p>
           ) : null}
@@ -1877,18 +1866,12 @@ function SchedulerShiftModal({
               onNoteChange={setCredentialOverrideNote}
             />
           ) : null}
-          {overtimePreviewQuery.isPending && manualEmployeeId ? (
-            <p className="form-note">Calculating this employee's Sunday–Saturday scheduled hours...</p>
-          ) : null}
-          {overtimePreviewQuery.isError ? (
-            <p className="scheduler-save-error" role="alert">{overtimePreviewQuery.error instanceof Error ? overtimePreviewQuery.error.message : 'Scheduled overtime could not be calculated.'}</p>
-          ) : null}
+          {manualEmployeeId && openSlots > 0 && <ShiftHours query={overtimePreviewQuery} />}
           {overtimePreview?.requiresOverride ? (
             <div className="availability-override-card availability-override-card--compact availability-override-card--overtime">
               <AlertCircle aria-hidden="true" size={17} />
               <div>
                 <strong>Scheduled overtime approval required</strong>
-                {scheduledOvertimeLines(overtimePreview).map((line) => <p key={line}>{line}</p>)}
                 <label>
                   Approval note
                   <textarea
@@ -1907,7 +1890,9 @@ function SchedulerShiftModal({
             <p className="form-note">Checking for concurrent Dispatch phone duty...</p>
           ) : null}
           {dispatchOverlapPreviewQuery.isError ? (
-            <p className="scheduler-save-error" role="alert">{dispatchOverlapPreviewQuery.error instanceof Error ? dispatchOverlapPreviewQuery.error.message : 'Concurrent Dispatch duty could not be checked.'}</p>
+            <div className="scheduler-save-error" role="alert">Concurrent Dispatch duty could not be checked.
+              <button className="secondary-button" type="button" onClick={() => void dispatchOverlapPreviewQuery.refetch()}>Retry duty check</button>
+            </div>
           ) : null}
           {dispatchOverlapPreview?.requiresAcknowledgement ? (
             <div className="availability-override-card availability-override-card--compact">
@@ -1929,7 +1914,7 @@ function SchedulerShiftModal({
               </div>
             </div>
           ) : null}
-          <button className="primary-action" disabled={isSaving || employees.length === 0 || openSlots === 0 || !manualEmployeeId || Boolean(manualConflict && !overrideNote.trim()) || !credentialOverrideReady || overtimePreviewQuery.isPending || overtimePreviewQuery.isError || !overtimeOverrideReady || dispatchOverlapPreviewQuery.isPending || dispatchOverlapPreviewQuery.isError || !dispatchOverlapReady} type="submit">
+          <button className="primary-action" disabled={isSaving || employees.length === 0 || openSlots === 0 || !manualEmployeeId || roster.blocksSelection(manualEmployeeId) || overtimePreviewQuery.isFetching || dispatchOverlapPreviewQuery.isFetching || Boolean(manualConflict && !overrideNote.trim()) || !credentialOverrideReady || overtimePreviewQuery.isPending || overtimePreviewQuery.isError || !overtimeOverrideReady || dispatchOverlapPreviewQuery.isPending || dispatchOverlapPreviewQuery.isError || !dispatchOverlapReady} type="submit">
             {isSaving ? 'Adding guard...' : isDraft ? 'Add guard' : 'Open draft & add guard'}
           </button>
           {saveError ? (
@@ -2407,6 +2392,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [employeeScheduleRange, setEmployeeScheduleRange] = useState<EmployeeScheduleRange>(requestedEmployeeRange ?? '2w')
   const [selectionOwnerId, setSelectionOwnerId] = useState<string | null>(null)
   const [siteFilter, setSiteFilter] = useState('all')
+  const [findShift, setFindShift] = useState('')
+  const [rosterChoice, setRosterChoice] = useState<{ shiftId: string, employeeId: string } | null>(null)
   const [scheduleView, setScheduleView] = useState<'site' | 'employee'>('site')
   const [employeeFilter, setEmployeeFilter] = useState('all')
   const [reviewOnly, setReviewOnly] = useState(false)
@@ -2414,6 +2401,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [confirmedOpenRepeatedTimeKey, setConfirmedOpenRepeatedTimeKey] = useState<string | null>(null)
   const [resolvingShift, setResolvingShift] = useState<ScheduleShift | null>(null)
   const [shiftEditor, setShiftEditor] = useState<ShiftEditorState | null>(null)
+  const [recheckShiftId, setRecheckShiftId] = useState<string | null>(null)
   const [removingShift, setRemovingShift] = useState<ScheduleShift | null>(null)
   const [vacancyPatrolShiftId, setVacancyPatrolShiftId] = useState<string | null>(null)
   const [selectedPlannerShiftId, setSelectedPlannerShiftId] = useState<string | null>(null)
@@ -2505,9 +2493,17 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     ])
   const canManageSalaryShiftConfirmations = sessionHasAnyPermission(sessionQuery.data, ['schedule.salary_shifts.manage'])
   const canUseScheduler = canBuildSchedule && isSchedulerHome
-  const canEditScheduler = canManageSchedule && isSchedulerHome
   const employeeOnlySchedule = sessionQuery.isSuccess && !canViewTeamSchedule && !isSchedulerHome
   const hasVacancyPatrolRequestPermission = sessionHasAnyPermission(sessionQuery.data, ['patrol.recovery.request'])
+  const detachedGrid = isSchedulerHome && searchParams.get('grid') === '1'
+  const maySeeCoverage = sessionHasAnyPermission(sessionQuery.data, ['scheduler.manage','schedule.manage','schedule.publish'])
+  const mayEditGrid = canManageSchedule || hasVacancyPatrolRequestPermission
+  const workspace = useSchedulerWorkspace(
+    canUseScheduler && selectionReady ? activeSelectionOwnerId : null,
+    mayEditGrid,
+    detachedGrid,
+  )
+  const canEditScheduler = canManageSchedule && isSchedulerHome && workspace.editor.state === 'editing'
   const vacancyPatrolRecoveryMapQuery = useQuery({
     enabled: isSupabaseConfigured && isSchedulerHome && hasVacancyPatrolRequestPermission && scheduleQuery.data?.status === 'published',
     queryFn: () => getVacancyPatrolRecoveryMap(weekKey),
@@ -2517,8 +2513,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const vacancyPatrolRecoveriesByShift = useMemo(() => new Map(
     (vacancyPatrolRecoveryMapQuery.data?.recoveries ?? []).map((recovery) => [recovery.shiftId, recovery]),
   ), [vacancyPatrolRecoveryMapQuery.data?.recoveries])
-  const canInitiateVacancyPatrolRecovery = vacancyPatrolRecoveryMapQuery.data?.permissions.canInitiate
-    ?? hasVacancyPatrolRequestPermission
+  const canInitiateVacancyPatrolRecovery = workspace.editor.state === 'editing'
+    && (vacancyPatrolRecoveryMapQuery.data?.permissions.canInitiate ?? hasVacancyPatrolRequestPermission)
   const personalScheduleTimeZone = personalDisplayTimeZone(sessionQuery.data?.timeZone ?? 'America/Denver')
   const {
     currentWeek: personalScheduleCurrentWeek,
@@ -2744,43 +2740,64 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     () => filterBuilderEmployees(builderOptionsQuery.data?.employees ?? [], openShiftEmployeeSearch, openShiftForm.employeeId),
     [builderOptionsQuery.data?.employees, openShiftEmployeeSearch, openShiftForm.employeeId],
   )
-  const openShiftCredentialOverrideRequired = needsArmedCredentialOverride(openShiftAssignmentRequiresArmed, openShiftEmployee)
+  const missingCoverage = !openShiftTimeBasisZone || (openShiftForm.mode === 'post' && !selectedPost)
+    || !openShiftForm.startTime || !openShiftForm.endTime || !openShiftDateKeys.length || !!openShiftTimePreview.error
+  const skippedPreviewDates = missingCoverage || openShiftForm.dispatchMode === 'concurrent_duty' ? [] :
+    employeeAlreadyAssignedDateKeys(scheduleQuery.data, openShiftForm.employeeId, openShiftDateKeys,
+      openShiftForm.startTime, openShiftForm.endTime, openShiftTimeBasisZone)
+  const previewDates = openShiftDateKeys.filter(d => !skippedPreviewDates.includes(d))
+  const openRoster = useSchedulerRoster({
+    ownerId: activeSelectionOwnerId, weekKey, enabled: builderOpen && canEditScheduler && !missingCoverage,
+    siteId: openShiftForm.mode === 'post' ? selectedPost?.site.id ?? null : selectedEventSite?.id ?? null,
+    postId: openShiftForm.mode === 'post' ? openShiftForm.postId : null,
+    eventTimeZone: openShiftForm.mode === 'event' ? openShiftSiteTimeZone : null,
+    useEmployeeTimeZone: openShiftHeadcount === 1, requiresArmed: openShiftAssignmentRequiresArmed, training: openShiftForm.workType === 'training',
+    dates: openShiftDateKeys, startTime: openShiftForm.startTime, endTime: openShiftForm.endTime, dispatchMode: openShiftForm.dispatchMode,
+  })
+  const openShiftCredentialOverrideRequired = needsArmedCredentialOverride(openShiftAssignmentRequiresArmed, openShiftEmployee, openRoster.byId.get(openShiftForm.employeeId))
   const openShiftCredentialOverrideReady = credentialOverrideComplete(
     openShiftCredentialOverrideRequired,
     openShiftForm.credentialOverrideNote,
     openShiftForm.credentialOverrideConfirmedKnown,
     openShiftForm.credentialOverrideConfirmedResponsibility,
   )
+  const [acknowledgedPlan, setAcknowledgedPlan] = useState('')
+  const dutyPlan = openRoster.byId.get(openShiftForm.employeeId)?.warnings.includes('Concurrent Dispatch phone duty.')
+    ? JSON.stringify([weekKey, openShiftForm.employeeId, previewDates, openShiftForm.startTime, openShiftForm.endTime,
+      openShiftForm.postId, openShiftForm.eventSiteId, openShiftForm.dispatchMode, openShiftTimeBasisZone, openShiftForm.workType])
+    : null
+  const dutyConfirmed = !dutyPlan || acknowledgedPlan === dutyPlan
   const openShiftOvertimePreviewQuery = useQuery({
     queryKey: [
       'scheduled-overtime-create-preview',
-      weekKey,
+      activeSelectionOwnerId, weekKey,
       openShiftForm.employeeId,
       openShiftForm.mode,
       openShiftForm.postId,
-      openShiftForm.eventTimeZone,
-      openShiftDateKeys.join('|'),
+      openShiftForm.eventSiteId, openShiftSiteTimeZone,
+      previewDates.join('|'),
       openShiftForm.startTime,
       openShiftForm.endTime,
       openShiftForm.dispatchMode,
       useEmployeeLocalTime,
     ],
-    queryFn: () => getScheduledOvertimeCreatePreview({
+    queryFn: ({ signal }) => schedulerCheck(signal, bounded => getScheduledOvertimeCreatePreview({
       weekStartsOn: weekKey,
       employeeId: openShiftForm.employeeId,
       postId: openShiftForm.mode === 'post' ? openShiftForm.postId : null,
-      eventTimeZone: openShiftForm.mode === 'event' ? openShiftForm.eventTimeZone : null,
-      shiftDates: openShiftDateKeys,
+      eventTimeZone: openShiftForm.mode === 'event' ? openShiftSiteTimeZone : null,
+      shiftDates: previewDates,
       startTime: openShiftForm.startTime,
       endTime: openShiftForm.endTime,
       useEmployeeTimeZone: useEmployeeLocalTime,
       dispatchMode: openShiftForm.dispatchMode,
-    }),
+    }, bounded)),
+    staleTime: 0,
     enabled: isSupabaseConfigured
       && canEditScheduler
       && builderOpen
       && Boolean(openShiftForm.employeeId)
-      && openShiftDateKeys.length > 0
+      && previewDates.length > 0 && !missingCoverage
       && Boolean(openShiftForm.startTime)
       && Boolean(openShiftForm.endTime)
       && (openShiftForm.mode === 'event' ? Boolean(openShiftTimeBasisZone) : Boolean(openShiftForm.postId)),
@@ -2833,16 +2850,20 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       const latestSchedule = latestScheduleResult.data ?? scheduleQuery.data
       syncOpenScheduleWindows(latestSchedule)
 
-      const skippedAssignedDates = employeeAlreadyAssignedDateKeys(
+      if (latestScheduleResult.isError) throw new Error('Could not refresh the latest shifts. Review the schedule before saving.')
+      const skippedAssignedDates = openShiftForm.dispatchMode === 'concurrent_duty' ? [] : employeeAlreadyAssignedDateKeys(
         latestSchedule,
         openShiftForm.employeeId,
         requestedDates,
         openShiftForm.startTime,
         openShiftForm.endTime,
-        useEmployeeLocalTime ? openShiftEmployee?.time_zone : undefined,
+        openShiftTimeBasisZone,
       )
       const skippedDateSet = new Set(skippedAssignedDates)
       const dates = requestedDates.filter((dateKey) => !skippedDateSet.has(dateKey))
+      if (dates.join('|') !== previewDates.join('|')) {
+        throw new Error('Coverage changed while you were editing. Review the updated dates and hours before saving.')
+      }
 
       if (dates.length === 0) {
         const employeeName = openShiftEmployee ? builderEmployeeName(openShiftEmployee) : 'The selected employee'
@@ -2882,6 +2903,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           payrollCategory: openShiftForm.payrollCategory,
           useEmployeeTimeZone: useEmployeeLocalTime,
           expectedTimeZone: openShiftTimeBasisZone,
+          dispatchOverlapAcknowledged: dutyPlan !== null && dutyConfirmed,
           dispatchMode: openShiftForm.dispatchMode,
         }),
       )
@@ -3371,6 +3393,38 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       status,
     }
   }).filter((site) => site.shiftCount > 0), [currentOperationalDateKey, rows])
+  const rosterSite = availableSites.find(site => site.id === siteFilter) ??
+    rows.find(row => row.id === siteFilter && row.type === 'site')
+  const openings = visibleRows.flatMap(row => row.shifts)
+    .filter(s => operationalOpenSlots(s) > 0 && shiftOperationalDate(s) >= currentOperationalDateKey)
+    .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
+  const chosenOpening = openings.find(s => s.id === findShift)
+  const showCoverage = selectionReady && maySeeCoverage && canEditScheduler && scheduleView === 'site' && !isHistoricalSchedulerWeek && Boolean(rosterSite)
+  const coverageRoster = useSchedulerRoster({
+    ownerId: activeSelectionOwnerId, weekKey, siteId: rosterSite?.id ?? null,
+    shiftId: chosenOpening?.id, enabled: showCoverage,
+  })
+  const weeklyRoster = useSchedulerRoster({
+    ownerId: activeSelectionOwnerId, weekKey, siteId: null, enabled: selectionReady && isSchedulerHome && maySeeCoverage && !!scheduleQuery.data,
+  })
+  const weeklyTeam = weeklyRoster.data?.employees ?? []
+  const hoursByEmployee = new Map(weeklyTeam.map(row => [row.employeeId, row]))
+  const weeklyIssues = weeklyRoster.data?.review ?? []
+  function staffingCandidateNameById(id: string) {
+    return employeeFilterOptions.find(item => item.id === id)?.name ?? 'Review assignment'
+  }
+  const weeklyOvertime = weeklyTeam.filter(row => row.overtimeMinutes > 0).sort((a, b) => b.overtimeMinutes - a.overtimeMinutes)
+  const weeklyNear = weeklyTeam.filter(row => row.currentMinutes >= 2160 && !row.overtimeMinutes)
+  const employeeHoursLabel = (employeeId: string) => {
+    const item = hoursByEmployee.get(employeeId)
+    return item ? ' · ' + hourLabel(item.currentMinutes) + (item.overtimeMinutes ? ' · ' + hourLabel(item.overtimeMinutes) + ' OT' : item.currentMinutes === 2400 ? ' · at limit' : '') : ''
+  }
+  useEffect(() => {
+    if (!isSchedulerHome || !scheduleQuery.dataUpdatedAt) return
+    for (const key of ['scheduler-roster', 'scheduled-overtime-preview', 'scheduled-overtime-create-preview', 'scheduled-overtime-update-preview', 'concurrent-dispatch-overlap-preview']) {
+      void queryClient.invalidateQueries({ queryKey: [key] })
+    }
+  }, [isSchedulerHome, queryClient, scheduleQuery.dataUpdatedAt])
   const selectedPlannerShift = useMemo(() => {
     if (!selectedPlannerShiftId) return null
     return scheduleQuery.data?.shifts.find((shift) => shift.id === selectedPlannerShiftId) ?? null
@@ -3410,6 +3464,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
   useEffect(() => {
     if (canEditScheduler) return
+    // Across an account handoff retain only the selected ID, never the old
+    // employee's form, confirmation or shift values.
+    if (canManageSchedule && isSchedulerHome && !selectionReady && shiftEditor?.editableShift) {
+      setRecheckShiftId(shiftEditor.editableShift.id)
+    } else if (!canManageSchedule || !isSchedulerHome) {
+      setRecheckShiftId(null)
+    }
     setBuilderOpen(false)
     setCancelDraftConfirmOpen(false)
     setCopyWeekOpen(false)
@@ -3420,7 +3481,14 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     setSelectedSchedulerDayKey(null)
     setSelectedPlannerShiftId(null)
     setVacancyPatrolShiftId(null)
-  }, [canEditScheduler])
+  }, [canEditScheduler, canManageSchedule, isSchedulerHome, selectionReady, shiftEditor])
+
+  useEffect(() => {
+    if (!recheckShiftId || !canEditScheduler || scheduleQuery.isPending || scheduleQuery.isFetching) return
+    setRecheckShiftId(null)
+    const current = scheduleQuery.isSuccess && scheduleQuery.data?.shifts.find((shift) => shift.id === recheckShiftId)
+    if (current && !shiftEditor) setShiftEditor({ originalShift: current, editableShift: current, status: 'ready' })
+  }, [canEditScheduler, recheckShiftId, scheduleQuery.data, scheduleQuery.isFetching, scheduleQuery.isPending, scheduleQuery.isSuccess, shiftEditor])
 
   useEffect(() => {
     if (employeeWeekOpen && (scheduleView !== 'employee' || employeeFilter === 'all')) {
@@ -3429,6 +3497,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   }, [employeeFilter, employeeWeekOpen, scheduleView])
 
   function updateOpenShiftForm(update: Partial<OpenShiftFormState>) {
+    if (Object.keys(update).some(key => ['employeeId','postId','eventSiteId','shiftDate','startTime','endTime','dispatchMode','workType'].includes(key))) setAcknowledgedPlan('')
     setBuilderMessage(null)
     setOpenShiftForm((current) => {
       const next = { ...current, ...update }
@@ -3514,12 +3583,16 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   function handleCreateOpenShift(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBuilderMessage(null)
+    if (!dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending
+      || openShiftOvertimePreviewFailed || !openShiftOvertimeOverrideReady || missingCoverage || !previewDates.length) return
     createOpenShiftMutation.mutate()
   }
 
   function editShift(shift: ScheduleShift) {
     if (!canEditScheduler) return
     updateDraftShiftMutation.reset()
+    setSelectedPlannerShiftId(null)
+    setRosterChoice(null)
     setBuilderOpen(false)
     setResolvingShift(null)
     setBuilderMessage(null)
@@ -3539,8 +3612,14 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     setVacancyPatrolShiftId(shift.id)
   }
 
-  function applySuggestedEmployee(shift: ScheduleShift, employeeId: string) {
-    assignPlannerEmployee(shift, employeeId)
+  function findCoverageFor(shift: ScheduleShift) {
+    if (!canEditScheduler || isHistoricalSchedulerWeek) return
+    setScheduleView('site')
+    setSiteFilter(shift.post?.site.id ?? shift.event?.site?.id ?? 'all')
+    setSearch('')
+    setReviewOnly(false)
+    setRosterChoice(null)
+    setSelectedPlannerShiftId(shift.id)
   }
 
   function closeShiftEditor() {
@@ -3628,9 +3707,25 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const canExportCalendar = employeeOnlySchedule
     ? employeePersonalScheduleShifts.length > 0
     : scheduleQuery.data?.status === 'published'
+  const addShiftButton = canEditScheduler ? (
+    <button
+      className="secondary-button"
+      onClick={() => {
+        setBuilderOpen(true)
+        setOpenShiftEmployeeSearch('')
+        setOpenShiftForm(openShiftFormForCurrentFocus())
+        setBuilderMessage(null)
+      }}
+      type="button"
+    >
+      <Plus aria-hidden="true" size={18} />
+      Add shift or event
+    </button>
+  ) : null
 
   return (
-    <div className={isSchedulerHome ? 'page page--schedule page--scheduler' : 'page page--schedule'}>
+    <div className={isSchedulerHome ? 'page page--schedule page--scheduler' : 'page page--schedule'}
+      data-grid-focus={workspace.focused || undefined}>
       <section className="page-intro schedule-intro">
         <div>
           <p className="eyebrow">{employeeOnlySchedule ? 'My schedule' : 'Operations'}</p>
@@ -3664,6 +3759,60 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           </div>
         ) : null}
       </section>
+
+      {canUseScheduler ? (
+        <div className="scheduler-display-tools" role="group" aria-label="Scheduler display">
+          <button className="secondary-button secondary-button--small" onClick={workspace.toggleFocus}
+            aria-pressed={workspace.focused} type="button">
+            <Maximize2 aria-hidden="true" size={17} />
+            {workspace.focused ? 'Exit focus' : 'Focus mode'}
+          </button>
+          {!detachedGrid ? (
+            <button className="secondary-button secondary-button--small" type="button"
+              disabled={!selectionReady || workspace.pending || (mayEditGrid && workspace.editor.state !== 'editing')}
+              onClick={() => workspace.editor.popOut(weekKey)}>
+              Pop out grid
+            </button>
+          ) : null}
+          {!workspace.focused ? (
+            <>
+              <button className="secondary-button secondary-button--small" type="button"
+                aria-expanded={workspace.planner} onClick={() => workspace.togglePanel('planner')}>
+                {workspace.planner ? 'Hide' : 'Show'} six-week planner
+              </button>
+              {canViewTeamSchedule ? (
+                <button className="secondary-button secondary-button--small" type="button"
+                  aria-expanded={workspace.summary} onClick={() => workspace.togglePanel('summary')}>
+                  {workspace.summary ? 'Hide' : 'Show'} summary
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <strong>
+              {scheduleQuery.data
+                ? `${scheduleQuery.data.status === 'draft' ? 'Draft' : 'Published'} · Revision ${scheduleQuery.data.revision}`
+                : 'Scheduler'}
+            </strong>
+          )}
+          {workspace.focused && !isHistoricalSchedulerWeek ? addShiftButton : null}
+          {workspace.editor.handoffWarning ? <span role="alert">{workspace.editor.handoffWarning}</span> : null}
+          {selectionReady && mayEditGrid && workspace.editor.state !== 'editing' ? (
+            <>
+              <span role="status">
+                {workspace.editor.state === 'checking' ? 'Checking for other editors and refreshing the week…'
+                  : workspace.editor.state === 'paused' ? 'Read-only. Close the pop-out before resuming here. If it was blocked, you can resume now.'
+                  : workspace.editor.state === 'busy' ? 'Read-only. Finish editing and close the other Scheduler window first.'
+                  : workspace.editor.state === 'failed' ? 'Read-only. Could not verify the latest schedule or editing window.'
+                  : 'Read-only. This browser only supports editing in the original window.'}
+              </span>
+              {workspace.editor.state !== 'checking' && workspace.editor.state !== 'unavailable' ? (
+                <button className="secondary-button secondary-button--small" type="button"
+                  onClick={workspace.editor.resume}>Resume editing here</button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+      ) : null}
 
       {isSupabaseConfigured && isSchedulerHome && selectionReady && sessionQuery.isSuccess
         && sessionQuery.data?.employeeId && canCheckSchedulePublication(sessionQuery.data.permissions) ? (
@@ -3741,7 +3890,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         />
       ) : null}
 
-      {canUseScheduler ? (
+      {canUseScheduler && !workspace.focused ? (
         <section className={scheduleQuery.data?.status === 'draft' ? 'scheduler-workspace scheduler-workspace--draft' : 'scheduler-workspace'} aria-label="Scheduler workspace">
           <div className="scheduler-workspace__hero">
             <div>
@@ -3802,19 +3951,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     {ensureDraftMutation.isPending ? 'Opening draft...' : 'Start schedule work'}
                   </button>
                 )}
-                <button
-                  className="secondary-button"
-                  onClick={() => {
-                    setBuilderOpen(true)
-                    setOpenShiftEmployeeSearch('')
-                    setOpenShiftForm(openShiftFormForCurrentFocus())
-                    setBuilderMessage(null)
-                  }}
-                  type="button"
-                >
-                  <Plus aria-hidden="true" size={18} />
-                  Add shift or event
-                </button>
+                {addShiftButton}
                 <button
                   className="secondary-button"
                   disabled={!scheduleQuery.data || copyWeekMutation.isPending}
@@ -3845,21 +3982,22 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             ) : null}
           </div>
 
-          <div className="scheduler-week-strip" aria-label="Six-week planning shortcuts">
-            {planningWeeks.map((week) => (
-              <button
-                className={week.key === weekKey ? 'scheduler-week-tile is-active' : 'scheduler-week-tile'}
-                key={week.key}
-                onClick={() => jumpToWeek(week.startsOn)}
-                type="button"
-              >
-                <span>{week.label}</span>
-                <strong>{week.range}</strong>
-              </button>
-            ))}
-          </div>
-
-          {scheduleQuery.data?.status === 'draft' ? (
+          {workspace.planner ? (
+            <div className="scheduler-week-strip" aria-label="Six-week planning shortcuts">
+              {planningWeeks.map((week) => (
+                <button
+                  className={week.key === weekKey ? 'scheduler-week-tile is-active' : 'scheduler-week-tile'}
+                  key={week.key}
+                  onClick={() => jumpToWeek(week.startsOn)}
+                  type="button"
+                >
+                  <span>{week.label}</span>
+                  <strong>{week.range}</strong>
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {workspace.planner && scheduleQuery.data?.status === 'draft' ? (
             <div className="draft-guidance-grid">
               <article>
                 <span>1</span>
@@ -3881,7 +4019,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         </section>
       ) : null}
 
-      {scheduleQuery.data?.status === 'draft' && canEditScheduler ? (
+      {scheduleQuery.data?.status === 'draft' && canEditScheduler && !workspace.focused ? (
         <section className="panel scheduler-suggestions" aria-labelledby="scheduler-suggestions-title">
           <div className="panel-heading">
             <div>
@@ -3914,25 +4052,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                       <span>{item.openSlots} open</span>
                     </div>
                     <h3>{item.title}</h3>
-                    {item.suggestion?.suggestions.length ? (
-                      <p>
-                        Best matches: {item.suggestion.suggestions.slice(0, 3).map((candidate) => `${staffingCandidateName(builderOptionsQuery.data?.employees ?? [], candidate)} (${candidate.reason})`).join('; ')}
-                      </p>
-                    ) : (
-                      <p>No safe active employee suggestion was found for this slot. Add it manually or leave it open.</p>
-                    )}
+                    <p>Compare cleared guards, available hours and overtime for this opening.</p>
                   </div>
                   <div className="scheduler-suggestion-actions">
-                    {item.suggestion?.suggestions[0] ? (
-                      <button
-                        className="primary-action"
-                        disabled={addDraftShiftAssignmentMutation.isPending || ensureDraftMutation.isPending}
-                        onClick={() => applySuggestedEmployee(item.shift, item.suggestion!.suggestions[0].employeeId)}
-                        type="button"
-                      >
-                        Assign best match
-                      </button>
-                    ) : null}
+                    <button className="primary-action" disabled={addDraftShiftAssignmentMutation.isPending || ensureDraftMutation.isPending}
+                      onClick={() => findCoverageFor(item.shift)} type="button">
+                      Find coverage
+                    </button>
                     <button className="secondary-button" onClick={() => editShift(item.shift)} type="button">
                       Edit manually
                     </button>
@@ -4215,16 +4341,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   value={openShiftForm.employeeId}
                 >
                   <option value="">Leave open for requests</option>
-                  {visibleOpenShiftEmployees.map((employee) => (
-                      <option key={employee.id} value={employee.id}>
-                        {builderEmployeeOptionLabel(employee)}
-                      </option>
-                    ))}
+                  <RosterOptions roster={openRoster} employees={visibleOpenShiftEmployees} selectedId={openShiftForm.employeeId} label={builderEmployeeOptionLabel} />
                 </select>
                 {visibleOpenShiftEmployees.length === 0 ? (
                   <small>No active guards match that search.</small>
                 ) : null}
               </label>
+              <RosterStatus roster={openRoster} selectedId={openShiftForm.employeeId} />
               {openShiftForm.employeeId && openShiftArmedHeadcount > 0 && openShiftUnarmedHeadcount > 0 ? (
                 <label>
                   Initial guard position
@@ -4364,23 +4487,24 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               />
             ) : null}
 
-            {openShiftOvertimePreviewPending ? (
-              <p className="form-note">Calculating this employee's Sunday–Saturday scheduled hours...</p>
-            ) : null}
-            {openShiftOvertimePreviewFailed ? (
-              <p className="form-feedback form-feedback--error" role="alert">
-                {openShiftOvertimePreviewQuery.error instanceof Error
-                  ? openShiftOvertimePreviewQuery.error.message
-                  : 'Scheduled overtime could not be calculated for this coverage plan.'}
-              </p>
-            ) : null}
+            {dutyPlan && (
+              <label className="check-field">
+                <input checked={dutyConfirmed} type="checkbox" required
+                  onChange={e => setAcknowledgedPlan(e.target.checked ? dutyPlan : '')} />
+                I acknowledge the overlapping Dispatch phone duty for this plan. It does not add a second paid shift.
+              </label>
+            )}
+            {skippedPreviewDates.length > 0 && <p className="form-note">Already assigned · excluding {skippedPreviewDates.map(dateKeyDisplay).join(', ')} from this plan.</p>}
+            {openShiftForm.employeeId && <ShiftHours query={openShiftOvertimePreviewQuery}
+              missing={missingCoverage ? 'Choose the post or event, date and valid times to check hours.' :
+                !previewDates.length ? 'No dates left to assign. Choose a different time or employee.' : null} />}
             {openShiftOvertimePreviewQuery.data?.requiresOverride && openShiftEmployee ? (
               <div className="availability-override-card availability-override-card--overtime">
                 <AlertCircle aria-hidden="true" size={18} />
                 <div>
                   <strong>Scheduled overtime approval required</strong>
                   <p>{builderEmployeeName(openShiftEmployee)}</p>
-                  {scheduledOvertimeLines(openShiftOvertimePreviewQuery.data).map((line) => <p key={line}>{line}</p>)}
+                  <p>Enter the reason for adding overtime to this schedule.</p>
                   {openShiftOvertimePreviewQuery.data.countedShifts.length ? (
                     <details className="overtime-counted-shifts">
                       <summary>View the {openShiftOvertimePreviewQuery.data.countedShifts.length} existing shift{openShiftOvertimePreviewQuery.data.countedShifts.length === 1 ? '' : 's'} counted for the week of {openShiftOvertimePreviewQuery.data.weekStartsOn}</summary>
@@ -4450,7 +4574,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               </button>
               <button
                 className="primary-action"
-                disabled={createOpenShiftMutation.isPending || builderOptionsQuery.isPending || Boolean(openShiftTimePreview.error) || openRepeatedTimeNeedsConfirmation || !openShiftTimeBasisZone || openShiftOvertimePreviewPending || openShiftOvertimePreviewFailed || openShiftDateKeys.length === 0 || Boolean(openShiftAvailabilityConflict && !openShiftForm.availabilityOverrideNote.trim()) || !openShiftCredentialOverrideReady || !openShiftOvertimeOverrideReady}
+                disabled={createOpenShiftMutation.isPending || builderOptionsQuery.isPending || Boolean(openShiftTimePreview.error) || openRepeatedTimeNeedsConfirmation || !openShiftTimeBasisZone || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending || openShiftOvertimePreviewFailed || openShiftDateKeys.length === 0 || Boolean(openShiftAvailabilityConflict && !openShiftForm.availabilityOverrideNote.trim()) || !openShiftCredentialOverrideReady || !openShiftOvertimeOverrideReady}
                 type="submit"
               >
                 {createOpenShiftMutation.isPending
@@ -4484,6 +4608,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
       {canEditScheduler && shiftEditor?.status === 'ready' && shiftEditor.editableShift ? (
         <EditShiftDialog
+          ownerId={activeSelectionOwnerId} weekKey={weekKey}
           availabilityRecords={availabilityQuery.data?.availability ?? []}
           employees={builderOptionsQuery.data?.employees ?? []}
           focusEmployeeId={focusedEmployeeId}
@@ -4674,7 +4799,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         />
       ) : null}
 
-      {canEditScheduler && reviewItems.length > 0 ? (
+      {canEditScheduler && reviewItems.length > 0 && !workspace.focused ? (
         <section className="panel schedule-review-workbench" aria-labelledby="schedule-review-workbench-title">
           <div className="schedule-review-workbench__heading">
             <div>
@@ -4738,7 +4863,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         </section>
       ) : null}
 
-      {scheduleQuery.data && canViewTeamSchedule ? (
+      {scheduleQuery.data && canViewTeamSchedule && (!isSchedulerHome || workspace.summary) ? (
         <section className="schedule-admin-summary" aria-label={scheduleQuery.data.status === 'draft' ? 'Draft schedule summary' : 'Published schedule summary'}>
           <article><span>{scheduleQuery.data.status === 'draft' ? 'Draft shifts' : 'Published shifts'}</span><strong>{scheduleSummary.shifts}</strong><small>Revision {scheduleQuery.data.revision}</small></article>
           <article><span>Assigned slots</span><strong>{scheduleSummary.assigned}</strong><small>{scheduleSummary.employees} employees on schedule</small></article>
@@ -4839,13 +4964,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                         >
                           <option value="all">All employees</option>
                           {employeeFilterOptions.map((employee) => (
-                            <option key={employee.id} value={employee.id}>{employee.name}</option>
+                            <option key={employee.id} value={employee.id}>{employee.name}{employeeHoursLabel(employee.id)}</option>
                           ))}
                         </select>
                       </label>
                       <button
                         className="secondary-button scheduler-full-week-button"
-                        disabled={employeeFilter === 'all' || !selectedEmployeeWeekRow}
+                        disabled={!canEditScheduler || employeeFilter === 'all' || !selectedEmployeeWeekRow}
                         onClick={() => setEmployeeWeekOpen(true)}
                         title={employeeFilter === 'all' ? 'Choose one employee to open the full-week view' : 'Open full weekly schedule'}
                         type="button"
@@ -4864,6 +4989,72 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               <article><span>Review</span><strong>{visibleScheduleSummary.review}</strong></article>
             </div>
           </div>
+
+          {maySeeCoverage && selectionReady && scheduleQuery.data ? (
+            <div className="scheduler-readiness">
+              {weeklyRoster.isError ? (
+                <p role="alert">Coverage review unavailable. <button type="button" className="secondary-button" onClick={() => void weeklyRoster.refetch()}>Retry review</button></p>
+              ) : weeklyRoster.data ? (
+                <details>
+                  <summary>
+                    <strong>Week review · all sites</strong>
+                    <span>{hourLabel(weeklyOvertime.reduce((sum, row) => sum + row.overtimeMinutes, 0))} OT · {weeklyOvertime.length} employees</span>
+                    <span>{weeklyNear.length} approaching or at 40h</span>
+                    <span>{scheduleQuery.data.shifts.reduce((sum, s) => sum + operationalOpenSlots(s), 0)} open positions</span>
+                    <span>{weeklyIssues.length} coverage flags</span>
+                  </summary>
+                  <div className="scheduler-readiness__list">
+                    <p>Sunday–Saturday · Denver time. Scheduled hours, not punches. Review the full week before publishing.</p>
+                    {weeklyIssues.map(({ shiftId, employeeId, blockers, warnings }) => {
+                      const s = scheduleQuery.data?.shifts.find(item => item.id === shiftId)
+                      return <p key={shiftId + employeeId}><strong>{staffingCandidateNameById(employeeId)}</strong>
+                        {s && ' · ' + shiftSiteLabel(s) + ' · ' + dateKeyDisplay(shiftOperationalDate(s)) + ' · ' + shiftTimeRange(s)}
+                        {' — '}{[...blockers, ...warnings].join(' · ')}</p>
+                    })}
+                    {[...weeklyOvertime, ...weeklyNear].map(row => <p key={row.employeeId}>
+                      <strong>{staffingCandidateNameById(row.employeeId)}</strong>{employeeHoursLabel(row.employeeId)}
+                    </p>)}
+                    {scheduleQuery.data.shifts.filter(s => operationalOpenSlots(s) > 0).map(s => (
+                      <p key={s.id}>{shiftSiteLabel(s)} · {shiftPostLabel(s)} · {dateKeyDisplay(shiftOperationalDate(s))} · {shiftTimeRange(s)} · {operationalOpenSlots(s)} open
+                        {canEditScheduler && shiftOperationalDate(s) >= currentOperationalDateKey && (s.post?.site.id || s.event?.site?.id) ? (
+                          <button type="button" className="secondary-button secondary-button--small" onClick={() => {
+                            setScheduleView('site'); setSiteFilter(s.post?.site.id ?? s.event?.site?.id ?? 'all')
+                            setReviewOnly(false); setSearch(''); setFindShift(s.id)
+                          }}>Find coverage</button>
+                        ) : null}
+                      </p>
+                    ))}
+                  </div>
+                </details>
+              ) : <p role="status">Checking coverage across all sites…</p>}
+            </div>
+          ) : null}
+          {canEditScheduler && !isHistoricalSchedulerWeek && scheduleView === 'site' && (
+            <div className="scheduler-coverage-search">
+              <label>Find coverage
+                <select aria-label="Coverage site" value={siteFilter} onChange={e => { setFindShift(''); setSiteFilter(e.target.value) }}>
+                  <option value="all">All sites</option>
+                  {availableSites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
+                  {rows.filter(row => !availableSites.some(site => site.id === row.id)).map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
+                </select>
+              </label>
+              {rosterSite && <label>Compare guards for
+                <select aria-label="Compare guards for opening" value={chosenOpening?.id ?? ''} onChange={e => setFindShift(e.target.value)}>
+                  <option value="">Site roster · all posts</option>
+                  {openings.map(s => <option key={s.id} value={s.id}>{shiftPostLabel(s)} · {dateKeyDisplay(shiftOperationalDate(s))} · {shiftTimeRange(s)} · {s.requires_armed ? 'Armed' : 'Unarmed'}</option>)}
+                </select>
+              </label>}
+            </div>
+          )}
+          {showCoverage && rosterSite && (
+            <SchedulerRoster key={rosterSite.id} roster={coverageRoster} siteName={rosterSite.name}
+              employees={builderOptionsQuery.data?.employees ?? []}
+              shiftLabel={chosenOpening ? shiftPostLabel(chosenOpening) + ' · ' + shiftTimeRange(chosenOpening) : undefined}
+              onAssign={chosenOpening ? employeeId => {
+                setRosterChoice({ shiftId: chosenOpening.id, employeeId })
+                setSelectedPlannerShiftId(chosenOpening.id)
+              } : undefined} />
+          )}
 
           {!isSupabaseConfigured ? (
             <DataStatePanel icon={DatabaseZap} title="Scheduler ready for the secure connection">
@@ -4890,7 +5081,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 </header>
                 <button
                   className={siteFilter === 'all' ? 'scheduler-location-button is-active' : 'scheduler-location-button'}
-                  onClick={() => setSiteFilter('all')}
+                  onClick={() => { setFindShift(''); setSiteFilter('all') }}
                   type="button"
                 >
                   <span>All sites</span>
@@ -4901,7 +5092,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     <button
                       className={siteFilter === site.id ? 'scheduler-location-button is-active' : 'scheduler-location-button'}
                       key={site.id}
-                      onClick={() => setSiteFilter(site.id)}
+                      onClick={() => { setFindShift(''); setSiteFilter(site.id) }}
                       type="button"
                     >
                       <span>
@@ -4963,7 +5154,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                                       canResolveVacancy={canInitiateVacancyPatrolRecovery && !isHistoricalSchedulerWeek && vacancyPatrolRecoveryEligible(scheduleQuery.data?.status, shift, scheduleServerTimeQuery.data?.serverTime)}
                                       compact
                                       key={shift.id}
-                                      onEdit={(targetShift) => setSelectedPlannerShiftId(targetShift.id)}
+                                      onEdit={(targetShift) => { setRosterChoice(null); setSelectedPlannerShiftId(targetShift.id) }}
                                       onResolve={(targetShift) => {
                                         setBuilderOpen(false)
                                         setBuilderMessage(null)
@@ -4995,6 +5186,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
               {canEditScheduler && !isHistoricalSchedulerWeek && selectedPlannerShift ? (
                 <SchedulerShiftModal
+                  ownerId={activeSelectionOwnerId} weekKey={weekKey}
+                  suggestedId={rosterChoice?.shiftId === selectedPlannerShift.id ? rosterChoice.employeeId : undefined}
                   availabilityRecords={availabilityQuery.data?.availability ?? []}
                   canResolveVacancy={canInitiateVacancyPatrolRecovery
                     && vacancyPatrolRecoveryEligible(scheduleQuery.data?.status, selectedPlannerShift, scheduleServerTimeQuery.data?.serverTime)
@@ -5003,12 +5196,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   isDraft={scheduleQuery.data.status === 'draft'}
                   isSaving={addDraftShiftAssignmentMutation.isPending || ensureDraftMutation.isPending}
                   onAssignEmployee={(employeeId, availabilityOverrideNote, credentialOverrideNote, overtimeOverrideNote, dispatchOverlapAcknowledged) => assignPlannerEmployee(selectedPlannerShift, employeeId, availabilityOverrideNote, credentialOverrideNote, overtimeOverrideNote, dispatchOverlapAcknowledged)}
-                  onClose={() => setSelectedPlannerShiftId(null)}
+                  onClose={() => { setRosterChoice(null); setSelectedPlannerShiftId(null) }}
                   onEdit={() => editShift(selectedPlannerShift)}
-                  onRequestRemove={() => requestShiftRemoval(selectedPlannerShift)}
+                  onRequestRemove={() => { setSelectedPlannerShiftId(null); requestShiftRemoval(selectedPlannerShift) }}
                   onResolve={() => {
                     setBuilderOpen(false)
                     setBuilderMessage(null)
+                    setSelectedPlannerShiftId(null)
                     setResolvingShift(selectedPlannerShift)
                   }}
                   onResolveVacancy={() => openVacancyPatrolRecovery(selectedPlannerShift)}

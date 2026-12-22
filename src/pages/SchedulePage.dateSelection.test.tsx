@@ -190,7 +190,10 @@ describe('Schedule date retention', () => {
     await queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] })
     await waitFor(() => expect(screen.queryByText('Test McTester')).toBeNull())
     expect(mocks.rpc).toHaveBeenCalledWith('sygilant_schedule_publish_warnings_v1')
-    expect([...new Set(mocks.rpc.mock.calls.map(([name]) => name))]).toEqual(['sygilant_schedule_publish_warnings_v1'])
+    expect([...new Set(mocks.rpc.mock.calls.map(([name]) => name))].sort()).toEqual(['get_scheduler_roster_v1', 'sygilant_schedule_publish_warnings_v1'])
+    expect(mocks.rpc).toHaveBeenCalledWith('get_scheduler_roster_v1', expect.objectContaining({
+      target_week_starts_on: '2026-10-18', target_site_id: null, target_shift_id: null,
+    }))
     vi.setSystemTime(new Date('2026-10-19T16:00:00.000Z'))
   })
 
