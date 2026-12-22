@@ -42,15 +42,15 @@ describe('scheduler behavior guardrails', () => {
   it('uses draft-safe language when adding shifts from the scheduler', () => {
     expect(schedulePage).toContain("'Saving draft...'")
     expect(schedulePage).toContain('busyLabel="Saving schedule draft..."')
-    expect(schedulePage).toContain('Save ${openShiftDateKeys.length === 1 ? \'draft shift\'')
-    expect(schedulePage).toContain('Save ${openShiftDateKeys.length === 1 ? \'open draft shift\'')
+    expect(schedulePage).toContain('Save ${previewDates.length === 1 ? \'draft shift\'')
+    expect(schedulePage).toContain('Save ${previewDates.length === 1 ? \'open draft shift\'')
     expect(schedulePage).toContain('assigned coverage plan${createdCount === 1 ? \'\' : \'s\'} saved to the draft')
     expect(schedulePage).toContain('open coverage plan${createdCount === 1 ? \'\' : \'s\'} saved to the draft')
 
     const addShiftButtonBlock = /createOpenShiftMutation\.isPending[\s\S]+?<\/button>/.exec(schedulePage)?.[0] ?? ''
     expect(addShiftButtonBlock).not.toContain('Publishing...')
-    expect(addShiftButtonBlock).not.toContain('Publish ${openShiftDateKeys.length === 1 ? \'assigned shift\'')
-    expect(addShiftButtonBlock).not.toContain('Publish ${openShiftDateKeys.length === 1 ? \'open shift\'')
+    expect(addShiftButtonBlock).not.toContain('Publish ${previewDates.length === 1 ? \'assigned shift\'')
+    expect(addShiftButtonBlock).not.toContain('Publish ${previewDates.length === 1 ? \'open shift\'')
   })
 
   it('closes the full shift editor after a draft shift save succeeds', () => {

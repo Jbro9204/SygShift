@@ -102,7 +102,7 @@ function useSchedulerEditor(owner: string | null, detached: boolean) {
       setPaused(null)
       setAttempt((previous) => previous + 1)
     },
-    popOut(week: string) {
+    popOut(week: string, beginHandoff: () => string | undefined) {
       if (dialogOpen() || client.isMutating()) return
       if (editingClearance()) {
         setHandoffWarning('Finish and close site settings before popping out the grid. Your changes are still here.')
@@ -111,6 +111,8 @@ function useSchedulerEditor(owner: string | null, detached: boolean) {
       setHandoffWarning(null)
       if (locks && state === 'editing') setPaused(owner)
       const query = new URLSearchParams({ week, grid: '1' })
+      const viewId = beginHandoff()
+      if (viewId) query.set('view', viewId)
       window.open(`/scheduler?${query}`, '_blank', 'noopener,noreferrer,popup,width=1440,height=950')
     },
   }

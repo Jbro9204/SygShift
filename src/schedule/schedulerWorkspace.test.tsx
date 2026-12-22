@@ -130,7 +130,7 @@ describe('Scheduler display and pop-out coordination', () => {
     const original = mount()
     await original.elements.findByText('Add shift or event')
     fireEvent.click(original.elements.getByText('Pop out grid'))
-    expect(open).toHaveBeenCalledWith('/scheduler?week=2099-01-04&grid=1', '_blank', expect.stringContaining('noopener,noreferrer'))
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^\/scheduler\?week=2099-01-04&grid=1&view=[a-f0-9-]{36}$/), '_blank', expect.stringContaining('noopener,noreferrer'))
     expect(original.elements.queryByText('Add shift or event')).toBeNull()
     const child = mount(true)
     expect(await child.elements.findByText('Exit focus')).toBeVisible()

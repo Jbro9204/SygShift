@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { initialGuardView } from '../schedule/schedulerView'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -45,6 +47,7 @@ beforeEach(() => {
 
 function Example({ selectedId }: { selectedId?: string }) {
   const query = useSchedulerRoster(request)
+  const [view, setView] = useState(initialGuardView)
   if (selectedId !== undefined) return (
     <>
       <select aria-label="Employee" value={selectedId} onChange={() => undefined}>
@@ -55,7 +58,7 @@ function Example({ selectedId }: { selectedId?: string }) {
       <button disabled={query.blocksSelection(selectedId)} type="button">Save shift</button>
     </>
   )
-  return <SchedulerRoster employees={employees} roster={query} siteName="Test site" onAssign={assign} />
+  return <SchedulerRoster view={view} onViewChange={setView} employees={employees} roster={query} siteName="Test site" onAssign={assign} />
 }
 
 function show(selectedId?: string) {

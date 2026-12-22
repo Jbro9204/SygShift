@@ -26,7 +26,7 @@ function lookup(name: string, args: Record<string,any> = {}) {
   const preview = (employeeId:string) => {
     const i = people.findIndex(p => p.id === employeeId)
     const currentMinutes = [32,36,16,40][i] * 60
-    const proposedMinutes = 480
+    const proposedMinutes = 480 * (name === 'get_scheduled_overtime_create_preview_v2' ? args.shift_operational_dates.length : 1)
     const resultingMinutes = currentMinutes + proposedMinutes
     const overtimeMinutes = Math.max(0, resultingMinutes - 2400)
     return {employeeId,shiftId:shift.id,currentMinutes,proposedMinutes,resultingMinutes,overtimeMinutes,
@@ -39,7 +39,16 @@ function lookup(name: string, args: Record<string,any> = {}) {
       accessGeneration:1,active:true,authSessionActive:true,emergencyAccessEnforced:true,emergencyAccessState:'active',
       has_mfa:true,mfa_required:true,mfa_enrolled_at:null,must_change_password:false,password_changed_at:null,
     }
-    case 'get_weekly_schedule_payload': return {...draft,week_starts_on:args.target_week_starts_on}
+    case 'get_weekly_schedule_payload': {
+      if (args.target_week_starts_on === week && sessionStorage.getItem('assigned-days')) {
+        const assigned = ['2030-01-06','2030-01-07'].map((date,i)=>({
+          ...shift, id:id(31+i), is_open:false, starts_at:date+'T15:00:00Z', ends_at:date+'T23:00:00Z',
+          assignments:[{id:id(41+i),status:'assigned',employee:people[0]}],
+        }))
+        return {...draft,shifts:[...assigned,shift]}
+      }
+      return {...draft,week_starts_on:args.target_week_starts_on}
+    }
     case 'get_schedule_builder_options': return {employees:people,posts:[post]}
     case 'get_maintenance_status': return {active:[],recentlyCompleted:[],upcoming:[],serverTime:'2030-01-07T17:00:00Z'}
     case 'get_availability_workspace': return {role:'scheduler',hasMfa:true,employees:[],availability:[]}

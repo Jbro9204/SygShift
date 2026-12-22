@@ -80,6 +80,7 @@ import { downloadScheduleCalendar } from '../schedule/calendar'
 import { copyWeekFailureMessage } from '../schedule/copyWeekFeedback'
 import { usePersonalScheduleDateBasis } from '../schedule/personalScheduleDate'
 import { useSchedulerWorkspace } from '../schedule/schedulerWorkspace'
+import { initialGuardView, useSchedulerViewHandoff, type GuardView } from '../schedule/schedulerView'
 import '../schedule/schedulerWorkspace.css'
 import {
   runAfterScheduleWallClockPreflight,
@@ -2393,6 +2394,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [selectionOwnerId, setSelectionOwnerId] = useState<string | null>(null)
   const [siteFilter, setSiteFilter] = useState('all')
   const [findShift, setFindShift] = useState('')
+  const [guardSelection, setGuardSelection] = useState<{ key: string, view: GuardView } | null>(null)
   const [rosterChoice, setRosterChoice] = useState<{ shiftId: string, employeeId: string } | null>(null)
   const [scheduleView, setScheduleView] = useState<'site' | 'employee'>('site')
   const [employeeFilter, setEmployeeFilter] = useState('all')
@@ -2531,6 +2533,14 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   useEffect(() => {
     if (!activeSelectionOwnerId || !sessionQuery.isSuccess) return
     const ownerChanged = selectionOwnerId !== null && selectionOwnerId !== activeSelectionOwnerId
+    if (ownerChanged) {
+      setGuardSelection(null)
+      setFindShift('')
+      setSiteFilter('all')
+      setEmployeeFilter('all')
+      setReviewOnly(false)
+      setScheduleView(canViewTeamSchedule ? 'site' : 'employee')
+    }
     bindViewDateSelectionOwner(activeSelectionOwnerId)
     const storedSelection = ownerChanged ? null : readViewDateSelection(activeSelectionOwnerId, selectionSurface) as ScheduleDateSelection | null
     const requestedSelection = !ownerChanged && validViewDateKey(requestedWeekKey)
@@ -2573,6 +2583,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     employeeOnlySchedule,
     isSchedulerHome,
     personalScheduleCurrentWeek,
+    canViewTeamSchedule,
     requestedEmployeeRange,
     requestedWeekKey,
     searchParams,
@@ -3404,6 +3415,27 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     ownerId: activeSelectionOwnerId, weekKey, siteId: rosterSite?.id ?? null,
     shiftId: chosenOpening?.id, enabled: showCoverage,
   })
+  const handoffScope = selectionReady && canUseScheduler && canViewTeamSchedule ? JSON.stringify(readScope) : null
+  const guardKey = (week: string, site: string, opening: string) => JSON.stringify([handoffScope, week, site, opening])
+  const currentGuardKey = guardKey(weekKey, siteFilter, findShift)
+  const guardView = guardSelection?.key === currentGuardKey ? guardSelection.view : initialGuardView
+  const setGuardView = (view: GuardView) => setGuardSelection({ key: currentGuardKey, view })
+  const beginViewHandoff = useSchedulerViewHandoff(
+    handoffScope, detachedGrid ? searchParams.get('view') : null,
+    { week: weekKey, site: siteFilter, opening: findShift, employee: employeeFilter,
+      mode: scheduleView, search, reviewOnly, guards: guardView },
+    next => {
+      if (next.week !== weekKey) jumpToWeek(dateKeyToLocalDate(next.week))
+      setScheduleView(next.mode)
+      setEmployeeFilter(next.employee)
+      setSearch(next.search)
+      setReviewOnly(next.reviewOnly)
+      setSiteFilter(next.site)
+      setFindShift(next.opening)
+      setGuardSelection({ key: guardKey(next.week, next.site, next.opening), view: next.guards })
+    },
+    workspace.editor.state === 'editing',
+  )
   const weeklyRoster = useSchedulerRoster({
     ownerId: activeSelectionOwnerId, weekKey, siteId: null, enabled: selectionReady && isSchedulerHome && maySeeCoverage && !!scheduleQuery.data,
   })
@@ -3536,7 +3568,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
   function openShiftFormForCurrentFocus(): OpenShiftFormState {
     const base = defaultOpenShiftForm(weekKey)
-    if (!focusedEmployeeId) return base
+    if (!focusedEmployeeId || !selectedEmployeeWeekRow) return base
     return {
       ...base,
       employeeId: focusedEmployeeId,
@@ -3770,7 +3802,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           {!detachedGrid ? (
             <button className="secondary-button secondary-button--small" type="button"
               disabled={!selectionReady || workspace.pending || (mayEditGrid && workspace.editor.state !== 'editing')}
-              onClick={() => workspace.editor.popOut(weekKey)}>
+              onClick={() => workspace.editor.popOut(weekKey, beginViewHandoff)}>
               Pop out grid
             </button>
           ) : null}
@@ -4447,12 +4479,17 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     </div>
                   </fieldset>
                   <p className="form-note">
-                    This will create {openShiftDateKeys.length} shift{openShiftDateKeys.length === 1 ? '' : 's'}:
-                    {' '}
-                    {openShiftDateKeys.map((dateKey) => format(dateKeyToLocalDate(dateKey), 'MM/dd/yyyy')).join(', ')}.
+                    {previewDates.length
+                      ? `This will create ${previewDates.length} shift${previewDates.length === 1 ? '' : 's'}: ${previewDates.map(dateKeyDisplay).join(', ')}.`
+                      : 'No new shifts to create.'}
                   </p>
                 </div>
               ) : null}
+              {skippedPreviewDates.length > 0 && (
+                <p className="form-note">
+                  Skipping {skippedPreviewDates.length} already assigned date{skippedPreviewDates.length === 1 ? '' : 's'}: {skippedPreviewDates.map(dateKeyDisplay).join(', ')}.
+                </p>
+              )}
             </section>
 
             {openShiftAvailabilityConflict ? (
@@ -4494,7 +4531,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 I acknowledge the overlapping Dispatch phone duty for this plan. It does not add a second paid shift.
               </label>
             )}
-            {skippedPreviewDates.length > 0 && <p className="form-note">Already assigned · excluding {skippedPreviewDates.map(dateKeyDisplay).join(', ')} from this plan.</p>}
             {openShiftForm.employeeId && <ShiftHours query={openShiftOvertimePreviewQuery}
               missing={missingCoverage ? 'Choose the post or event, date and valid times to check hours.' :
                 !previewDates.length ? 'No dates left to assign. Choose a different time or employee.' : null} />}
@@ -4574,14 +4610,16 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               </button>
               <button
                 className="primary-action"
-                disabled={createOpenShiftMutation.isPending || builderOptionsQuery.isPending || Boolean(openShiftTimePreview.error) || openRepeatedTimeNeedsConfirmation || !openShiftTimeBasisZone || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending || openShiftOvertimePreviewFailed || openShiftDateKeys.length === 0 || Boolean(openShiftAvailabilityConflict && !openShiftForm.availabilityOverrideNote.trim()) || !openShiftCredentialOverrideReady || !openShiftOvertimeOverrideReady}
+                disabled={createOpenShiftMutation.isPending || builderOptionsQuery.isPending || Boolean(openShiftTimePreview.error) || openRepeatedTimeNeedsConfirmation || !openShiftTimeBasisZone || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending || openShiftOvertimePreviewFailed || previewDates.length === 0 || Boolean(openShiftAvailabilityConflict && !openShiftForm.availabilityOverrideNote.trim()) || !openShiftCredentialOverrideReady || !openShiftOvertimeOverrideReady}
                 type="submit"
               >
                 {createOpenShiftMutation.isPending
                   ? 'Saving draft...'
-                  : openShiftForm.employeeId
-                    ? `Save ${openShiftDateKeys.length === 1 ? 'draft shift' : `${openShiftDateKeys.length} draft shifts`}`
-                    : `Save ${openShiftDateKeys.length === 1 ? 'open draft shift' : `${openShiftDateKeys.length} open draft shifts`}`}
+                  : !previewDates.length
+                    ? 'No shifts to save'
+                    : openShiftForm.employeeId
+                      ? `Save ${previewDates.length === 1 ? 'draft shift' : `${previewDates.length} draft shifts`}`
+                      : `Save ${previewDates.length === 1 ? 'open draft shift' : `${previewDates.length} open draft shifts`}`}
               </button>
             </div>
           </form>
@@ -5047,7 +5085,9 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             </div>
           )}
           {showCoverage && rosterSite && (
-            <SchedulerRoster key={rosterSite.id} roster={coverageRoster} siteName={rosterSite.name}
+            <SchedulerRoster key={rosterSite.id} siteName={rosterSite.name}
+              roster={{ ...coverageRoster, showAll: guardView.showAll, setShowAll: showAll => setGuardView({ ...guardView, showAll }) }}
+              view={guardView} onViewChange={setGuardView}
               employees={builderOptionsQuery.data?.employees ?? []}
               shiftLabel={chosenOpening ? shiftPostLabel(chosenOpening) + ' · ' + shiftTimeRange(chosenOpening) : undefined}
               onAssign={chosenOpening ? employeeId => {

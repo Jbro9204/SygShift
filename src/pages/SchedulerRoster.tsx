@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { rosterFilters, type GuardView, type GuardFilter } from '../schedule/schedulerView'
 import { Search, ShieldCheck } from 'lucide-react'
 import { compareScheduleBuilderEmployeesByFirstName, scheduleEmployeeName, type ScheduleBuilderEmployee } from '../data/schedule'
 import { useSaveClearance, type RosterData, type RosterEmployee, type RosterQuery } from '../data/schedulerRoster'
@@ -126,6 +127,8 @@ export function RosterStatus({ roster, selectedId }: PickerProps) {
 }
 
 interface RosterPanelProps {
+  view: GuardView
+  onViewChange: (view: GuardView) => void
   roster: RosterQuery
   employees: ScheduleBuilderEmployee[]
   siteName: string
@@ -222,10 +225,7 @@ function ClearanceControls({ roster, employees, siteName, siteId }: RosterPanelP
   )
 }
 
-const filters = ['Available', 'No OT', 'Previous here', 'Site trained', 'Armed', 'Qualified'] as const
-type Filter = typeof filters[number]
-
-function matches(filter: Filter, row: RosterEmployee, employee: ScheduleBuilderEmployee) {
+function matches(filter: GuardFilter, row: RosterEmployee, employee: ScheduleBuilderEmployee) {
   switch (filter) {
     case 'Available': return row.available
     case 'No OT': return row.overtimeMinutes === 0 && projectedWeeks(row).every((week) => week.overtimeMinutes === 0)
@@ -236,10 +236,9 @@ function matches(filter: Filter, row: RosterEmployee, employee: ScheduleBuilderE
   }
 }
 
-function GuardList({ roster, employees, onAssign, disabled }: RosterPanelProps) {
-  const [search, setSearch] = useState('')
-  const [active, setActive] = useState<Filter[]>([])
-  const [limit, setLimit] = useState(5)
+function GuardList({ roster, employees, onAssign, disabled, view, onViewChange }: RosterPanelProps) {
+  const { search, filters, limit } = view
+  const active = roster.hasShift ? filters : filters.filter(filter => filter !== 'Available')
   const needle = search.trim().toLowerCase()
   const rows = orderedRows(roster, employees).filter(({ row, employee }) => {
     const text = [scheduleEmployeeName(employee), employee.first_name, employee.employee_number, employee.role].join(' ')
@@ -250,17 +249,17 @@ function GuardList({ roster, employees, onAssign, disabled }: RosterPanelProps) 
       <div className="roster-line">
         <label className="scheduler-employee-search scheduler-employee-search--inline">
           <Search aria-hidden="true" size={17} />
-          <input aria-label="Search eligible guards" onChange={(event) => { setSearch(event.target.value); setLimit(5) }}
+          <input aria-label="Search eligible guards" onChange={(event) => onViewChange({ ...view, search: event.target.value, limit: 5 })}
             placeholder="Name, number or role" type="search" value={search} />
         </label>
         <div className="segmented-control" role="group" aria-label="Roster filters">
-          {filters.map((filter) => {
+          {rosterFilters.map((filter) => {
             const checked = active.includes(filter)
             return (
               <button aria-pressed={checked} className={checked ? 'is-active' : ''} disabled={filter === 'Available' && !roster.hasShift}
                 key={filter} onClick={() => {
-                  setLimit(5)
-                  setActive(checked ? active.filter((name) => name !== filter) : [...active, filter])
+                  onViewChange({ ...view, limit: 5,
+                    filters: checked ? active.filter((name) => name !== filter) : [...active, filter] })
                 }} type="button">{filter}</button>
             )
           })}
@@ -306,7 +305,7 @@ function GuardList({ roster, employees, onAssign, disabled }: RosterPanelProps) 
         })}
       </ul>
       {rows.length > limit ? (
-        <button className={smallButton} onClick={() => setLimit(limit + 10)} type="button">Show more ({rows.length - limit} left)</button>
+        <button className={smallButton} onClick={() => onViewChange({ ...view, limit: limit + 10 })} type="button">Show more ({rows.length - limit} left)</button>
       ) : null}
     </>
   )
