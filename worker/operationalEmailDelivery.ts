@@ -96,7 +96,10 @@ function verifiedTicketContext(claim: Record<string, unknown>): TicketEmailConte
 function ticketText(value: string, limit: number): string {
   const plain = value.normalize('NFKC').replace(/<\/?(?:p|div|br|strong|b|i|em|ul|ol|li)\s*\/?>/giu, ' ')
     .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
-  if (!plain || /[<>@]|https?:|www\.|&#|\d(?:[ ./()+-]*\d){5}/iu.test(plain)
+  // Short physical access credentials can appear in otherwise routine tickets.
+  // Withhold the entire preview, including the subject, before formatting it.
+  if (!plain || /[<>@]|https?:|www\.|&#|\d(?:[ ./()+-]*\d){3}/iu.test(plain)
+    || /\b(?:(?:door|gate|entry|alarm|key|access|lock|garage|building|pass|verification|reset)[\s_-]*)?(?:codes?|pins?|keypads?|lockboxes|lockbox|combinations?|combos?)\b/iu.test(plain)
     || /\b(?:hr|payroll|paychecks?|salary|ssn|bank|medical|passwords?|mfa|otp|login|credentials?|secrets?|tokens?|confidential|account|security)\b/iu.test(plain)) return ''
   const chars = Array.from(plain)
   return chars.length > limit ? chars.slice(0, limit - 1).join('').trimEnd() + '…' : plain

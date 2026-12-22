@@ -89,6 +89,11 @@ describe('operational email delivery recipient boundary', () => {
   it.each([
     { ...metadata, scope: 'metadata' },
     { ...routine, subject: 'Private payroll concern' },
+    { ...routine, category: 'site_post', subject: 'Door code 1234 not working' },
+    { ...routine, excerpt: 'Keypad at the entrance takes a short PIN' },
+    { ...routine, excerpt: 'Try 1-2-3-4 to enter' },
+    { ...routine, subject: 'GarageCode needs checking' },
+    { ...routine, excerpt: 'Lockbox combination has changed' },
     { ...routine, excerpt: '<img src="https://outside.invalid">Injected' },
     { ...routine, actor: 'Terry\r\nBcc: someone@example.test' },
     { ...routine, excerpt: 'x'.repeat(240) + ' password' },
