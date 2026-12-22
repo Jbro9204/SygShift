@@ -1,5 +1,6 @@
 import type { ScheduleShift, WeeklySchedule } from '../data/schedule'
 import { visibleShiftNotes } from '../data/sourceNotes'
+import { isClosedPublishedVacancy } from '../lib/shiftDisplay'
 import { scheduleTimeBasisLabel } from './timeBasis'
 
 function escapeCalendarText(value: string): string {
@@ -49,6 +50,7 @@ export function buildScheduleCalendar(
     `X-WR-CALNAME:${escapeCalendarText(options.calendarName ?? 'SygShift Schedule')}`,
   ]
   for (const shift of shifts) {
+    if (isClosedPublishedVacancy(shift)) continue
     const assignees = shift.assignments.map((assignment) => [assignment.employee.preferred_name ?? assignment.employee.first_name, assignment.employee.last_name].filter(Boolean).join(' ')).join(', ')
     const description = [
       shift.requires_armed ? 'Armed assignment' : 'Unarmed assignment',

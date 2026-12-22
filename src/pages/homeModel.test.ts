@@ -80,4 +80,12 @@ describe('Home presentation model', () => {
     expect(summary.open).toBe(1)
     expect(summary.shifts).toHaveLength(1)
   })
+
+  it('keeps closed, empty coverage positions out of live headcount and gap links', () => {
+    const open = shift({ is_open: true })
+    const retired = shift({ id: '00000000-0000-4000-8000-000000000005', is_open: false })
+    expect(summarizeTodayCoverage([retired, open], '2026-08-28')).toEqual({
+      required: 2, assigned: 0, open: 2, shifts: [open],
+    })
+  })
 })

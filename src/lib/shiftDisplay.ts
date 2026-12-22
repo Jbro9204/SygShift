@@ -1,8 +1,16 @@
+import type { ScheduleShift } from '../data/schedule'
+
 export interface ShiftDisplayTitleInput {
   eventName?: string | null
   locationName?: string | null
   postName?: string | null
   requiresArmed: boolean
+}
+
+// Retired, empty coverage positions stay on the published revision for history.
+// A staffed position (including the original call-off) is not a closed vacancy.
+export function isClosedPublishedVacancy(shift: ScheduleShift): boolean {
+  return !shift.is_open && shift.assignments.length === 0
 }
 
 const genericRequirementPrefix = /^(?:unarmed|armed)(?=$|\s+(?:coverage|guard|position|post|security|shift)\b)/i

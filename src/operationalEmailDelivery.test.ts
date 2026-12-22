@@ -45,6 +45,61 @@ function ledger(ids = [employeeA], selectedLane: OperationalEmailLane = lane) {
 }
 
 describe('operational email delivery recipient boundary', () => {
+  const ticket = { ...job, messageType: 'support_ticket_message' }
+  const work = 'current@guardianshipsecurity.net'
+  const metadata = {
+    jobId: ticket.id, ticketId: ticket.aggregateId, messageType: ticket.messageType,
+    employeeId: employeeA, attemptId: attempt, ticketNumber: 'TKT-000456', status: 'resolved', priority: 'normal',
+  }
+  const routine = { ...metadata, scope: 'routine', category: 'technical', requester: 'Robin Fixture',
+    actor: 'Terry Fixture', subject: 'Tablet issue', excerpt: 'Ready for review' }
+
+  async function deliverTicket(context: unknown, email = work) {
+    const dependencies = ledger([employeeA], 'support')
+    const envelope = { ...proof({ messageType: ticket.messageType }, 'support') }
+    dependencies.rpc.mockResolvedValueOnce({ ...envelope, recipientEmployeeIds: [employeeA] })
+      .mockResolvedValueOnce({ ...envelope, employeeId: employeeA, state: 'send', attemptId: attempt, email,
+        workEmailApproved: true, workEmailScope: 'support', ticketContext: context })
+      .mockResolvedValueOnce({ ...envelope, employeeId: employeeA, state: 'accepted' })
+      .mockResolvedValueOnce({ ...envelope, status: 'delivered', acceptedCount: 1, suppressedCount: 0, heldCount: 0 })
+    let notice: ReturnType<typeof supportTicketNotice> | undefined
+    await deliverOperationalEmailJob(ticket, 'support', {
+      ...dependencies,
+      send: async (_address, _work, verified) => {
+        notice = supportTicketNotice(ticket.aggregateId, metadata.ticketNumber, verified)
+      },
+    })
+    expect(JSON.stringify(dependencies.rpc.mock.calls)).not.toMatch(/Robin Fixture|Terry Fixture|Tablet issue/)
+    return notice
+  }
+
+  it.each([
+    { jobId: employeeA }, { ticketId: employeeA }, { attemptId: employeeA }, { employeeId: employeeB },
+    { messageType: 'support_ticket_assigned' }, { ticketNumber: 'TKT-111111' },
+    { category: 'human_resources' }, { category: 'payroll' }, { category: 'account_access' }, { category: 'benefits_leave' },
+    { visibility: 'internal' }, { confidential: true }, { scope: 'metadata' }, { url: 'https://outside.invalid' },
+  ])('refuses mismatched or restricted ticket context %j', async (change) => {
+    expect(await deliverTicket({ ...routine, ...change })).toEqual(supportTicketNotice(ticket.aggregateId, metadata.ticketNumber))
+  })
+
+  it('ignores work-only context on personal fallback, including a forged approval flag', async () => {
+    expect(await deliverTicket(routine, 'other@example.test')).toEqual(supportTicketNotice(ticket.aggregateId, metadata.ticketNumber))
+  })
+
+  it.each([
+    { ...metadata, scope: 'metadata' },
+    { ...routine, subject: 'Private payroll concern' },
+    { ...routine, excerpt: '<img src="https://outside.invalid">Injected' },
+    { ...routine, actor: 'Terry\r\nBcc: someone@example.test' },
+    { ...routine, excerpt: 'x'.repeat(240) + ' password' },
+  ])('renders only safe status and priority when the ticket is protected', async (context) => {
+    const notice = await deliverTicket(context)
+    expect(notice?.subject).toBe('[TKT-000456] New reply')
+    expect(notice?.text).toContain('Status: Resolved')
+    expect(notice?.html).toContain('Priority:</strong> Normal')
+    expect(JSON.stringify(notice)).not.toMatch(/Robin|Terry|Tablet|Ready|outside|Injected|payroll|password|Bcc/)
+  })
+
   it('builds a generic ticket link from only a valid, single ticket identifier', () => {
     for (const id of [undefined, '', 'https://untrusted.invalid', job.aggregateId + '&ticket=' + employeeA]) {
       expect(() => supportTicketNotice(id, 'TKT-123456')).toThrow('could not be verified')

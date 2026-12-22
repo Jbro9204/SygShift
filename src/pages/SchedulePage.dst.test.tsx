@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => {
   const channel: Record<string, ReturnType<typeof vi.fn>> = {}
   channel.on = vi.fn(() => channel)
   channel.subscribe = vi.fn(() => channel)
-  return { channel, getWeeklySchedule: vi.fn(), createBatch: vi.fn(), updateShift: vi.fn(), actorId: '11111111-1111-4111-8111-111111111111' }
+  return { channel, getSchedulerWeek: vi.fn(), createBatch: vi.fn(), updateShift: vi.fn(), actorId: '11111111-1111-4111-8111-111111111111' }
 })
 const site = { id: '33333333-3333-4333-8333-333333333333', code: 'DST-TEST', name: 'DST Test Site', time_zone: 'America/New_York' as const, supports_dispatch_phone_duty: false, supports_ep_truep_payroll: false }
 const post = { id: '44444444-4444-4444-8444-444444444444', name: 'Test post', requires_armed: false, site }
@@ -29,7 +29,7 @@ vi.mock('../data/maintenance', () => ({ getMaintenanceStatus: async () => ({ act
 vi.mock('../data/availability', () => ({ getAvailabilityWorkspace: async () => ({ availability: [] }) }))
 vi.mock('../data/schedule', async (original) => ({
   ...await original<typeof import('../data/schedule')>(),
-  getWeeklySchedule: mocks.getWeeklySchedule,
+  getSchedulerWeek: mocks.getSchedulerWeek,
   getScheduleBuilderOptions: async () => ({ employees: [], posts: [post] }),
   getScheduleStaffingSuggestions: async () => [],
   createSupervisorCoveragePlanBatch: mocks.createBatch,
@@ -77,7 +77,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   beforeEach(() => {
     window.sessionStorage.clear()
     mocks.actorId = '11111111-1111-4111-8111-111111111111'
-    mocks.getWeeklySchedule.mockReset().mockResolvedValue(schedule())
+    mocks.getSchedulerWeek.mockReset().mockResolvedValue(schedule())
     mocks.createBatch.mockReset().mockResolvedValue([{ schedule_id: schedule().id, schedule_revision: 1, shift_ids: [shift().id], starts_at: shift().starts_at, ends_at: shift().ends_at }])
     mocks.updateShift.mockReset().mockImplementation(async () => schedule([shift()]))
   })
@@ -111,7 +111,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   })
 
   it('keeps the operational review on copied shifts without the original worksheet or cell', async () => {
-    mocks.getWeeklySchedule.mockResolvedValue(schedule([{ ...shift(), notes: importedNotes.join('\n') }]))
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([{ ...shift(), notes: importedNotes.join('\n') }]))
     const { container } = mount()
     const card = await screen.findByTitle('Edit this schedule block')
     expect(card).toHaveTextContent('Original assignee: Sam Example')
@@ -123,7 +123,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   })
 
   it('omits worksheet lines from the editor but retains them exactly once when editing a shift note', async () => {
-    mocks.getWeeklySchedule.mockResolvedValue(schedule([{ ...shift(), notes: importedNotes.join('\n') }]))
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([{ ...shift(), notes: importedNotes.join('\n') }]))
     mount()
     fireEvent.click(await screen.findByTitle('Edit this schedule block'))
     const dialog = await screen.findByRole('dialog', { name: 'Edit DST Test Site' })
@@ -139,7 +139,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   })
 
   it('keeps an existing second-fold range unchanged when only notes are edited', async () => {
-    mocks.getWeeklySchedule.mockResolvedValue(schedule([shift()]))
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([shift()]))
     mount()
     fireEvent.click(await screen.findByTitle('Edit this schedule block'))
     const dialog = await screen.findByRole('dialog', { name: 'Edit DST Test Site' })
@@ -181,7 +181,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   })
 
   it('does not submit an existing first-fold shift through an interface that would reinterpret it', async () => {
-    mocks.getWeeklySchedule.mockResolvedValue(schedule([shift('2026-11-01T05:30:00.000Z')]))
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([shift('2026-11-01T05:30:00.000Z')]))
     mount()
     fireEvent.click(await screen.findByTitle('Edit this schedule block'))
     const dialog = await screen.findByRole('dialog', { name: 'Edit DST Test Site' })
@@ -193,7 +193,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   })
 
   it('does not reuse another signed-in actor’s repeated-hour edit confirmation', async () => {
-    mocks.getWeeklySchedule.mockResolvedValue(schedule([shift()]))
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([shift()]))
     const { queryClient } = mount()
     fireEvent.click(await screen.findByTitle('Edit this schedule block'))
     let dialog = await screen.findByRole('dialog', { name: 'Edit DST Test Site' })

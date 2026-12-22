@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { SessionContext } from './auth'
 import { getSupabaseClient } from '../lib/supabase'
 import { formatDualTimeRange } from '../lib/time'
 import { scheduledOvertimeWeek } from '../lib/scheduledOvertime'
@@ -98,6 +99,18 @@ const scheduleSchema = z.object({
   status: z.enum(['draft', 'published', 'superseded', 'archived']),
   published_at: z.string().nullable(),
   shifts: z.array(shiftSchema),
+})
+
+// Published reads include their own classifications and coverage in the same
+// revision snapshot. The separate Scheduler maps can point at a working draft.
+const publishedScheduleSchema = scheduleSchema.extend({
+  status: z.literal('published'),
+  shifts: z.array(shiftSchema.extend({
+    assignment_type: shiftSchema.shape.assignment_type.unwrap(),
+    work_type: shiftSchema.shape.work_type.unwrap(),
+    payrollCategory: payrollCategorySchema,
+    coverage: shiftCoverageStatusSchema.nullable(),
+  })),
 })
 
 export type WeeklySchedule = z.infer<typeof scheduleSchema>
@@ -474,7 +487,38 @@ async function hydrateShiftPayrollCategories(schedule: WeeklySchedule): Promise<
   return applyShiftPayrollCategories(schedule, shiftPayrollCategoryMapSchema.parse(data ?? []))
 }
 
+// Partial team grants can see different dispatch and coverage details even
+// when both viewers can access Schedule. Keep cached results equally narrow.
+export function scheduleReadScope(session: SessionContext | null | undefined) {
+  if (!session) return null
+  return {
+    employeeId: session.employeeId,
+    generation: session.accessGeneration,
+    permissions: session.permissions.filter((code) => code.startsWith('schedule.') || code.startsWith('scheduler.')).sort(),
+  }
+}
+
 export async function getWeeklySchedule(weekStartsOn: string): Promise<WeeklySchedule | null> {
+  const { data, error } = await getSupabaseClient().rpc('get_published_weekly_schedule_payload', {
+    target_week_starts_on: weekStartsOn,
+  })
+  if (error) throw new Error('The published schedule could not be loaded for this account.')
+  if (data === null) return null
+
+  const result = publishedScheduleSchema.safeParse(data)
+  if (!result.success || result.data.week_starts_on !== weekStartsOn) {
+    throw new Error('The published schedule for this week could not be verified.')
+  }
+  return {
+    ...result.data,
+    shifts: result.data.shifts.map((shift) => ({
+      ...shift,
+      assignments: shift.assignments.filter((assignment) => assignment.status !== 'canceled'),
+    })),
+  }
+}
+
+export async function getSchedulerWeek(weekStartsOn: string): Promise<WeeklySchedule | null> {
   const [scheduleResult, workTypeResult, assignmentTypeResult, payrollCategoryResult, coverageResult] = await Promise.all([
     getSupabaseClient().rpc('get_weekly_schedule_payload', { target_week_starts_on: weekStartsOn }),
     getSupabaseClient().rpc('get_shift_work_type_map', { target_week_starts_on: weekStartsOn }),

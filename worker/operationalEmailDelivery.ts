@@ -1,3 +1,5 @@
+import { z } from 'zod'
+
 export type OperationalEmailLane = 'general' | 'timekeeping' | 'time_off' | 'support' | 'employee'
 
 export interface OperationalEmailJobIdentity {
@@ -15,7 +17,7 @@ export interface OperationalEmailDeliveryResult {
 
 interface DeliveryDependencies {
   rpc: (name: string, parameters: Record<string, unknown>) => Promise<unknown>
-  send: (email: string, approvedWorkRecipient?: string) => Promise<void>
+  send: (email: string, approvedWorkRecipient?: string, ticketContext?: TicketEmailContext, systemContext?: unknown) => Promise<void>
   blocked: (email: string, approvedWorkRecipient?: string) => boolean
 }
 
@@ -32,10 +34,7 @@ function permitsCompanyDelivery(lane: OperationalEmailLane, messageType: string,
   // notices. Only the source classification on the exact claim is trusted.
   if (lane === 'employee') return scope === 'sygtasks' && messageType === 'direct_employee_notification'
   if (lane === 'support') {
-    return scope === 'support' && [
-      'support_ticket_opened', 'support_ticket_message', 'support_ticket_status', 'support_ticket_assigned',
-      'support_ticket_queue_alert', 'support_ticket_received',
-    ].includes(messageType)
+    return scope === 'support' && Object.hasOwn(ticketEvents, messageType)
   }
   if (scope !== undefined && scope !== 'operational') return false
   return (lane === 'timekeeping' && messageType === 'automatic_clock_out_employee')
@@ -52,20 +51,110 @@ export function companyWorkNotice(messageType: string, defaultWorkspaceUrl: stri
   return { subject, text: `Open SygShift to read this notification securely.\n\n${defaultWorkspaceUrl}` }
 }
 
-// The database may still supply an older, detailed payload. Neither a personal
-// address nor an older job may expose that payload, including the inbox preview.
-// A JSON message cannot supply this symbol or override the branded action URL.
+const ticketEvents = {
+  support_ticket_opened: 'New ticket',
+  support_ticket_received: 'Ticket received',
+  support_ticket_queue_alert: 'New ticket in your queue',
+  support_ticket_assigned: 'Ticket assigned',
+  support_ticket_message: 'New reply',
+  support_ticket_status: 'Status updated',
+} as const
+
+const ticketDepartments = {
+  technical: 'IT', schedule: 'Scheduling', timekeeping: 'Timekeeping', site_post: 'Operations', other: 'Administration',
+} as const
+
+const ticketMetadata = {
+  jobId: z.uuid(), ticketId: z.uuid(), employeeId: z.uuid(), attemptId: z.uuid(),
+  ticketNumber: z.string().regex(/^TKT-[0-9]{6}$/),
+  messageType: z.enum(Object.keys(ticketEvents) as (keyof typeof ticketEvents)[]),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']),
+  status: z.enum(['new', 'assigned', 'in_progress', 'waiting_on_employee', 'resolved', 'closed', 'reopened']),
+}
+const ticketContextSchema = z.discriminatedUnion('scope', [
+  z.strictObject({ ...ticketMetadata, scope: z.literal('metadata') }),
+  z.strictObject({
+    ...ticketMetadata, scope: z.literal('routine'),
+    category: z.enum(Object.keys(ticketDepartments) as (keyof typeof ticketDepartments)[]),
+    requester: z.string().min(1).max(160), actor: z.string().min(1).max(160),
+    subject: z.string().min(1).max(320), excerpt: z.string().min(1).max(440),
+  }),
+])
+type TicketEmailContext = z.infer<typeof ticketContextSchema>
+
+function verifiedTicketContext(claim: Record<string, unknown>): TicketEmailContext | undefined {
+  const parsed = ticketContextSchema.safeParse(claim.ticketContext)
+  if (!parsed.success) return undefined
+  const context = parsed.data
+  if (context.jobId !== claim.jobId || context.ticketId !== claim.aggregateId || context.attemptId !== claim.attemptId
+    || context.employeeId !== claim.employeeId || context.messageType !== claim.messageType) return undefined
+  return context
+}
+
+// Text nodes only. Discard formatting, line breaks, direction controls and
+// other invisible markup. The only link comes from the verified ticket UUID.
+function ticketText(value: string, limit: number): string {
+  const plain = value.normalize('NFKC').replace(/<\/?(?:p|div|br|strong|b|i|em|ul|ol|li)\s*\/?>/giu, ' ')
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
+  if (!plain || /[<>@]|https?:|www\.|&#|\d(?:[ ./()+-]*\d){5}/iu.test(plain)
+    || /\b(?:hr|payroll|paychecks?|salary|ssn|bank|medical|passwords?|mfa|otp|login|credentials?|secrets?|tokens?|confidential|account|security)\b/iu.test(plain)) return ''
+  const chars = Array.from(plain)
+  return chars.length > limit ? chars.slice(0, limit - 1).join('').trimEnd() + '…' : plain
+}
+
+function ticketHtml(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;')
+}
+
+function title(value: string): string {
+  return value[0].toUpperCase() + value.slice(1).replaceAll('_', ' ')
+}
+
+// Legacy batch data cannot provide a ticket preview or a branded action URL.
+// Only a recipient-bound send claim can supply the optional context.
 export const ticketAction = Symbol('ticketAction')
 
-export function supportTicketNotice(id: string | undefined, number: unknown) {
+export function supportTicketNotice(id: string | undefined, number: unknown, context?: TicketEmailContext) {
   if (typeof id !== 'string' || !uuidPattern.test(id)) return invalidProof()
   const url = 'https://sygilant.us/support?ticket=' + id.toLowerCase()
   const prefix = typeof number === 'string' && /^TKT-[0-9]{6}$/.test(number) ? '[' + number + '] ' : ''
   const instruction = 'Sign in to Sygilant to review this ticket.'
+  if (!context || context.ticketId !== id || context.ticketNumber !== number) {
+    return {
+      subject: prefix + 'Sygilant ticket update',
+      text: instruction + '\n\n' + url,
+      html: '<p>' + instruction + '</p>',
+      [ticketAction]: url,
+    }
+  }
+
+  const event = ticketEvents[context.messageType]
+  const status = title(context.status)
+  const priority = title(context.priority)
+  const rows: [string, string][] = [
+    ['Ticket', context.ticketNumber], ['Status', status], ['Priority', priority],
+  ]
+  let subject = prefix + event
+  if (context.scope === 'routine') {
+    const requester = ticketText(context.requester, 80)
+    const actor = ticketText(context.actor, 80)
+    const topic = ticketText(context.subject, 160)
+    const excerpt = ticketText(context.excerpt, 220)
+    if (topic && excerpt && requester && actor) {
+      subject += ': ' + topic
+      rows.push(['Department', ticketDepartments[context.category]], ['Requester', requester])
+      if (context.messageType === 'support_ticket_message') rows.push(['Reply from', actor])
+      if (context.messageType === 'support_ticket_status') rows.push(['Updated by', actor])
+      if (context.messageType === 'support_ticket_assigned') rows.push(['Assigned by', actor])
+      rows.push([context.messageType === 'support_ticket_message' ? 'Reply' : 'Request', excerpt])
+    }
+  }
   return {
-    subject: prefix + 'Sygilant ticket update',
-    text: instruction + '\n\n' + url,
-    html: '<p>' + instruction + '</p>',
+    subject,
+    text: [subject, '', ...rows.map(([label, value]) => label + ': ' + value),
+      '', instruction, url].join('\n'),
+    html: rows.map(([label, value]) => '<p><strong>' + label + ':</strong> ' + ticketHtml(value) + '</p>').join(''),
     [ticketAction]: url,
   }
 }
@@ -123,7 +212,12 @@ export async function deliverOperationalEmailJob(
     if (blocked) outcome = 'suppressed'
     else {
       try {
-        if (approvedWorkRecipient) await dependencies.send(claimed.email, approvedWorkRecipient)
+        if (approvedWorkRecipient && lane === 'support' && claimed.ticketContext !== undefined) {
+          const context = verifiedTicketContext(claimed)
+          await dependencies.send(claimed.email, approvedWorkRecipient, context)
+        } else if (approvedWorkRecipient && lane !== 'support' && claimed.systemContext !== undefined) {
+          await dependencies.send(claimed.email, approvedWorkRecipient, undefined, claimed.systemContext)
+        } else if (approvedWorkRecipient) await dependencies.send(claimed.email, approvedWorkRecipient)
         else await dependencies.send(claimed.email)
         outcome = 'accepted'
       } catch {

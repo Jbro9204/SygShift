@@ -152,7 +152,10 @@ function withClearMaintenanceStatus(
   })
 }
 
-function operationalDeliveryFixture(job: { id: string; aggregateId: string; messageType: string; recipients: string[]; workEmailApproved?: unknown; workEmailScope?: unknown }, onFinalize?: () => void) {
+function operationalDeliveryFixture(job: {
+  id: string; aggregateId: string; messageType: string; recipients: string[]
+  workEmailApproved?: unknown; workEmailScope?: unknown; ticketContext?: unknown; systemContext?: unknown
+}, onFinalize?: () => void) {
   let state = 'send'
   return (input: RequestInfo | URL, init?: RequestInit): Response | null => {
     const name = String(input).split('/rpc/')[1]
@@ -162,7 +165,11 @@ function operationalDeliveryFixture(job: { id: string; aggregateId: string; mess
     const proof = { jobId: job.id, lane: body.target_lane, messageType: job.messageType, aggregateId: job.aggregateId }
     let payload: Record<string, unknown>
     if (name === 'service_resolve_operational_email_recipients') payload = { ...proof, recipientEmployeeIds: [employeeId] }
-    else if (name === 'service_claim_operational_email_recipient') payload = { ...proof, employeeId, state, attemptId: '60000000-0000-4000-8000-000000000001', email: job.recipients[0].toLowerCase(), workEmailApproved: job.workEmailApproved, workEmailScope: job.workEmailScope }
+    else if (name === 'service_claim_operational_email_recipient') payload = {
+      ...proof, employeeId, state, attemptId: '60000000-0000-4000-8000-000000000001', email: job.recipients[0].toLowerCase(),
+      workEmailApproved: job.workEmailApproved, workEmailScope: job.workEmailScope,
+      ticketContext: job.ticketContext, systemContext: job.systemContext,
+    }
     else if (name === 'service_record_operational_email_recipient_result') {
       state = body.target_outcome === 'accepted' ? 'accepted' : body.target_outcome === 'suppressed' ? 'suppressed' : 'held'
       payload = { ...proof, employeeId, state }
@@ -180,6 +187,72 @@ function isOperationalClaim(input: RequestInfo | URL, init: RequestInit | undefi
 }
 
 describe('Cloudflare Worker boundary', () => {
+  it.each([
+    ['support_ticket_opened', 'New ticket', 'Requester: Robin & Co'],
+    ['support_ticket_received', 'Ticket received', 'Requester: Robin & Co'],
+    ['support_ticket_queue_alert', 'New ticket in your queue', 'Requester: Robin & Co'],
+    ['support_ticket_message', 'New reply', 'Reply from: Terry Test'],
+    ['support_ticket_assigned', 'Ticket assigned', 'Assigned by: Terry Test'],
+    ['support_ticket_status', 'Status updated', 'Updated by: Terry Test'],
+  ])('renders the approved public context for %s only at recipient handoff', async (messageType, event, actor) => {
+    const job = {
+      id: '20000000-0000-4000-8000-000000000002', aggregateId: '30000000-0000-4000-8000-000000000002', messageType,
+      message: { subject: 'Untrusted payload', text: 'Untrusted text', supportTicket: { ticketNumber: 'TKT-000456', preview: 'Internal note' } },
+    }
+    const ticketContext = {
+      jobId: job.id, ticketId: job.aggregateId, messageType, scope: 'routine', ticketNumber: 'TKT-000456',
+      employeeId: '50000000-0000-4000-8000-000000000001', attemptId: '60000000-0000-4000-8000-000000000001',
+      category: 'technical', subject: 'Display & layout', requester: 'Robin & Co', actor: 'Terry Test',
+      status: 'in_progress', priority: 'high', excerpt: '<p>Try the "new" view & check</p>\r\n' + '📱 screen '.repeat(28) + 'Hidden tail',
+    }
+    const recipient = 'fixture@guardianshipsecurity.net'
+    const operational = operationalDeliveryFixture({
+      ...job, recipients: [recipient], workEmailApproved: true, workEmailScope: 'support', ticketContext,
+    })
+    const emailSend = vi.fn().mockResolvedValue(undefined)
+    const logs: string[] = []
+    vi.stubGlobal('fetch', withClearMaintenanceStatus(async (input, init) => {
+      logs.push(String(init?.body))
+      const exact = operational(input, init)
+      if (exact) return exact
+      if (isOperationalClaim(input, init, 'support')) return Response.json([job])
+      if (String(input).includes('/rpc/service_claim_guarded_operational_email_batch')) return Response.json([])
+      if (String(input).includes('/rpc/service_log_email_delivery')) return Response.json(null)
+      return Response.json({
+        ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000002',
+        username: 'scheduler', display_name: 'Schedule User', role: 'scheduler', has_mfa: true, permissions: ['announcements.send'],
+      })
+    }))
+    try {
+      const response = await worker.fetch(new Request('https://app.sygshift.example/api/v1/admin/notifications/process', {
+        headers: { authorization: 'Bearer scheduler-token' }, method: 'POST',
+      }), environment(new Response('asset'), {
+        ...configuredEnvironment, EMAIL: { send: emailSend }, SYGSHIFT_EMAIL_FROM: 'scheduling@sygilant.us',
+      }))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ delivered: [job.id], held: [], failed: [], suppressed: [] })
+      expect(emailSend).toHaveBeenCalledTimes(1)
+      const mail = emailSend.mock.calls[0][0] as { to: string; subject: string; html: string; text: string }
+      expect(mail.to).toBe(recipient)
+      expect(mail.subject).toBe('[TKT-000456] ' + event + ': Display & layout')
+      const url = 'https://sygilant.us/support?ticket=' + job.aggregateId
+      expect(mail.text).toContain(url)
+      expect(mail.text).toContain(actor)
+      expect(mail.text).toContain('Priority: High')
+      expect(mail.text).toContain('Department: IT')
+      expect(mail.text).toContain('Status: In progress')
+      const excerpt = mail.text.split('\n').find(line => /^(?:Reply|Request): /.test(line))?.split(': ')[1]
+      expect(Array.from(excerpt ?? '')).toHaveLength(220)
+      expect(mail.html).toContain('Try the &quot;new&quot; view &amp; check')
+      expect(mail.html).toContain('Robin &amp; Co')
+      expect([...mail.html.matchAll(/href="([^"]+)"/g)].map(match => match[1])).toEqual([url])
+      expect(mail.html + mail.text).not.toMatch(/Hidden tail|Internal note|Untrusted|\uFFFD/)
+      expect(logs.join('')).not.toMatch(/Display & layout|Terry Test|Robin & Co|Try the/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('protects service-role writes only for active read-only or unavailable feature windows', () => {
     const status = {
       active: [
@@ -1660,7 +1733,8 @@ describe('Cloudflare Worker boundary', () => {
         } : {}),
       },
     }
-    const operational = operationalDeliveryFixture({ ...job, recipients: [recipient], workEmailApproved: proof, workEmailScope: scope })
+    const operational = operationalDeliveryFixture({ ...job, recipients: [recipient], workEmailApproved: proof, workEmailScope: scope,
+      systemContext: { messageType, eventAt: '2026-12-22T19:00:00Z', week:'2026-12-20', site:'Site T', post:'Training' } })
     const emailSend = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('fetch', withClearMaintenanceStatus(async (input, init) => {
       const exact = operational(input, init)
@@ -1700,11 +1774,16 @@ describe('Cloudflare Worker boundary', () => {
         expect(mail.html).toContain('class="email-action"')
         expect(mail.subject + mail.text + mail.html).not.toMatch(/Protected|Private|Ordinary notice|untrusted|Open SygShift|app\.sygilant\.us/i)
       } else if (send) {
-        expect(emailSend).toHaveBeenCalledWith(expect.objectContaining({
-          to: recipient,
-          text: expect.stringContaining(linkOnly ? 'Open SygShift to read this notification securely.' : job.message.text),
-        }))
-        if (linkOnly) expect(JSON.stringify(emailSend.mock.calls)).not.toContain(job.message.text)
+        const mail = emailSend.mock.calls[0][0] as { to:string; text:string; html:string }
+        expect(mail.to).toBe(recipient)
+        if (linkOnly) {
+          expect(mail.text).toContain('12:00 PM MST')
+          expect(mail.text).toContain('https://sygilant.us/')
+          expect(mail.html).toContain('href="https://sygilant.us/')
+          expect(mail.text + mail.html).not.toContain(job.message.text)
+          if (messageType === 'schedule_published') expect(mail.text).toContain('12/20/2026 – 12/26/2026')
+          if (messageType === 'automatic_clock_out_employee') expect(mail.text).toContain('Site T · Training')
+        } else expect(mail.text).toContain(job.message.text)
       }
     } finally {
       vi.unstubAllGlobals()

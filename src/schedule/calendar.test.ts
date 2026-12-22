@@ -66,4 +66,11 @@ describe('schedule calendar export', () => {
     const calendar = buildScheduleCalendar({ revision: 4, shifts: [shift], week_starts_on: '2026-09-20' }, { employeeId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' })
     expect(calendar).not.toContain('BEGIN:VEVENT')
   })
+
+  it('does not export a retired vacancy as a confirmed shift', () => {
+    const retired = { ...shift, id: '66666666-6666-4666-8666-666666666666', assignments: [] }
+    const calendar = buildScheduleCalendar({ revision: 4, shifts: [shift, retired], week_starts_on: '2026-09-20' })
+    expect(calendar).toContain(shift.id)
+    expect(calendar).not.toContain(retired.id)
+  })
 })

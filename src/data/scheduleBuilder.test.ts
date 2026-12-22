@@ -1,11 +1,73 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSupervisorCoveragePlan, createSupervisorCoveragePlanBatch, createSupervisorOpenShift, getScheduledOvertimeCreatePreview, getScheduleBuilderOptions, getWeeklySchedule, removeScheduleDraftShift, resolveScheduleReviewShift, updateScheduleDraftShift } from './schedule'
+import { createSupervisorCoveragePlan, createSupervisorCoveragePlanBatch, createSupervisorOpenShift, getScheduledOvertimeCreatePreview, getScheduleBuilderOptions, getSchedulerWeek, getWeeklySchedule, removeScheduleDraftShift, resolveScheduleReviewShift, updateScheduleDraftShift } from './schedule'
 
 const rpc = vi.fn()
 
 vi.mock('../lib/supabase', () => ({
   getSupabaseClient: () => ({ rpc }),
 }))
+
+describe('published Schedule reads', () => {
+  const week = '2026-09-20'
+  const employee = {
+    id: '70000000-0000-4000-8000-000000000001',
+    first_name: 'Test', last_name: 'McTester', preferred_name: null, employee_number: null,
+  }
+  const shiftId = '40000000-0000-4000-8000-000000000001'
+  const shift = {
+    id: shiftId, starts_at: '2026-09-25T13:00:00Z', ends_at: '2026-09-25T21:00:00Z',
+    time_zone: 'America/New_York', time_zone_source: 'employee', time_zone_employee_id: employee.id,
+    is_open: false, is_overtime: false, requires_armed: false, headcount_required: 1,
+    payrollCategory: 'ep', work_type: 'training', assignment_type: 'dispatch_primary',
+    notes: null, post: null, event: null,
+    coverage: {
+      shiftId, marker: 'call_off', coverageCaseId: '60000000-0000-4000-8000-000000000001',
+      coverageStatus: 'pending', absentEmployeeId: employee.id, absentEmployeeName: 'Test McTester',
+      replacementEmployeeId: null, replacementEmployeeName: null,
+    },
+    assignments: [
+      { id: '50000000-0000-4000-8000-000000000001', employee, status: 'assigned' },
+      { id: '50000000-0000-4000-8000-000000000002', employee, status: 'canceled' },
+    ],
+  }
+  const published = {
+    id: '30000000-0000-4000-8000-000000000001', week_starts_on: week, revision: 4,
+    status: 'published', published_at: '2026-09-18T14:00:00Z', shifts: [shift],
+  }
+
+  beforeEach(() => { rpc.mockReset() })
+
+  it('loads one published snapshot including coverage and classifications without draft-aware maps', async () => {
+    rpc.mockResolvedValue({ data: published, error: null })
+    await expect(getWeeklySchedule(week)).resolves.toEqual({
+      ...published, shifts: [{ ...shift, assignments: [shift.assignments[0]] }],
+    })
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('get_published_weekly_schedule_payload', { target_week_starts_on: week })
+  })
+
+  it('does not fall back to Scheduler for draft-only weeks or access failures', async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'database detail' } })
+    await expect(getWeeklySchedule(week)).resolves.toBeNull()
+    await expect(getWeeklySchedule(week)).rejects.toThrow('The published schedule could not be loaded for this account.')
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(['get_published_weekly_schedule_payload', 'get_published_weekly_schedule_payload'])
+  })
+
+  it.each([
+    { status: 'draft' },
+    { status: 'archived' },
+    { status: 'superseded' },
+    { week_starts_on: '2026-09-27' },
+    { shifts: [{ ...shift, payrollCategory: undefined }] },
+    { shifts: [{ ...shift, coverage: undefined }] },
+    { shifts: [{ ...shift, work_type: undefined }] },
+    { shifts: [{ ...shift, assignment_type: undefined }] },
+  ])('rejects non-current or incomplete published payload #%#', async (override) => {
+    rpc.mockResolvedValue({ data: { ...published, ...override }, error: null })
+    await expect(getWeeklySchedule(week)).rejects.toThrow('The published schedule for this week could not be verified.')
+    expect(rpc).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('schedule builder data contract', () => {
   beforeEach(() => {
@@ -51,7 +113,8 @@ describe('schedule builder data contract', () => {
       })
       .mockResolvedValueOnce({ data: [], error: null })
 
-    await expect(getWeeklySchedule('2026-09-20')).resolves.toMatchObject({
+    await expect(getSchedulerWeek('2026-09-20')).resolves.toMatchObject({
+      status: 'draft',
       shifts: [{
         time_zone: 'America/New_York',
         time_zone_source: 'employee',
@@ -59,6 +122,10 @@ describe('schedule builder data contract', () => {
         payrollCategory: 'ep',
       }],
     })
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+      'get_weekly_schedule_payload', 'get_shift_work_type_map', 'get_shift_assignment_type_map',
+      'get_shift_payroll_category_map', 'get_shift_coverage_status_map',
+    ])
   })
 
   it('fails closed when shift payroll classifications cannot be loaded', async () => {
@@ -79,7 +146,7 @@ describe('schedule builder data contract', () => {
       .mockResolvedValueOnce({ data: null, error: { message: 'classification map unavailable' } })
       .mockResolvedValueOnce({ data: [], error: null })
 
-    await expect(getWeeklySchedule('2026-09-20')).rejects.toThrow(
+    await expect(getSchedulerWeek('2026-09-20')).rejects.toThrow(
       'Shift payroll classifications could not be loaded. The schedule was not displayed to prevent incorrect payroll labels.',
     )
   })

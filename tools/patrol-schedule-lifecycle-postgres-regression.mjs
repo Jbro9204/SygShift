@@ -223,11 +223,90 @@ const migrationBody = (source) => {
   assert.equal((body.match(/^commit;$/gmu) ?? []).length, 0, 'Rollback rehearsal cannot commit')
   return body
 }
+// Optional transport proof uses the same disposable database and the actual RPC.
+// Never use a configured URL, application token or production role here.
+async function testPublicationTransport(binary, draft) {
+  const http = net.createServer()
+  await new Promise((ok, fail) => { http.once('error', fail); http.listen(0, '127.0.0.1', ok) })
+  const httpPort = http.address().port
+  await new Promise(ok => http.close(ok))
+  assert(isAbsolute(binary) && httpPort > 1024 && httpPort !== port)
+  sql(`create role fixture_http login noinherit; grant authenticated to fixture_http;
+    alter role fixture_http set fixture.actor = '${actor}';
+    alter role fixture_http set fixture.mfa = 'true';
+    grant execute on function public.publish_schedule_draft(uuid) to authenticated;`)
+  const api = spawn(binary, [], { windowsHide: true, stdio:'ignore', env: {
+    ...Object.fromEntries(Object.entries(environment).filter(([key]) => !/^PGRST_/iu.test(key))),
+    PGRST_DB_URI: `postgres://fixture_http@127.0.0.1:${port}/postgres`,
+    PGRST_DB_SCHEMAS: 'public', PGRST_DB_ANON_ROLE: 'authenticated',
+    PGRST_SERVER_HOST: '127.0.0.1', PGRST_SERVER_PORT: String(httpPort),
+  } })
+  try {
+    const base = 'http://127.0.0.1:' + httpPort
+    let ready = false
+    for (let i = 0; i < 60 && !ready; i++) {
+      assert.equal(api.exitCode, null)
+      ready = await fetch(base, {signal:AbortSignal.timeout(500)}).then(r => r.ok, () => false)
+      if (!ready) await new Promise(done => setTimeout(done, 100))
+    }
+    assert(ready)
+    const response = await fetch(base+'/rpc/publish_schedule_draft', {method:'POST',
+      headers:{'content-type':'application/json'}, body:JSON.stringify({target_schedule_id:draft}),signal:AbortSignal.timeout(5000)})
+    const result = await response.json()
+    assert.equal(response.status,200,JSON.stringify(result))
+    console.log('Isolated PostgREST full-week publish HTTP 200')
+    return result
+  } finally {
+    if (api.exitCode === null) api.kill()
+  }
+}
 let started = false, priorError
 try {
   run('initdb', ['-D', data, '-U', 'postgres', '--auth-local=trust', '--auth-host=trust', '--encoding=UTF8', '--locale=C'])
   startIsolatedPostgres({ data, directory, port, run, utc: true }); started = true
   sql(setup)
+  // Exercise the real full-week RPC, old trigger and constraint strictly inside this disposable cluster.
+  seed()
+  const noticeDraft = id(710)
+  sql(`create table public.announcements (
+      id integer primary key, kind text, shift_id uuid references public.shifts(id),
+      published_at timestamptz, expires_at timestamptz, updated_at timestamptz,
+      constraint announcements_expiration check (expires_at is null or published_at is null or expires_at > published_at));
+    ${extract(read('supabase/migrations/20260820190000_scheduler_draft_add_shift_repair.sql'), 'private.publish_prepared_schedule_announcements')}
+    create trigger schedules_publish_prepared_announcements after update of status on public.schedules
+      for each row execute function private.publish_prepared_schedule_announcements();
+    create function private.scheduler_create_coverage_plan_unvalidated(shift_ends_at timestamptz,publish_announcement boolean) returns boolean
+      language plpgsql as $$begin if coalesce(publish_announcement, true) then return true; end if; return false; end$$;
+    create function private.create_supervisor_open_shift_unmerged(shift_ends_at timestamptz,publish_announcement boolean,target_employee_id uuid) returns boolean
+      language plpgsql as $$begin if target_employee_id is null and coalesce(publish_announcement, true) then return true; end if; return false; end$$;
+    insert into public.schedules(id,week_starts_on,revision,status,created_by)
+      select '${noticeDraft}',week_starts_on,2,'draft','${actor}' from public.schedules where id='${sourceSchedule}';
+    insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,is_open,canceled_at,created_by,requires_armed)
+      select ('20000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,'${noticeDraft}','${postB}',
+        now()+make_interval(hours=>case when i=6 then -3 else least(i,8) end),
+        now()+make_interval(hours=>case when i=6 then -1 else least(i,8)+1 end),
+        'America/Denver',true,case when i=4 then now() end,'${actor}',i=9 from generate_series(1,9) i;
+    insert into public.announcements(id,kind,shift_id,expires_at,published_at)
+      select i,'open_shift',('20000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid,
+       case when i=1 then now()-interval '1 hour' when i in (5,6) then null else now()+interval '1 day' end,
+       case when i=7 then now()-interval '2 hours' end from generate_series(1,8) i;
+    insert into public.shift_assignments(shift_id,employee_id,status,assigned_by)
+      select shift_id,'${guard}','confirmed','${actor}' from public.announcements where id in (3,8);
+    insert into private.audit_events(schema_name,table_name,operation,row_id,new_record) values
+      ('public','shifts','create_coverage_plan','${noticeDraft}','{"shift_ids":["20000000-0000-4000-8000-000000000008","20000000-0000-4000-8000-000000000009"]}');`)
+  const original = protectedSnapshot()
+  rejected(context() + `perform public.publish_schedule_draft('${noticeDraft}');`, '23514')
+  check(sql("select revision from public.schedules where status='published'"), '1', 'Expired notice previously rolled back the entire week')
+  sql(read('supabase/migrations/20261222183434_schedule_prepared_openings.sql'))
+  check(sql("select private.scheduler_create_coverage_plan_unvalidated(now()-interval '1 hour',true), private.create_supervisor_open_shift_unmerged(now()+interval '1 hour',true,null)"),'f|t','Preparation checks shift end')
+  rejected(context(guard) + `perform public.publish_schedule_draft('${noticeDraft}');`, '42501')
+  const publishedWeek = process.env.SCHEDULE_TEST_POSTGREST_BIN
+    ? await testPublicationTransport(process.env.SCHEDULE_TEST_POSTGREST_BIN, noticeDraft) : JSON.parse(publish(noticeDraft))
+  check(publishedWeek.status, 'published', 'Authorized full week publishes despite stale notices')
+  check(sql("select string_agg(id::text,',' order by id) from public.announcements where published_at is not null and updated_at=published_at"),'2,5,8','Only valid, no-expiration and mixed openings released')
+  check(sql("select count(*) from public.announcements where updated_at is null"), '5', 'Stale, full, canceled, ended and previously sent notices unchanged')
+  check(protectedSnapshot(), original, 'Announcement publication preserves shifts, reports, payroll and punches')
+  sql("drop trigger schedules_publish_prepared_announcements on public.schedules; drop table public.announcements;")
   check(sql("select has_function_privilege('service_role','public.has_valid_credential(uuid,text,date)','execute')"), 't', 'Fixture reproduces the public-schema default service-role function grant')
   sql(read('supabase/migrations/20261117182334_patrol_route_builder_integrity.sql'))
   const foundation = read('supabase/migrations/20261118133316_patrol_schedule_continuity.sql')

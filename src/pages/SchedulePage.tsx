@@ -21,11 +21,10 @@ import {
   cancelScheduleDraft,
   copyScheduleWeekToDraft,
   ensureScheduleDraft,
-  importedScheduleRows,
   employeeScheduleRows,
   createSupervisorCoveragePlanBatch,
   getConcurrentDispatchOverlapPreview,
-  getImportedSchedulePreview,
+  getSchedulerWeek,
   getScheduleBuilderOptions,
   getScheduledOvertimeCreatePreview,
   getScheduledOvertimePreview,
@@ -38,11 +37,11 @@ import {
   removeScheduleDraftShift,
   resolveScheduleReviewShift,
   scheduleEmployeeName,
+  scheduleReadScope,
   scheduleRows,
   shiftOperationalDate,
   shiftTimeRange,
   updateScheduleDraftShift,
-  type ImportedScheduleShift,
   type PayrollCategory,
   type ScheduleBuilderEmployee,
   type ScheduleBuilderPost,
@@ -58,7 +57,7 @@ import {
   type VacancyPatrolRecoveryMapItem,
 } from '../data/vacancyPatrolRecovery'
 import { parseImportedScheduleNote, restoreShiftNoteReferences, visibleShiftNotes } from '../data/sourceNotes'
-import { shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
+import { isClosedPublishedVacancy, shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase'
 import { formatDualClockTime, formatDualTime, operationalToday } from '../lib/time'
 import { continentalUsTimeZoneLabel, continentalUsTimeZones, personalDisplayTimeZone } from '../lib/usTimeZones'
@@ -70,7 +69,7 @@ import {
   type ScheduleDateSelection,
   type ViewDateSelectionSurface,
 } from '../lib/sessionViewDateSelection'
-import { scheduleTeamViewPermissions } from '../app/accessPolicy'
+import { canAccessRoute, scheduleTeamViewPermissions } from '../app/accessPolicy'
 import { scheduledOvertimePreviewBlocksSave } from '../scheduleDraftEdit'
 import { scheduledOvertimeLines } from '../lib/scheduledOvertime'
 import { downloadScheduleCalendar } from '../schedule/calendar'
@@ -681,6 +680,7 @@ function ShiftCard({
   onResolve,
   onResolveVacancy,
   vacancyRecovery,
+  publishedView = false,
   compact = false,
   selected = false,
 }: {
@@ -692,12 +692,14 @@ function ShiftCard({
   onResolve: (shift: ScheduleShift) => void
   onResolveVacancy?: (shift: ScheduleShift) => void
   vacancyRecovery?: VacancyPatrolRecoveryMapItem
+  publishedView?: boolean
   compact?: boolean
   selected?: boolean
 }) {
   const title = shiftPostLabel(shift)
   const location = shift.post?.site.name ?? shift.event?.location_name ?? shift.event?.site?.name ?? null
-  const openSlots = operationalOpenSlots(shift)
+  const closedVacancy = publishedView && isClosedPublishedVacancy(shift)
+  const openSlots = closedVacancy ? 0 : operationalOpenSlots(shift)
   const source = parseImportedScheduleNote(shift.notes)
   const showSourceReview = source.reviewNeeded || (openSlots > 0 && Boolean(source.assignee))
 
@@ -746,7 +748,9 @@ function ShiftCard({
         <span className={shift.requires_armed ? 'shift-tag shift-tag--armed' : 'shift-tag'}>
           {shiftRequirementLabel(shift.requires_armed)}
         </span>
-        {openSlots > 0 ? (
+        {closedVacancy ? (
+          <span className="shift-tag">Closed</span>
+        ) : openSlots > 0 ? (
           <span className="shift-tag shift-tag--open">
             {`${openSlots} open`}
           </span>
@@ -847,7 +851,7 @@ function EmployeePersonalSchedulePanel({
           <p className="eyebrow">My schedule</p>
           <h2 id="employee-schedule-title">Your upcoming work</h2>
           <p>
-            This view only shows your assigned shifts in {continentalUsTimeZoneLabel(timeZone)}, where to report, and the details you need to work the shift.
+            Your published shifts are shown in {continentalUsTimeZoneLabel(timeZone)}, with reporting locations and shift notes.
           </p>
         </div>
         <div className="employee-schedule-hero__summary" aria-label="Personal schedule summary">
@@ -1962,12 +1966,6 @@ function SchedulerShiftModal({
   )
 }
 
-function sourceQualificationLabel(value: string | null): string {
-  if (value === 'armed') return 'Armed'
-  if (value === 'unarmed') return 'Unarmed'
-  return 'Needs review'
-}
-
 function shiftDurationHours(shift: ScheduleShift): number {
   const start = new Date(shift.starts_at).getTime()
   const end = new Date(shift.ends_at).getTime()
@@ -2389,33 +2387,6 @@ function ScheduleNotificationDialog({
   )
 }
 
-function ImportedShiftCard({ shift }: { shift: ImportedScheduleShift }) {
-  const assignee = shift.openCandidate
-    ? 'Open shift'
-    : shift.assigneeLabel && !['na', 'n/a', 'none'].includes(shift.assigneeLabel.trim().toLocaleLowerCase())
-      ? shift.assigneeLabel
-      : 'No named guard'
-
-  return (
-    <article className="shift-card shift-card--source">
-      <div className="shift-card__heading">
-        <strong>{shift.startTime} - {shift.endTime}</strong>
-        {shift.crossesMidnight ? <span className="shift-tag">Overnight</span> : null}
-      </div>
-      <span className="shift-card__title">{assignee}</span>
-      <div className="shift-card__people">
-        <span>{shift.contextLabel ?? 'Unlabeled schedule row'}</span>
-      </div>
-      <div className="shift-card__footer">
-        <span className={shift.qualificationCandidate === 'unknown' ? 'shift-tag shift-tag--review' : 'shift-tag'}>
-          {sourceQualificationLabel(shift.qualificationCandidate)}
-        </span>
-        <span className="shift-tag">Historical schedule</span>
-      </div>
-    </article>
-  )
-}
-
 export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler' } = {}) {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -2432,7 +2403,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [weekStart, setWeekStart] = useState(() => validViewDateKey(requestedWeekKey)
     ? startOfWeek(dateKeyToLocalDate(requestedWeekKey), { weekStartsOn: 0 })
     : startOfWeek(today, { weekStartsOn: 0 }))
-  const [search, setSearch] = useRecoveredSearch('SchedulePage')
+  const [search, setSearch] = useRecoveredSearch(isSchedulerHome ? 'SchedulerPage' : 'SchedulePage')
   const [employeeScheduleRange, setEmployeeScheduleRange] = useState<EmployeeScheduleRange>(requestedEmployeeRange ?? '2w')
   const [selectionOwnerId, setSelectionOwnerId] = useState<string | null>(null)
   const [siteFilter, setSiteFilter] = useState('all')
@@ -2482,9 +2453,16 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   })
   const activeSelectionOwnerId = sessionQuery.data?.employeeId ?? null
   const selectionReady = Boolean(activeSelectionOwnerId && selectionOwnerId === activeSelectionOwnerId)
+  const canViewTeamSchedule = sessionHasAnyPermission(sessionQuery.data, scheduleTeamViewPermissions)
+  const readScope = scheduleReadScope(sessionQuery.data)
+  function schedulerWeekKey(week: string) {
+    return ['weekly-schedule', week, 'scheduler', readScope] as const
+  }
   const scheduleQuery = useQuery({
-    queryKey: ['weekly-schedule', weekKey],
-    queryFn: () => getWeeklySchedule(weekKey),
+    queryKey: isSchedulerHome
+      ? schedulerWeekKey(weekKey)
+      : ['weekly-schedule', weekKey, 'published', readScope],
+    queryFn: () => isSchedulerHome ? getSchedulerWeek(weekKey) : getWeeklySchedule(weekKey),
     enabled: isSupabaseConfigured && selectionReady,
   })
   useEffect(() => {
@@ -2503,11 +2481,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       .subscribe()
     return () => { void client.removeChannel(channel) }
   }, [queryClient, selectionReady, weekKey])
-  const importedPreviewQuery = useQuery({
-    queryKey: ['imported-schedule-preview', weekKey],
-    queryFn: () => getImportedSchedulePreview(weekKey),
-    enabled: false,
-  })
   const scheduleServerTimeQuery = useQuery({
     enabled: isSupabaseConfigured,
     queryFn: getMaintenanceStatus,
@@ -2531,7 +2504,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       'schedule.override_warnings',
     ])
   const canManageSalaryShiftConfirmations = sessionHasAnyPermission(sessionQuery.data, ['schedule.salary_shifts.manage'])
-  const canViewTeamSchedule = sessionHasAnyPermission(sessionQuery.data, scheduleTeamViewPermissions)
   const canUseScheduler = canBuildSchedule && isSchedulerHome
   const canEditScheduler = canManageSchedule && isSchedulerHome
   const employeeOnlySchedule = sessionQuery.isSuccess && !canViewTeamSchedule && !isSchedulerHome
@@ -2626,7 +2598,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const employeeScheduleRangeQuery = useQuery({
     enabled: isSupabaseConfigured && employeeOnlySchedule && personalScheduleDateReady && selectionReady,
     queryFn: async () => Promise.all(employeeScheduleWeekKeys.map((key) => getWeeklySchedule(key))),
-    queryKey: ['personal-schedule-range', employeeScheduleWeekKeys.join('|')],
+    queryKey: ['personal-schedule-range', employeeScheduleWeekKeys.join('|'), 'published', readScope],
     retry: false,
   })
   useEffect(() => {
@@ -2637,12 +2609,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     setReviewOnly(false)
   }, [canViewTeamSchedule])
   const builderOptionsQuery = useQuery({
-    queryKey: ['schedule-builder-options'],
+    queryKey: ['schedule-builder-options', readScope],
     queryFn: getScheduleBuilderOptions,
     enabled: isSupabaseConfigured && canBuildSchedule && (canUseScheduler || scheduleView === 'employee'),
   })
   const staffingSuggestionsQuery = useQuery({
-    queryKey: ['schedule-staffing-suggestions', scheduleQuery.data?.id],
+    queryKey: ['schedule-staffing-suggestions', scheduleQuery.data?.id, readScope],
     queryFn: () => getScheduleStaffingSuggestions(scheduleQuery.data!.id),
     enabled: isSupabaseConfigured && canEditScheduler && scheduleQuery.data?.status === 'draft',
   })
@@ -2951,7 +2923,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     mutationFn: () => ensureScheduleDraft(weekKey).then((draft) => ({ draft })),
     onSuccess: async ({ draft }) => {
       if (draft) {
-        queryClient.setQueryData(['weekly-schedule', weekKey], draft)
+        queryClient.setQueryData(schedulerWeekKey(draft.week_starts_on), draft)
         setBuilderMessage(`Working draft opened for revision ${draft.revision}. Publish when ready.`)
       }
       await queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] })
@@ -2963,7 +2935,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const updateDraftShiftMutation = useMutation({
     mutationFn: updateScheduleDraftShift,
     onSuccess: async (updatedSchedule) => {
-      queryClient.setQueryData(['weekly-schedule', weekKey], updatedSchedule)
+      queryClient.setQueryData(schedulerWeekKey(updatedSchedule.week_starts_on), updatedSchedule)
       syncOpenScheduleWindows(updatedSchedule)
       setBuilderMessage('Draft shift saved. Publish the draft when the week is ready.')
       await Promise.all([
@@ -2978,7 +2950,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const addDraftShiftAssignmentMutation = useMutation({
     mutationFn: addScheduleDraftShiftAssignment,
     onSuccess: async (updatedSchedule) => {
-      queryClient.setQueryData(['weekly-schedule', weekKey], updatedSchedule)
+      queryClient.setQueryData(schedulerWeekKey(updatedSchedule.week_starts_on), updatedSchedule)
       syncOpenScheduleWindows(updatedSchedule)
       setSelectedPlannerShiftId(null)
       setBuilderMessage('Guard added to the open position. Everyone already assigned remains on the draft.')
@@ -2997,7 +2969,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const removeDraftShiftMutation = useMutation({
     mutationFn: removeScheduleDraftShift,
     onSuccess: async (updatedSchedule) => {
-      queryClient.setQueryData(['weekly-schedule', weekKey], updatedSchedule)
+      queryClient.setQueryData(schedulerWeekKey(updatedSchedule.week_starts_on), updatedSchedule)
       syncOpenScheduleWindows(updatedSchedule)
       setBuilderMessage('Removal saved to the working draft. Publish the draft when the week is ready.')
       setRemovingShift(null)
@@ -3025,12 +2997,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const publishDraftMutation = useMutation({
     mutationFn: () => publishScheduleDraft(scheduleQuery.data!.id),
     onSuccess: async (publishedSchedule) => {
-      queryClient.setQueryData(['weekly-schedule', weekKey], publishedSchedule)
+      queryClient.setQueryData(schedulerWeekKey(publishedSchedule.week_starts_on), publishedSchedule)
       setBuilderMessage(`Revision ${publishedSchedule.revision} is now live for the full week. Send the schedule notification when employees should be alerted.`)
       updateDraftShiftMutation.reset()
       setShiftEditor(null)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] }),
+        queryClient.invalidateQueries({ queryKey: ['personal-schedule-range'] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       ])
@@ -3062,7 +3035,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     mutationFn: (input: { scheduleId: string; employeeId: string; employeeName: string }) =>
       publishEmployeeScheduleSlice(input.scheduleId, input.employeeId),
     onSuccess: async (updatedSchedule, variables) => {
-      queryClient.setQueryData(['weekly-schedule', weekKey], updatedSchedule)
+      queryClient.setQueryData(schedulerWeekKey(updatedSchedule.week_starts_on), updatedSchedule)
       syncOpenScheduleWindows(updatedSchedule)
       setBuilderMessage(`${variables.employeeName}'s schedule is now live. The rest of the week remains in draft.`)
       updateDraftShiftMutation.reset()
@@ -3070,6 +3043,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       setEmployeeWeekOpen(false)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] }),
+        queryClient.invalidateQueries({ queryKey: ['personal-schedule-range'] }),
         queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
@@ -3084,7 +3058,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     onSuccess: async (result) => {
       const destinationWeek = new Date(`${result.schedule.week_starts_on}T12:00:00`)
       const destinationKey = format(destinationWeek, 'yyyy-MM-dd')
-      queryClient.setQueryData(['weekly-schedule', destinationKey], result.schedule)
+      queryClient.setQueryData(schedulerWeekKey(destinationKey), result.schedule)
       setCopyWeekError(null)
       setCopyWeekOpen(false)
       jumpToWeek(destinationWeek)
@@ -3120,7 +3094,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       updateDraftShiftMutation.reset()
       setShiftEditor(null)
       setBuilderOpen(false)
-      queryClient.setQueryData(['weekly-schedule', weekKey], publishedSchedule)
+      queryClient.setQueryData(schedulerWeekKey(weekKey), publishedSchedule)
       setBuilderMessage(
         publishedSchedule
           ? `Draft canceled. Showing live revision ${publishedSchedule.revision}.`
@@ -3154,6 +3128,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       setSelectedPlannerShiftId(result.shift_id)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] }),
+        queryClient.invalidateQueries({ queryKey: ['personal-schedule-range'] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['request-center'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
@@ -3186,10 +3161,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
     return [...options.values()].sort((left, right) => left.name.localeCompare(right.name))
   }, [builderOptionsQuery.data?.employees, employeeRows])
-  const importedRows = useMemo(
-    () => importedPreviewQuery.data ? importedScheduleRows(importedPreviewQuery.data) : [],
-    [importedPreviewQuery.data],
-  )
   const visibleRows = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
     return rows
@@ -3264,7 +3235,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const scheduleSummary = useMemo(() => {
     const shifts = rows.flatMap((row) => row.shifts)
     const assigned = shifts.reduce((total, shift) => total + operationalAssignmentCount(shift), 0)
-    const open = shifts.reduce((total, shift) => total + operationalOpenSlots(shift), 0)
+    const open = shifts.reduce((total, shift) =>
+      !isSchedulerHome && isClosedPublishedVacancy(shift) ? total : total + operationalOpenSlots(shift), 0)
     return {
       assigned,
       employees: employeeRows.length,
@@ -3273,7 +3245,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       shifts: shifts.length,
       sites: rows.length,
     }
-  }, [currentOperationalDateKey, employeeRows.length, rows])
+  }, [currentOperationalDateKey, employeeRows.length, isSchedulerHome, rows])
   const visibleScheduleSummary = useMemo(() => {
     const activeRows = focusedEmployeeId ? visibleEmployeeRows : visibleRows
     const shifts = activeRows.flatMap((row) => row.shifts)
@@ -3407,30 +3379,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     if (!selectedSchedulerDayKey) return null
     return schedulerDayBuckets.find((bucket) => bucket.dayKey === selectedSchedulerDayKey) ?? null
   }, [schedulerDayBuckets, selectedSchedulerDayKey])
-  const visibleImportedRows = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase()
-    return importedRows
-      .filter((row) => siteFilter === 'all' || row.id === siteFilter)
-      .map((row) => ({
-        ...row,
-        shifts: row.shifts.filter((shift) => {
-          if (!term) return true
-          const searchable = [
-            row.name,
-            shift.contextLabel,
-            shift.assigneeLabel,
-            shift.startTime,
-            shift.endTime,
-            shift.qualificationCandidate,
-          ]
-            .filter(Boolean)
-            .join(' ')
-            .toLocaleLowerCase()
-          return searchable.includes(term)
-        }),
-      }))
-      .filter((row) => row.shifts.length > 0)
-  }, [importedRows, search, siteFilter])
   useEffect(() => {
     const board = boardScrollRef.current
     if (!board) return
@@ -3448,11 +3396,9 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     return () => observer.disconnect()
   }, [
     scheduleQuery.data,
-    importedPreviewQuery.data,
     scheduleView,
     visibleRows,
     visibleEmployeeRows,
-    visibleImportedRows,
   ])
 
   useEffect(() => {
@@ -3677,6 +3623,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     topScrollRef.current.scrollLeft = boardScrollRef.current.scrollLeft
   }
 
+  const showSchedulerLink = !isSchedulerHome && canAccessRoute('/scheduler', sessionQuery.data)
+  const showConfirmationsLink = !isSchedulerHome && canManageSalaryShiftConfirmations
+  const canExportCalendar = employeeOnlySchedule
+    ? employeePersonalScheduleShifts.length > 0
+    : scheduleQuery.data?.status === 'published'
+
   return (
     <div className={isSchedulerHome ? 'page page--schedule page--scheduler' : 'page page--schedule'}>
       <section className="page-intro schedule-intro">
@@ -3687,15 +3639,15 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             {isSchedulerHome
               ? 'Build the week from a focused planning board, make changes safely, and publish only when coverage is ready.'
               : employeeOnlySchedule
-                ? 'A personal schedule view with your dates, times, locations, and shift notes without company-wide staffing clutter.'
-                : 'A readable weekly view for permanent sites, one-time events, patrol, and dispatch coverage.'}
+                ? 'See your assignments from the latest published schedule.'
+                : 'Published coverage for sites, events, patrol, and dispatch. Draft changes appear only in Scheduler.'}
           </p>
         </div>
-        {scheduleQuery.data || employeePersonalScheduleShifts.length > 0 ? (
+        {showSchedulerLink || showConfirmationsLink || canExportCalendar ? (
           <div className="schedule-intro__actions">
-            {canBuildSchedule && !isSchedulerHome ? <Link className="primary-action" to="/scheduler"><Edit3 aria-hidden="true" size={19} />Open Scheduler</Link> : null}
-            {canManageSalaryShiftConfirmations && !isSchedulerHome ? <Link className="secondary-button" to="/shift-confirmations"><CalendarCheck2 aria-hidden="true" size={19} />Salaried Shifts</Link> : null}
-            <button
+            {showSchedulerLink ? <Link className="primary-action" to="/scheduler"><Edit3 aria-hidden="true" size={19} />Open Scheduler</Link> : null}
+            {showConfirmationsLink ? <Link className="secondary-button" to="/shift-confirmations"><CalendarCheck2 aria-hidden="true" size={19} />Salaried Shifts</Link> : null}
+            {canExportCalendar ? <button
               className="secondary-button"
               onClick={() => {
                 if (employeeOnlySchedule) {
@@ -3708,7 +3660,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             >
               <CalendarPlus aria-hidden="true" size={19} />
               Add to calendar
-            </button>
+            </button> : null}
           </div>
         ) : null}
       </section>
@@ -4482,7 +4434,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   onChange={(event) => updateOpenShiftForm({ publishAnnouncement: event.target.checked })}
                   type="checkbox"
                 />
-                Publish announcement for guards
+                Announce this opening to guards when the schedule is published
               </label>
             </div>
 
@@ -4787,10 +4739,10 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       ) : null}
 
       {scheduleQuery.data && canViewTeamSchedule ? (
-        <section className="schedule-admin-summary" aria-label="Published schedule summary">
+        <section className="schedule-admin-summary" aria-label={scheduleQuery.data.status === 'draft' ? 'Draft schedule summary' : 'Published schedule summary'}>
           <article><span>{scheduleQuery.data.status === 'draft' ? 'Draft shifts' : 'Published shifts'}</span><strong>{scheduleSummary.shifts}</strong><small>Revision {scheduleQuery.data.revision}</small></article>
           <article><span>Assigned slots</span><strong>{scheduleSummary.assigned}</strong><small>{scheduleSummary.employees} employees on schedule</small></article>
-          <article className={scheduleSummary.open ? 'import-metric--attention' : ''}><span>Open slots</span><strong>{scheduleSummary.open}</strong><small>Visible in openings/request workflows</small></article>
+          <article className={scheduleSummary.open ? 'import-metric--attention' : ''}><span>Open slots</span><strong>{scheduleSummary.open}</strong><small>{scheduleQuery.data.status === 'draft' ? 'Draft changes are not live' : 'Unfilled positions on the published schedule'}</small></article>
           <article className={scheduleSummary.review ? 'import-metric--attention' : ''}><span>Review needed</span><strong>{scheduleSummary.review}</strong><small>Schedule items needing supervisor cleanup</small></article>
         </section>
       ) : null}
@@ -5209,7 +5161,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               value={siteFilter}
             >
               <option value="all">All sites</option>
-              {(rows.length > 0 ? rows : importedRows).map((row) => <option value={row.id} key={row.id}>{row.name}</option>)}
+              {rows.map((row) => <option value={row.id} key={row.id}>{row.name}</option>)}
             </select>
           </label>
           ) : null}
@@ -5225,23 +5177,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           ) : null}
         </div>
       </section>
-      ) : null}
-
-      {!employeeOnlySchedule && !scheduleQuery.data && importedPreviewQuery.data ? (
-        <section className="source-schedule-banner" aria-label="Schedule status">
-          <div>
-            <p className="eyebrow">Historical schedule preview</p>
-            <strong>Week of {format(weekStart, 'MM/dd/yyyy')}</strong>
-            <span>
-              No published operational revision exists for this selected week yet. Create a reviewed revision before relying on this week.
-            </span>
-          </div>
-          <div className="source-schedule-banner__counts">
-            <span>{importedPreviewQuery.data.shifts.length} schedule shifts</span>
-            <span>{importedPreviewQuery.data.blockingIssueCount} blockers</span>
-            <span>{importedPreviewQuery.data.warningIssueCount} warnings</span>
-          </div>
-        </section>
       ) : null}
 
       {!isSchedulerHome && !employeeOnlySchedule ? (
@@ -5288,6 +5223,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                       <ShiftCard
                         canEdit={canUseScheduler}
                         canResolve={canUseScheduler}
+                        publishedView
                         compact
                         key={shift.id}
                         onEdit={editShift}
@@ -5305,33 +5241,17 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 )}
               </article>
             )
-          }) : !scheduleQuery.data && importedPreviewQuery.data && visibleImportedRows.length > 0 ? days.map((day) => {
-            const dayKey = format(day, 'yyyy-MM-dd')
-            const rowsForDay = visibleImportedRows
-              .map((row) => ({ ...row, shifts: row.shifts.filter((shift) => shift.localDate === dayKey) }))
-              .filter((row) => row.shifts.length > 0)
-            return (
-              <article className="mobile-schedule-day" key={dayKey}>
-                <header>
-                  <span>{format(day, 'EEEE')}</span>
-                  <strong>{format(day, 'MM/dd/yyyy')}</strong>
-                </header>
-                {rowsForDay.length ? rowsForDay.map((row) => (
-                  <div className="mobile-schedule-location" key={row.id}>
-                    <div className="mobile-schedule-location__title">
-                      <span>{sourceQualificationLabel(row.qualification)}</span>
-                      <strong>{row.name}</strong>
-                    </div>
-                    {row.shifts.map((shift) => <ImportedShiftCard shift={shift} key={shift.id} />)}
-                  </div>
-                )) : (
-                  <p className="mobile-schedule-empty">No shifts scheduled.</p>
-                )}
-              </article>
-            )
-          }) : (
-            <DataStatePanel icon={CalendarDays} title="No schedule to show">
-              <p>Select a week with published coverage or create a reviewed schedule revision.</p>
+          }) : scheduleQuery.isPending && isSupabaseConfigured ? (
+            <DataStatePanel icon={CalendarDays} title="Loading weekly coverage">
+              <p>Checking the published schedule for this week.</p>
+            </DataStatePanel>
+          ) : scheduleQuery.isError ? (
+            <DataStatePanel icon={ShieldAlert} title="Schedule unavailable" tone="error">
+              <p>{scheduleQuery.error.message}</p>
+            </DataStatePanel>
+          ) : (
+            <DataStatePanel icon={CalendarDays} title="No published schedule for this week">
+              <p>Select another week or check back after publication.</p>
             </DataStatePanel>
           )}
         </section>
@@ -5375,7 +5295,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             <div className="schedule-state" role="row">
               <div role="cell">
                 <DataStatePanel icon={CalendarDays} title="Loading weekly coverage">
-                  <p>Retrieving the latest schedule revision your account is permitted to view.</p>
+                  <p>Checking the published schedule for this week.</p>
                 </DataStatePanel>
               </div>
             </div>
@@ -5387,39 +5307,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 </DataStatePanel>
               </div>
             </div>
-          ) : !scheduleQuery.data && importedPreviewQuery.isPending ? (
-            <div className="schedule-state" role="row">
-              <div role="cell">
-                <DataStatePanel icon={CalendarDays} title="Checking schedule data">
-                  <p>Looking for a published operational week.</p>
-                </DataStatePanel>
-              </div>
-            </div>
-          ) : !scheduleQuery.data && importedPreviewQuery.data && visibleImportedRows.length > 0 ? (
-            visibleImportedRows.map((row) => (
-              <div className="schedule-row schedule-row--coverage schedule-row--source" role="row" key={row.id}>
-                <div className="schedule-location" role="rowheader">
-                  <span>{sourceQualificationLabel(row.qualification)}</span>
-                  <strong>{row.name}</strong>
-                </div>
-                {days.map((day) => {
-                  const dayKey = format(day, 'yyyy-MM-dd')
-                  const shifts = row.shifts.filter((shift) => shift.localDate === dayKey)
-                  return (
-                    <div className="schedule-day-cell" role="cell" key={dayKey}>
-                      {shifts.map((shift) => <ImportedShiftCard shift={shift} key={shift.id} />)}
-                      {shifts.length === 0 ? <span className="schedule-day-empty">—</span> : null}
-                    </div>
-                  )
-                })}
-              </div>
-            ))
           ) : !scheduleQuery.data ? (
             <div className="schedule-empty" role="row">
               <div role="cell">
                 <CalendarDays aria-hidden="true" size={34} />
                 <strong>No published schedule exists for this selected week.</strong>
-                <p>Create a reviewed schedule revision for this week, then publish it when coverage is ready.</p>
+                <p>Select another week or check back after publication.</p>
               </div>
             </div>
           ) : scheduleView === 'employee' && visibleEmployeeRows.length === 0 ? (
@@ -5445,6 +5338,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                       <ShiftCard
                         canEdit={canUseScheduler}
                         canResolve={canUseScheduler}
+                        publishedView
                         compact
                         key={shift.id}
                         onEdit={editShift}
@@ -5484,6 +5378,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                       <ShiftCard
                         canEdit={canUseScheduler}
                         canResolve={canUseScheduler}
+                        publishedView
                         key={shift.id}
                         onEdit={editShift}
                         onResolve={(targetShift) => {

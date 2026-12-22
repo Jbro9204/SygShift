@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { OverviewPage } from './OverviewPage'
 import { SchedulePage } from './SchedulePage'
 
 const mocks = vi.hoisted(() => {
@@ -11,7 +12,9 @@ const mocks = vi.hoisted(() => {
   return {
     channel,
     getSessionContext: vi.fn(),
+    getSchedulerWeek: vi.fn(),
     getWeeklySchedule: vi.fn(),
+    downloadScheduleCalendar: vi.fn(),
     rpc: vi.fn(),
     removeChannel: vi.fn(),
     sessionEmployeeId: '11111111-1111-4111-8111-111111111111',
@@ -44,10 +47,12 @@ vi.mock('../data/maintenance', async (original) => ({
 }))
 
 vi.mock('../data/availability', () => ({ getAvailabilityWorkspace: async () => ({ availability: [] }) }))
+vi.mock('../schedule/calendar', () => ({ downloadScheduleCalendar: mocks.downloadScheduleCalendar }))
 
 vi.mock('../data/schedule', async (original) => ({
   ...await original<typeof import('../data/schedule')>(),
   getScheduleBuilderOptions: async () => ({ employees: [], posts: [] }),
+  getSchedulerWeek: mocks.getSchedulerWeek,
   getWeeklySchedule: mocks.getWeeklySchedule,
 }))
 
@@ -98,16 +103,18 @@ describe('Schedule date retention', () => {
     mocks.sessionPermissions = []
     mocks.getSessionContext.mockReset()
     mocks.getSessionContext.mockImplementation(async () => sessionContext())
-    mocks.getWeeklySchedule.mockReset()
+    mocks.downloadScheduleCalendar.mockReset()
     mocks.rpc.mockReset()
-    mocks.getWeeklySchedule.mockImplementation(async (weekStartsOn: string) => ({
+    const publishedWeek = async (weekStartsOn: string) => ({
       id: '22222222-2222-4222-8222-222222222222',
       published_at: '2026-10-01T12:00:00.000Z',
       revision: 1,
       shifts: [],
       status: 'published',
       week_starts_on: weekStartsOn,
-    }))
+    })
+    mocks.getWeeklySchedule.mockReset().mockImplementation(publishedWeek)
+    mocks.getSchedulerWeek.mockReset().mockImplementation(publishedWeek)
     mocks.removeChannel.mockReset()
   })
 
@@ -156,6 +163,7 @@ describe('Schedule date retention', () => {
     expect(await screen.findByText('10/11/2026 - 10/17/2026')).toBeVisible()
     expect(screen.getByTestId('location')).toHaveTextContent('/schedule?week=2026-10-11&range=1w')
     await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledWith('2026-10-11'))
+    expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
   })
 
   it('shows McTester’s exact draft-only assignment to management and clears it after a publication refresh', async () => {
@@ -215,12 +223,79 @@ describe('Schedule date retention', () => {
     await screen.findByRole('heading', { name: '10/11/2026 – 10/17/2026' })
     fireEvent.click(screen.getByRole('button', { name: 'Previous week' }))
     expect(await screen.findByRole('heading', { name: '10/04/2026 – 10/10/2026' })).toBeVisible()
-    await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledWith('2026-10-04'))
+    await waitFor(() => expect(mocks.getSchedulerWeek).toHaveBeenCalledWith('2026-10-04'))
 
     fireEvent.click(screen.getByRole('link', { name: 'Go to Schedule route' }))
     expect(await screen.findByRole('heading', { name: '10/11/2026 – 10/17/2026' })).toBeVisible()
     expect(screen.getByTestId('location')).toHaveTextContent('/schedule?week=2026-10-11&range=2w')
     expect(mocks.rpc).not.toHaveBeenCalledWith('sygilant_schedule_publish_warnings_v1')
+  })
+
+  it('keeps a fresh Scheduler draft out of Schedule and calendar exports for the same manager and week', async () => {
+    mocks.sessionPermissions = ['schedule.view', 'scheduler.view']
+    const queryClient = createQueryClient()
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    const week = '2026-10-18'
+    const published = {
+      id: '22222222-2222-4222-8222-222222222222', week_starts_on: week, revision: 4,
+      status: 'published', published_at: '2026-10-17T12:00:00Z',
+      shifts: [{
+        id: '44444444-4444-4444-8444-444444444444',
+        starts_at: '2026-10-19T17:00:00Z', ends_at: '2026-10-20T01:00:00Z',
+        time_zone: 'America/Denver', headcount_required: 1, is_open: false, is_overtime: false,
+        requires_armed: false, payrollCategory: 'regular', notes: null, event: null, assignments: [],
+        post: { id: '55555555-5555-4555-8555-555555555555', name: 'Gate',
+          site: { id: '66666666-6666-4666-8666-666666666666', code: 'T', name: 'Published site' } },
+      }],
+    }
+    const draft = {
+      ...published, id: '33333333-3333-4333-8333-333333333333',
+      status: 'draft', published_at: null, revision: 5,
+      shifts: [{ ...published.shifts[0], is_open: true, post: {
+        ...published.shifts[0].post, site: { ...published.shifts[0].post.site, name: 'Unpublished site' },
+      } }],
+    }
+    mocks.getSchedulerWeek.mockResolvedValue(draft)
+    mocks.getWeeklySchedule.mockResolvedValue(published)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/scheduler']}>
+          <Routes>
+            <Route path="/scheduler" element={<><Link to="/schedule">Go to Schedule</Link><SchedulePage mode="scheduler" /></>} />
+            <Route path="/schedule" element={<SchedulePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('Draft revision 5 is open')).toBeVisible()
+    expect(screen.getByText('Draft changes are not live')).toBeVisible()
+    expect(screen.getAllByText('Unpublished site').length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Add to calendar' })).toBeNull()
+    expect(mocks.getWeeklySchedule).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('link', { name: 'Go to Schedule' }))
+    expect(await screen.findByText('Published shifts')).toBeVisible()
+    expect(screen.queryByText('Draft shifts')).toBeNull()
+    expect(screen.queryByText('Unpublished site')).toBeNull()
+    expect(screen.getAllByText('Published site').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Closed')).toHaveLength(2)
+    expect(screen.queryByText('1 open')).toBeNull()
+    expect(screen.getByText('Open slots').parentElement).toHaveTextContent('Open slots0')
+    expect(screen.getByText('Revision 4')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Add to calendar' }))
+    expect(mocks.downloadScheduleCalendar).toHaveBeenCalledExactlyOnceWith(published, { calendarName: 'SygShift Team Schedule' })
+    expect(mocks.getWeeklySchedule).toHaveBeenCalledExactlyOnceWith(week)
+    expect(mocks.getSchedulerWeek).toHaveBeenCalledExactlyOnceWith(week)
+
+    mocks.getWeeklySchedule.mockResolvedValue(null)
+    await queryClient.invalidateQueries({ queryKey: ['weekly-schedule', week] })
+    expect(await screen.findByText('No published schedule exists for this selected week.')).toBeVisible()
+    expect(screen.getByText('No published schedule for this week')).toBeVisible()
+    expect(screen.queryByText('Checking schedule data')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add to calendar' })).toBeNull()
+    expect(screen.queryByText('Draft shifts')).toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: 'Open Scheduler' }))
+    expect(await screen.findByText('Draft revision 5 is open')).toBeVisible()
   })
 
   it('drops the previous employee range and falls back to the current employee-local week on account change', async () => {
@@ -249,5 +324,54 @@ describe('Schedule date retention', () => {
     expect(screen.getByRole('button', { name: '2 weeks' })).toHaveClass('is-active')
     await waitFor(() => expect(screen.getByTestId('location'))
       .toHaveTextContent('/schedule?week=2026-10-11&range=2w'))
+  })
+
+  it('refetches fresh cached coverage after narrower grants, an access reset or an employee switch', async () => {
+    mocks.sessionPermissions = ['schedule.view']
+    const queryClient = createQueryClient()
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/schedule']}>
+          <SchedulePage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('Published shifts')).toBeVisible()
+    expect(mocks.getWeeklySchedule).toHaveBeenCalledTimes(1)
+    mocks.getWeeklySchedule.mockResolvedValue(null)
+    mocks.sessionPermissions = ['schedule.delete_shift']
+    queryClient.setQueryData(['session-context'], sessionContext())
+    expect(await screen.findByText('No published schedule exists for this selected week.')).toBeVisible()
+    expect(mocks.getWeeklySchedule).toHaveBeenCalledTimes(2)
+
+    queryClient.setQueryData(['session-context'], { ...sessionContext(), accessGeneration: 2 })
+    await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledTimes(3))
+    mocks.sessionEmployeeId = '33333333-3333-4333-8333-333333333333'
+    queryClient.setQueryData(['session-context'], { ...sessionContext(), accessGeneration: 2 })
+    await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledTimes(4))
+    expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
+  })
+
+  it('shows no publication on Operations Home instead of treating a draft-only week as fully covered', async () => {
+    mocks.sessionPermissions = ['home.operations.view', 'operations.view', 'schedule.view', 'scheduler.view']
+    mocks.getWeeklySchedule.mockResolvedValue(null)
+    const queryClient = createQueryClient()
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    queryClient.setQueryData(['overview-metrics'], {})
+    queryClient.setQueryData(['request-center', 'home'], { callOffs: [], timeOff: [], shiftRequests: [] })
+    queryClient.setQueryData(['active-announcement-banners', 'home'], [])
+    queryClient.setQueryData(['my-document-action-count'], 0)
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <OverviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    expect(await screen.findByText('No schedule has been published for this week.')).toBeVisible()
+    expect(screen.queryByText('No immediate coverage gaps.')).toBeNull()
+    expect(mocks.getWeeklySchedule).toHaveBeenCalledExactlyOnceWith('2026-10-18')
+    expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
   })
 })

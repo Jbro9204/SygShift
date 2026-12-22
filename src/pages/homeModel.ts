@@ -1,5 +1,6 @@
 import { operationsHomePermission } from '../app/accessPolicy'
 import type { ScheduleShift } from '../data/schedule'
+import { isClosedPublishedVacancy } from '../lib/shiftDisplay'
 
 export type HomeMode = 'basic' | 'operations'
 
@@ -63,7 +64,8 @@ export function summarizeTodayCoverage(
   shifts: readonly ScheduleShift[] | null | undefined,
   todayKey: string,
 ): TodayCoverageSummary {
-  const todayShifts = (shifts ?? []).filter((shift) => dateKeyInTimeZone(new Date(shift.starts_at), shift.time_zone) === todayKey)
+  const todayShifts = (shifts ?? []).filter((shift) =>
+    !isClosedPublishedVacancy(shift) && dateKeyInTimeZone(new Date(shift.starts_at), shift.time_zone) === todayKey)
   const assigned = todayShifts.reduce((total, shift) => total + shift.assignments.length, 0)
   const required = todayShifts.reduce((total, shift) => total + shift.headcount_required, 0)
   return {

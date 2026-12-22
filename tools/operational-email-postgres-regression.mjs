@@ -529,11 +529,35 @@ try {
   })
   check(systemDrift.status !== 0 && systemDrift.stderr.includes('System work email dependency drift'), true,
     'System work routing rejects changed validator privileges')
-  const rehearsal = ['begin;', previous, systemSetup, systemPostflight, systemRegression, systemPostflight, 'rollback;'].join('\n')
+  const ticketMigration = read('supabase/migrations/20261222183909_authorized_ticket_email_context.sql')
+  assert.match(ticketMigration, /^begin;[\s\S]*\bcommit;\s*$/iu)
+  const ticketSetup = ticketMigration.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, '')
+  const ticketDependency = (migrationFile, routine) => {
+    const source = read('supabase/migrations/' + migrationFile)
+    const start = source.indexOf('function private.' + routine + '(')
+    const end = source.indexOf('$$;', start)
+    assert(start >= 0 && end > start, 'Missing ticket access dependency: ' + routine)
+    return 'create ' + source.slice(start, end + 3)
+  }
+  const desk = '20261124231044_sygilant_technology_ticket_workspace.sql'
+  const ticketRegression = [
+    ticketDependency('20260906125806_support_ticket_system.sql', 'support_route_permission'),
+    ticketDependency(desk, 'sygilant_technology_ticket_staff_allowed_v1'),
+    ticketDependency(desk, 'sygilant_technology_ticket_destination_v1'),
+    read('supabase/tests/authorized_ticket_email_context_regression.sql'),
+  ].join('\n')
+  const noticeMigration = read('supabase/migrations/20261222184034_operational_notice_context.sql')
+  assert.match(noticeMigration, /^begin;[\s\S]*\bcommit;\s*$/iu)
+  const noticeSetup = noticeMigration.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, '')
+  const noticeRegression = read('supabase/tests/operational_notice_context_regression.sql')
+  const rehearsal = ['begin;', 'set local plpgsql.check_asserts=on;', previous, systemSetup, systemPostflight, systemRegression,
+    ticketSetup, ticketRegression, noticeSetup, noticeRegression, systemPostflight, 'rollback;'].join('\n')
   assert.equal((rehearsal.match(/^begin;$/gimu) ?? []).length, 1)
   assert.equal((rehearsal.match(/^commit;$/gimu) ?? []).length, 0)
   assert.equal((rehearsal.match(/^rollback;$/gimu) ?? []).length, 1)
   check(sql(rehearsal).split(/\r?\n/u).map(row => row.split('|').at(-1)), ['f','t'], 'System work mail installs inactive and passes scoped activation checks')
   check(sql("select to_regprocedure('private.system_work_email_scope(jsonb,uuid)') is null"), 't', 'System routing rehearsal rolled back')
-  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,workFirstPassed:true,systemWorkFirstPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
+  check(sql("select to_regprocedure('private.approved_ticket_email_fields(jsonb,uuid,uuid)') is null"), 't', 'Ticket email context rehearsal rolled back')
+  check(sql("select to_regprocedure('private.system_notice_fields(jsonb,uuid)') is null"), 't', 'Operational notice context rehearsal rolled back')
+  console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,workFirstPassed:true,systemWorkFirstPassed:true,ticketContextPassed:true,noticeContextPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
 } catch(error) {failure=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError:failure})}

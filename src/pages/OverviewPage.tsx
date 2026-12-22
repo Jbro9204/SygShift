@@ -30,7 +30,7 @@ import { getSessionContext, type SessionContext } from '../data/auth'
 import { getOpenOpportunities, opportunityLocation, opportunityTitle } from '../data/opportunities'
 import { getOverviewMetrics, overviewMetricNote, type OverviewMetrics } from '../data/overview'
 import { getRequestCenter, type RequestCenter } from '../data/requests'
-import { getWeeklySchedule } from '../data/schedule'
+import { getWeeklySchedule, scheduleReadScope } from '../data/schedule'
 import { getMyDocumentActionCount } from '../data/documentStudio'
 import {
   activeTimeState,
@@ -207,7 +207,7 @@ export function OverviewPage() {
   const scheduleQuery = useQuery({
     enabled: isSupabaseConfigured && sessionQuery.isSuccess && operationsHome && scheduleAllowed,
     queryFn: () => getWeeklySchedule(currentWeek),
-    queryKey: ['weekly-schedule', currentWeek, 'home'],
+    queryKey: ['weekly-schedule', currentWeek, 'published', 'home', scheduleReadScope(session)],
     refetchInterval: 60_000,
     retry: false,
   })
@@ -313,7 +313,7 @@ export function OverviewPage() {
           metricsPending={overviewQuery.isPending}
           requestCenter={requestsQuery.data}
           requestsError={requestsQuery.isError}
-          schedule={scheduleQuery.data?.shifts ?? []}
+          schedule={scheduleQuery.data}
           scheduleAllowed={scheduleAllowed}
           scheduleError={scheduleQuery.isError}
           session={session}
@@ -521,14 +521,14 @@ function OperationsHome({ announcementArchivePath, announcements, announcementsE
   onRetrySchedule: () => void
   requestCenter: RequestCenter | undefined
   requestsError: boolean
-  schedule: NonNullable<Awaited<ReturnType<typeof getWeeklySchedule>>>['shifts']
+  schedule: Awaited<ReturnType<typeof getWeeklySchedule>> | undefined
   scheduleAllowed: boolean
   scheduleError: boolean
   session: SessionContext
   workspaces: HomeLink[]
 }) {
   const todayKey = dateKeyInTimeZone(new Date())
-  const coverage = summarizeTodayCoverage(schedule, todayKey)
+  const coverage = summarizeTodayCoverage(schedule?.shifts, todayKey)
   const openCallOffs = requestCenter?.callOffs.filter((item) => !item.resolved_at).length ?? 0
   const pendingTimeOff = requestCenter?.timeOff.filter((item) => item.status === 'pending').length ?? 0
   const pendingShiftRequests = requestCenter?.shiftRequests.filter((item) => item.status === 'pending').length ?? 0
@@ -568,8 +568,13 @@ function OperationsHome({ announcementArchivePath, announcements, announcementsE
           {actionCenterPath ? <Link className="text-link home-card-action" to={actionCenterPath}>View Full Action Center <ArrowRight aria-hidden="true" size={16} /></Link> : null}
         </article>
         <article className="home-coverage-card">
-          <div className="home-section__heading"><div><p className="eyebrow">Coverage today</p><h2>{coverage.assigned} of {coverage.required} posts covered</h2></div>{scheduleAllowed ? <Link className="text-link" to="/schedule">Open Schedule <ArrowRight aria-hidden="true" size={16} /></Link> : null}</div>
-          {scheduleError ? <ModuleRetry label="Today's coverage could not be loaded." onRetry={onRetrySchedule} /> : <>
+          <div className="home-section__heading"><div><p className="eyebrow">Coverage today</p><h2>{schedule ? `${coverage.assigned} of ${coverage.required} posts covered` : 'Published schedule'}</h2></div>{scheduleAllowed ? <Link className="text-link" to="/schedule">Open Schedule <ArrowRight aria-hidden="true" size={16} /></Link> : null}</div>
+          {scheduleError ? <ModuleRetry label="Today's coverage could not be loaded." onRetry={onRetrySchedule} /> : !schedule ? (
+            <div className="home-empty-state">
+              <CalendarDays aria-hidden="true" size={22} />
+              <span>{!scheduleAllowed ? 'Schedule access is required.' : schedule === null ? 'No schedule has been published for this week.' : 'Checking published coverage…'}</span>
+            </div>
+          ) : <>
             <div className="home-coverage-meter" aria-label={`${coverage.assigned} of ${coverage.required} required assignments covered`}><span style={{ width: `${coverage.required ? Math.min(100, (coverage.assigned / coverage.required) * 100) : 100}%` }} /></div>
             <div className="home-coverage-summary"><div><span>Required</span><strong>{coverage.required}</strong></div><div><span>Assigned</span><strong>{coverage.assigned}</strong></div><div><span>Open</span><strong>{coverage.open}</strong></div></div>
             {coverageGaps.length ? <div className="home-gap-list">{coverageGaps.map((shift) => <div key={shift.id}><span><strong>{shift.post?.site.name ?? shift.event?.site?.name ?? shift.event?.location_name ?? 'Coverage location'}</strong><small>{shiftDisplayTitle({ eventName: shift.event?.name, postName: shift.post?.name, requiresArmed: shift.requires_armed }, 'Shift')} · {formatDualTime(shift.starts_at, { timeZone: shift.time_zone })}</small></span><Link to={coverageActionPath}>{canAccessRoute('/scheduler', session) ? 'Fill' : 'Review'}</Link></div>)}</div> : <div className="home-empty-state"><CheckCircle2 aria-hidden="true" size={22} /><span>No immediate coverage gaps.</span></div>}

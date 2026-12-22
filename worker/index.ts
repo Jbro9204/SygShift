@@ -44,6 +44,7 @@ import { buildSygSphereCommsUsageResponse } from './comms/usageContract'
 import { parseSygSphereCommsCommand } from '../shared/sygsphere-communications/v1/contract'
 import { isHrDocumentSourceVersionTimestamp, normalizeHrDocumentLibraryTimestamps } from './hrDocumentLibraryPayload'
 import { cancelEmployeePasswordSet, confirmEmployeePasswordSet, readEmployeePasswordSet, setEmployeePassword, type PasswordSetActor } from './adminPasswordSet'
+import { denverTimestamp, operationalNotice, systemAction } from './systemNotice'
 import { companyWorkNotice, deferOperationalEmailJob, deliverOperationalEmailJob, isCompanyWorkEmail, supportTicketNotice, ticketAction, type OperationalEmailLane } from './operationalEmailDelivery'
 
 export { ReportWorkloadCoordinator, ScheduledRuntimeCoordinator, TenantCommsDurableObject }
@@ -440,6 +441,7 @@ interface NotificationJob {
     html?: string
     supportTicket?: { ticketNumber?: unknown }
     [ticketAction]?: string
+    [systemAction]?: { url: string; label: string }
   }
 }
 
@@ -1158,6 +1160,12 @@ async function sendAuditedEmail(
     .map((recipient) => recipient.trim().toLowerCase())
     .filter(Boolean))]
   const result: EmailDeliveryResult = { failed: [], sent: [], suppressed: [] }
+  const sentAt = denverTimestamp(new Date())
+  const delivered = message[ticketAction] || message[systemAction] ? message : {
+    ...message,
+    text: message.text + '\n\nSent: ' + sentAt,
+    html: (message.html?.trim() || textToHtml(message.text)) + '<p>Sent: ' + escapeHtml(sentAt) + '</p>',
+  }
 
   for (const recipient of uniqueRecipients) {
     if (isBlockedEmailRecipient(environment, recipient, approvedWorkRecipient)) {
@@ -1171,10 +1179,10 @@ async function sendAuditedEmail(
       await environment.EMAIL.send({
         attachments: [inlineEmailLogo()],
         from: { email: fromEmail, name: environment.SYGSHIFT_EMAIL_FROM_NAME?.trim() || 'SygShift' },
-        html: brandedEmailHtml(message, environment.SYGSHIFT_PUBLIC_APP_URL),
+        html: brandedEmailHtml(delivered, environment.SYGSHIFT_PUBLIC_APP_URL),
         replyTo,
         subject: message.subject,
-        text: message.text,
+        text: delivered.text,
         to: recipient,
       })
       result.sent.push(recipient)
@@ -1225,8 +1233,10 @@ function buildSecurityKeyChangeEmail(
       'If you made this change, no action is needed.',
       'If you did not make this change, contact an administrator immediately and reset your password.',
       '',
-      `Review your account security: ${appUrl}/my-account?tab=security`,
+      `When: ${denverTimestamp(new Date())}`,
+      `Review your account security: ${appUrl}/account?tab=security`,
     ].join('\n'),
+    [systemAction]: { url: appUrl + '/account?tab=security', label: 'Review account security' },
   }
 }
 
@@ -8814,7 +8824,8 @@ function attendanceEventLabel(eventType: AttendanceReportPayload['eventType']): 
 
 export function brandedEmailHtml(message: NotificationJob['message'], appUrl = defaultAppUrl): string {
   const ticketUrl = message[ticketAction]
-  const normalizedAppUrl = ticketUrl ?? appUrl.replace(/\/+$/, '')
+  const action = message[systemAction]
+  const normalizedAppUrl = ticketUrl ?? action?.url ?? appUrl.replace(/\/+$/, '')
   const body = message.html?.trim() || textToHtml(message.text)
   const title = escapeHtml(message.subject)
 
@@ -8837,7 +8848,7 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
   </head>
   <body style="margin:0; padding:0; background:#f3f0ea; color:#1b1814; font-family:Arial, Helvetica, sans-serif; -webkit-text-size-adjust:100%;">
     <div style="display:none; max-height:0; overflow:hidden; opacity:0; color:transparent; mso-hide:all;">
-      ${escapeHtml(ticketUrl ? message.text.split('\n')[0] : message.text).slice(0, 180)}
+      ${escapeHtml(ticketUrl ? 'Sign in to Sygilant to review this ticket.' : action ? action.label : 'Review this notification in your secure workspace.')}
     </div>
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; background:#f3f0ea;">
       <tr>
@@ -8867,12 +8878,12 @@ export function brandedEmailHtml(message: NotificationJob['message'], appUrl = d
                 <table role="presentation" class="email-action" cellspacing="0" cellpadding="0" border="0">
                   <tr><td align="center" bgcolor="#0b1a1d" style="background-color:#0b1a1d; border-radius:6px; mso-padding-alt:15px 20px;">
                     <a href="${escapeHtml(normalizedAppUrl)}" style="display:block; padding:15px 20px; color:#ffffff; font-size:15px; line-height:18px; font-weight:700; text-decoration:none;">
-                      ${ticketUrl ? 'Open ticket in Sygilant' : 'Open SygShift'}
+                      ${ticketUrl ? 'Open ticket in Sygilant' : escapeHtml(action?.label ?? 'Open SygShift')}
                     </a>
                   </td></tr>
                 </table>
                 <p style="margin:18px 0 0; color:#6d665c; font-size:13px; line-height:1.5;">
-                  ${ticketUrl ? 'Ticket details are available only after sign-in. Please reply in Sygilant.' : 'This operational message was sent by SygShift for Sygilant scheduling and workforce coordination.'}
+                  ${ticketUrl ? 'Open Sygilant for the full ticket and reply there.' : 'This operational message was sent by SygShift for Sygilant scheduling and workforce coordination.'}
                 </p>
                 <div style="height:24px; line-height:24px; font-size:24px;">&nbsp;</div>
               </td>
@@ -8994,8 +9005,10 @@ async function handleAttendanceReportApi(request: Request, environment: Environm
           `Location: ${location}`,
           `Shift: ${formatReportDateTime(report.startsAt, report.timeZone)} - ${formatReportDateTime(report.endsAt, report.timeZone)}`,
           '',
-          `Open SygShift to review the report securely: ${defaultAppUrl}`,
+          `Notice created: ${denverTimestamp(new Date())}`,
+          'Review the coverage request in Sygilant: https://sygilant.us/my-actions',
         ].join('\n'),
+        [systemAction]: { url: 'https://sygilant.us/my-actions', label: 'Review coverage' },
       }
       : { html, subject, text }
     const delivery = await sendAuditedEmail(
@@ -9273,7 +9286,7 @@ async function processNotificationJobs(
     if (!job.message || typeof job.message.subject !== 'string' || typeof job.message.text !== 'string') {
       throw new Error('The operational email content could not be verified.')
     }
-    const ticketNotice = lane === 'support' ? supportTicketNotice(job.aggregateId, job.message.supportTicket?.ticketNumber) : null
+    const genericTicket = lane === 'support' ? supportTicketNotice(job.aggregateId, job.message.supportTicket?.ticketNumber) : null
     const audit: EmailDeliveryResult = { failed: [], sent: [], suppressed: [] }
     try {
       return await deliverOperationalEmailJob(job, lane, {
@@ -9281,8 +9294,13 @@ async function processNotificationJobs(
           { serviceRoleKey: config.serviceRoleKey, url: config.url }, name, parameters, config.serviceRoleKey,
         ),
         blocked: (email, approvedWorkRecipient) => isBlockedEmailRecipient(environment, email, approvedWorkRecipient),
-        send: async (email, approvedWorkRecipient) => {
-          const message = ticketNotice ?? (approvedWorkRecipient && job.messageType ? companyWorkNotice(job.messageType, defaultAppUrl) : job.message)
+        send: async (email, approvedWorkRecipient, ticketContext, systemContext) => {
+          const ticketNotice = genericTicket && approvedWorkRecipient && ticketContext
+            ? supportTicketNotice(job.aggregateId, job.message.supportTicket?.ticketNumber, ticketContext)
+            : genericTicket
+          const message = ticketNotice ?? (approvedWorkRecipient && job.messageType
+            ? operationalNotice(job.messageType, systemContext) ?? companyWorkNotice(job.messageType, defaultAppUrl)
+            : job.message)
           const result = await sendAuditedEmail(environment, email, message, context, undefined, rpc, 'deferred', approvedWorkRecipient)
           audit.sent.push(...result.sent)
           audit.suppressed.push(...result.suppressed)
