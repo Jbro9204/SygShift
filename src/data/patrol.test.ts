@@ -83,7 +83,7 @@ describe('patrol route data contracts', () => {
     rpc.mockResolvedValue({ error: null, data: { ...saved, employeeId: crypto.randomUUID() } })
     await expect(getFloatingPatrolScope(target)).rejects.toThrow('does not match the selected employee and shift')
     expect(rpc).toHaveBeenLastCalledWith('get_floating_patrol_scope_v2', { target_shift_id: target.shiftId, target_employee_id: target.employeeId })
-    const inherited = { ...saved, revision: null, postRevision: 7, approvedSiteIds: [] }
+    const inherited = { ...saved, revision: null, postRevision: 7, approvedSiteIds: [], siteDefaultHitCounts: { [siteIds[0]]: 2, [siteIds[1]]: 1 } }
     rpc.mockResolvedValue({ error: null, data: inherited })
     await expect(getFloatingPatrolScope(target)).resolves.toEqual(inherited)
   })
@@ -92,7 +92,7 @@ describe('patrol route data contracts', () => {
     const postId = crypto.randomUUID()
     const siteIds = [crypto.randomUUID()]
     const hitCounts = { [siteIds[0]]: 1 }
-    const saved = { postId, active: true, revision: 2, siteIds, approvedSiteIds: siteIds, hitCounts, managedSiteIds: [] }
+    const saved = { postId, active: true, revision: 2, siteIds, approvedSiteIds: siteIds, hitCounts, managedSiteIds: [], siteDefaultHitCounts: { [siteIds[0]]: 3 } }
     rpc.mockResolvedValue({ error: null, data: saved })
     await expect(saveFloatingPatrolPostScope(postId, { siteIds, hitCounts, revision: 1, reason: 'Recurring dispatch coverage' })).resolves.toEqual(saved)
     expect(rpc).toHaveBeenCalledExactlyOnceWith('save_floating_patrol_post_scope_v2', {
@@ -101,7 +101,11 @@ describe('patrol route data contracts', () => {
     rpc.mockResolvedValue({ error: null, data: { ...saved, postId: crypto.randomUUID() } })
     await expect(getFloatingPatrolPostScope(postId)).rejects.toThrow('does not match the selected scheduling post')
     expect(rpc).toHaveBeenLastCalledWith('get_floating_patrol_post_scope_v2', { target_post_id: postId })
-    for (const malformed of [{ hitCounts: undefined }, { hitCounts: { [crypto.randomUUID()]: 1 } }, { managedSiteIds: siteIds }]) {
+    for (const malformed of [
+      { hitCounts: undefined }, { hitCounts: { [crypto.randomUUID()]: 1 } }, { managedSiteIds: siteIds },
+      { siteDefaultHitCounts: { [crypto.randomUUID()]: 3 } }, { siteDefaultHitCounts: { [siteIds[0]]: 49 } },
+      { hitCounts: {}, managedSiteIds: siteIds }, { active: false, siteIds: [] },
+    ]) {
       rpc.mockResolvedValue({ error: null, data: { ...saved, ...malformed } })
       await expect(getFloatingPatrolPostScope(postId)).rejects.toThrow('could not be verified')
     }

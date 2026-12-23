@@ -21,6 +21,12 @@ function sameCounts(saved: SavedProperties['hitCounts'], selected: SavedProperti
     && Object.entries(selected).every(([id, hits]) => saved[id] === hits)
 }
 
+function describeHits(override: number | undefined, source: string, siteDefault: number | undefined) {
+  const hits = override ?? siteDefault
+  if (hits === undefined) return 'Site default · Count unavailable'
+  return `${hits} ${hits === 1 ? 'hit' : 'hits'} · ${override === undefined ? 'Site default' : source}`
+}
+
 function matchesUpdate(scope: SavedProperties, update: FloatingChange) {
   return scope.revision === (update.revision ?? 0) + 1 && scope.active === Boolean(update.siteIds.length)
     && sameProperties(scope.siteIds, update.siteIds) && sameProperties(scope.approvedSiteIds, update.siteIds)
@@ -41,6 +47,7 @@ function PropertyEditor({
   const scopeQuery = useQuery({ queryKey, queryFn: loadScope, retry: false, staleTime: 0, refetchOnWindowFocus: false })
   const [edit, setEdit] = useState<PropertyEdit | null>(null)
   const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState('all')
   const [reason, setReason] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [notice, setNotice] = useState('')
@@ -74,6 +81,9 @@ function PropertyEditor({
     onSuccess: (verified) => {
       queryClient.setQueryData(queryKey, verified)
       setEdit(null)
+      // Keep cleared overrides visible for the verified default readback.
+      if (!verified.active) setFilter('all')
+      else if (filter === 'overrides') setFilter('selected')
       setReason('')
       setConfirmed(false)
       setNotice(postPolicy
@@ -101,11 +111,17 @@ function PropertyEditor({
   const invalid = ids.filter((id) => counts[id] && (!/^\d{1,2}$/.test(counts[id]) || Number(counts[id]) < 1 || Number(counts[id]) > 48))
   const hitCounts = Object.fromEntries(ids.filter((id) => counts[id]).map((id) => [id, Number(counts[id])]))
   const term = search.trim().toLowerCase()
-  const visible = available.filter((location) => `${location.siteName} ${location.siteCode ?? ''} ${location.clientName ?? ''} ${location.city ?? ''}`.toLowerCase().includes(term))
+  const visible = available.filter((location) => {
+    if (filter === 'selected' && !ids.includes(location.siteId)) return false
+    if (filter === 'overrides' && !current.hitCounts[location.siteId]) return false
+    return `${location.siteName} ${location.siteCode ?? ''} ${location.clientName ?? ''} ${location.city ?? ''}`.toLowerCase().includes(term)
+  })
   const unavailable = ids.filter((id) => !available.some((location) => location.siteId === id))
   const stale = Boolean(edit && (edit.source.revision !== current.revision
     || ('postRevision' in edit.source && 'postRevision' in current && edit.source.postRevision !== current.postRevision)
-    || !sameProperties(edit.source.siteIds, current.siteIds) || !sameCounts(edit.source.hitCounts, current.hitCounts)))
+    || !sameProperties(edit.source.siteIds, current.siteIds) || !sameCounts(edit.source.hitCounts, current.hitCounts)
+    || !sameProperties(edit.source.managedSiteIds, current.managedSiteIds)
+    || !sameCounts(edit.source.siteDefaultHitCounts ?? {}, current.siteDefaultHitCounts ?? {})))
   const changed = Boolean(edit && (!sameProperties(baseline, ids) || !sameProperties(current.siteIds, ids)
     || !sameCounts(current.hitCounts, hitCounts) || invalid.length))
   const needsReview = !edit?.reviewed && ids.some((id) => current.approvedSiteIds.includes(id) && !current.siteIds.includes(id))
@@ -135,22 +151,48 @@ function PropertyEditor({
     <fieldset className="patrol-form patrol-form--wide patrol-route-fields" disabled={lock || save.isError || stale || scopeQuery.isError}>
       <legend>{postPolicy ? 'Properties Dispatch can use for this post' : 'Properties Dispatch can send this guard to'}</legend>
       {inherited ? <div className="inline-alert patrol-form--wide" role="status"><p>This shift uses the post’s reusable properties and report hits. Saving here replaces those defaults for this employee and shift only.</p><button className="secondary-button" type="button" onClick={() => change([])}>Block inherited access for this shift</button></div> : null}
-      <label className="patrol-form--wide"><span>Find a property</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      <label><span>Find a property</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+      <label><span>Show properties</span><select value={filter} onChange={(event) => setFilter(event.target.value)}>
+        <option value="all">All properties</option>
+        <option value="selected">Selected ({ids.length})</option>
+        <option value="overrides">Saved overrides ({Object.keys(current.hitCounts).length})</option>
+      </select></label>
       <p className="patrol-form--wide" role="status">{ids.length} selected{current.active ? ` · ${current.siteIds.length} ${postPolicy ? 'approved for this post' : 'currently available to the guard'}` : ' · no active list'}</p>
-      <p className="patrol-form--wide">Report hits per property (optional): enter a whole number from 1 to 48, or leave blank to use the site default.</p>
+      <p className="patrol-form--wide">Enter 1–48 report hits to override a property’s default. Clear the field to use the site default.
+        {' '}{postPolicy ? 'Defaults shown are for today. Each shift uses its service date.' : 'A shift override applies only to this employee and shift.'}
+        {' '}Existing reports and shared runs keep their saved plans.</p>
       {visible.map(({ siteId, siteName, siteCode, clientName }) => {
         const selected = ids.includes(siteId)
+        const active = current.siteIds.includes(siteId)
+        const managed = current.managedSiteIds.includes(siteId)
+        const saved = current.hitCounts[siteId]
+        const siteDefault = current.siteDefaultHitCounts?.[siteId]
+        const preview = changed && (!active || invalid.includes(siteId) || saved !== hitCounts[siteId] || (inherited && saved !== undefined))
+        const source = postPolicy ? 'Post override' : 'Shift override'
+        const name = `${siteName}${siteCode ? ` (${siteCode})` : ''}`
+        const describeId = `patrol-plan-${siteId}`
         return <div className="patrol-floating-property" key={siteId}>
           <label className="patrol-check"><input type="checkbox" checked={selected} onChange={(event) => {
             change(event.target.checked ? [...ids, siteId] : ids.filter((id) => id !== siteId))
           }} /><span><strong>{siteName}</strong>{clientName && clientName !== siteName ? ` · ${clientName}` : ''} {siteCode ? `(${siteCode})` : ''}</span></label>
-          {selected && (current.managedSiteIds.includes(siteId)
+          {selected && (managed
             ? <span>Fixed half-hour schedule</span>
-            : <label><span>Report hits</span>
-                <input type="text" aria-label={`Report hits for ${siteName}${siteCode ? ` (${siteCode})` : ''}`}
-                  aria-invalid={invalid.includes(siteId)} inputMode="numeric" placeholder="Site default"
+            : <label className="patrol-floating-hits"><span>Report hits</span>
+                <input type="text" aria-label={`Report hits for ${name}`} aria-describedby={describeId}
+                  aria-invalid={invalid.includes(siteId)} inputMode="numeric" placeholder="Default"
                   value={counts[siteId] ?? ''} onChange={(event) => change(ids, { ...counts, [siteId]: event.target.value })} />
               </label>)}
+          {selected && !managed ? <div className="patrol-floating-plan">
+            <div id={describeId}>
+              {active ? <span>Saved: {describeHits(saved, inherited ? 'Inherited post override' : source, siteDefault)}</span>
+                : baseline.includes(siteId) ? <span>Blocked · Review required</span> : null}
+              {preview ? <strong>{invalid.includes(siteId) ? 'Enter 1–48 or clear the field'
+                : !active && !counts[siteId] ? 'On save: Site default · Check after approval'
+                  : `On save: ${describeHits(hitCounts[siteId], source, siteDefault)}`}</strong> : null}
+            </div>
+            {counts[siteId] ? <button className="secondary-button" type="button" aria-label={`Use site default for ${name}${siteDefault === undefined ? '' : ` (${siteDefault})`}`}
+              onClick={() => change(ids, { ...counts, [siteId]: '' })}>Use site default{siteDefault !== undefined ? ` (${siteDefault})` : ''}</button> : null}
+          </div> : null}
         </div>
       })}
       {!visible.length ? <p className="patrol-form--wide">No matching properties.</p> : null}

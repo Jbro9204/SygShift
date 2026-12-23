@@ -127,6 +127,7 @@ try {
     assert(await property.isChecked())
     const courtHits = page.getByRole('textbox', { name: /Report hits for Sample Court/ })
     await courtHits.fill('6')
+    await page.getByText('On save: 6 hits · Shift override', { exact: true }).waitFor()
     await page.getByRole('searchbox', { name: 'Find a property' }).fill('Gardens')
     assert.equal(await property.count(), 0)
     await page.getByRole('checkbox', { name: /Sample Gardens/ }).check()
@@ -139,6 +140,9 @@ try {
     assert(geometry.scroll <= geometry.width + 1 && geometry.left >= -1 && geometry.right <= geometry.viewport + 1)
     await page.getByRole('button', { name: 'Save approved properties' }).click()
     await page.getByText(/Verified\. Have the guard refresh/).waitFor()
+    await page.getByText('Saved: 6 hits · Shift override', { exact: true }).waitFor()
+    await page.getByText('Saved: 2 hits · Site default', { exact: true }).waitFor()
+    assert(await form.evaluate(element => element.scrollWidth <= element.clientWidth + 1))
     assert.deepEqual(JSON.parse(await page.locator('body').getAttribute('data-fixture-floating-request')), {
       shiftId: '10000000-0000-4000-8000-000000000062', employeeId: '10000000-0000-4000-8000-000000000060', revision: null,
       siteIds: ['10000000-0000-4000-8000-000000000010', '10000000-0000-4000-8000-000000000011'],
@@ -147,6 +151,11 @@ try {
     })
     assert.equal(await page.locator('body').getAttribute('data-fixture-mutation-count'), '1')
     await page.screenshot({ path: resolve(output, `floating-${width}-${theme}.png`) })
+    await page.getByRole('combobox', { name: 'Show properties' }).selectOption('overrides')
+    assert.equal(await page.getByRole('checkbox', { name: /Sample Gardens/ }).count(), 0)
+    await page.getByRole('button', { name: /Use site default for Sample Court/ }).click()
+    await page.getByText('On save: 1 hit · Site default', { exact: true }).waitFor()
+    assert.equal(await courtHits.inputValue(), '')
     await page.getByRole('button', { name: 'Manage reusable post lists' }).click()
     await page.getByRole('searchbox', { name: 'Find a scheduling post' }).fill('Main post')
     const postId = '10000000-0000-4000-8000-000000000021'
@@ -161,6 +170,7 @@ try {
     assert(postGeometry.scroll <= postGeometry.width + 1 && postGeometry.left >= -1 && postGeometry.right <= postGeometry.viewport + 1)
     await saveList.click()
     await page.getByText(/Verified\. This post now has a reusable list/).waitFor()
+    await page.getByText('Saved: 3 hits · Post override', { exact: true }).waitFor()
     assert.deepEqual(JSON.parse(await page.locator('body').getAttribute('data-fixture-floating-post-request')), {
       postId, revision: null, siteIds: ['10000000-0000-4000-8000-000000000010'],
       hitCounts: { '10000000-0000-4000-8000-000000000010': 3 },

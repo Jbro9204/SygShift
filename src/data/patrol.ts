@@ -146,6 +146,7 @@ const floatingPatrolScopeSchema = floatingPatrolTargetSchema.extend({
   status: z.enum(['not_configured', 'ready', 'blocked', 'review_required', 'native_route', 'ineligible', 'ended']),
   revision: z.number().int().positive().nullable(), siteIds: z.array(z.string().uuid()),
   approvedSiteIds: z.array(z.string().uuid()), hitCounts: floatingHitCountsSchema,
+  siteDefaultHitCounts: floatingHitCountsSchema.optional(),
   managedSiteIds: z.array(z.string().uuid()), postRevision: postRevisionSchema,
 })
 export type FloatingPatrolTarget = z.infer<typeof floatingPatrolTargetSchema>
@@ -153,13 +154,15 @@ export type FloatingPatrolScope = z.infer<typeof floatingPatrolScopeSchema>
 const floatingPatrolPostScopeSchema = z.object({
   postId: z.string().uuid(), active: z.boolean(), revision: z.number().int().positive().nullable(),
   siteIds: z.array(z.string().uuid()), approvedSiteIds: z.array(z.string().uuid()), hitCounts: floatingHitCountsSchema,
+  siteDefaultHitCounts: floatingHitCountsSchema.optional(),
   managedSiteIds: z.array(z.string().uuid()),
 })
 export type FloatingPatrolPostScope = z.infer<typeof floatingPatrolPostScopeSchema>
 
 function validateFloatingHits(scope: FloatingPatrolScope | FloatingPatrolPostScope) {
   const ids = 'shiftId' in scope && scope.revision === null ? scope.siteIds : scope.approvedSiteIds
-  if (Object.keys(scope.hitCounts).some((id) => !ids.includes(id) || scope.managedSiteIds.includes(id))) {
+  if (Object.keys(scope.hitCounts).some((id) => !ids.includes(id) || scope.managedSiteIds.includes(id))
+    || Object.keys(scope.siteDefaultHitCounts ?? {}).some((id) => !scope.siteIds.includes(id) || scope.managedSiteIds.includes(id))) {
     throw new Error('Report hits could not be verified for the approved properties. Reload the list.')
   }
 }

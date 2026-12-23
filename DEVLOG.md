@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/23/2026 - Floating Patrol default and override visibility
+
+- Show Operations the saved report hit count and source for eligible properties, preview changes and verify restored site defaults. No change to approval authority. See [scope and checks](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_FLOATING_PATROL_DEFAULTS.md).
+
 ## 12/22/2026 - Staffing and Guard reliability
 
 - Separate full-week and remaining work, verify staffing per selected opening, restore scheduler filters, and keep mobile clock, reporting and document controls usable. Local development and 90-case clock browser checks passed. No hosted changes. See [checks and release limits](docs/changelogs/CHANGELOG_2026-12-22_STAFFING_AND_GUARD_RELIABILITY.md).

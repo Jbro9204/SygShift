@@ -29409,17 +29409,41 @@ button.patrol-overview-row:focus-visible {
   padding: 16px 0 0;
 }
 
+.patrol-floating-panel .patrol-route-fields > p {
+  margin: 0;
+}
+
+.patrol-floating-panel legend {
+  margin-bottom: 10px;
+}
+
 .patrol-floating-property {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
   align-items: center;
   gap: 10px;
   overflow-wrap: anywhere;
 }
 
-.patrol-floating-property > :last-child:not(:first-child) {
-  max-width: 8rem;
+.patrol-floating-property > .patrol-floating-hits,
+.patrol-floating-property > span {
+  max-width: 6.5rem;
+}
+
+.patrol-floating-plan {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.patrol-floating-plan > div {
+  display: grid;
+  gap: 4px;
 }
 
 .patrol-floating-property input[aria-invalid="true"] {

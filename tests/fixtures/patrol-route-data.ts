@@ -111,6 +111,7 @@ export async function getPatrolWorkspace() {
   return structuredClone({ ...fixture, routes: saved ? [{ ...saved, id: '10000000-0000-4000-8000-000000000030', versionId: `10000000-0000-4000-8000-${String(30 + savedVersion).padStart(12, '0')}`, versionNumber: savedVersion }] : fixture.routes })
 }
 let floatingScope: FloatingPatrolScope | null = null
+const sampleSiteDefaults = (siteIds: string[]) => Object.fromEntries(siteIds.map(id => [id, id === postedSite ? 2 : 1]))
 export async function getFloatingPatrolScope({ shiftId, employeeId }: FloatingPatrolTarget): Promise<FloatingPatrolScope> {
   if (!floatingScenario || shiftId !== connectFridayShiftId || employeeId !== connectEmployeeId) return forbidden()
   return structuredClone(floatingScope ?? {
@@ -124,7 +125,7 @@ export async function saveFloatingPatrolScope(target: FloatingPatrolTarget, { si
   mutationCount += 1
   document.body.dataset.fixtureMutationCount = String(mutationCount)
   document.body.dataset.fixtureFloatingRequest = JSON.stringify({ shiftId: target.shiftId, employeeId: target.employeeId, siteIds, revision, reason, hitCounts, postRevision })
-  floatingScope = { ...prior, hitCounts, postRevision: null, approvedSiteIds: siteIds, siteIds, configured: true, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length), status: siteIds.length ? 'ready' : 'blocked' }
+  floatingScope = { ...prior, hitCounts, siteDefaultHitCounts: sampleSiteDefaults(siteIds), postRevision: null, approvedSiteIds: siteIds, siteIds, configured: true, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length), status: siteIds.length ? 'ready' : 'blocked' }
   return structuredClone(floatingScope)
 }
 let floatingPostScope: FloatingPatrolPostScope | null = null
@@ -138,7 +139,7 @@ export async function saveFloatingPatrolPostScope(postId: string, { siteIds, rev
   mutationCount += 1
   document.body.dataset.fixtureMutationCount = String(mutationCount)
   document.body.dataset.fixtureFloatingPostRequest = JSON.stringify({ postId, siteIds, revision, reason, hitCounts })
-  floatingPostScope = { ...prior, hitCounts, siteIds, approvedSiteIds: siteIds, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length) }
+  floatingPostScope = { ...prior, hitCounts, siteDefaultHitCounts: sampleSiteDefaults(siteIds), siteIds, approvedSiteIds: siteIds, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length) }
   return structuredClone(floatingPostScope)
 }
 export async function getPatrolReleaseReadiness() {
@@ -174,6 +175,7 @@ function forbidden(): never {
   throw new Error('This local route fixture does not support operational actions.')
 }
 export const getSupabaseClient = forbidden
+export const deactivateSharedIdentitySupabaseSession = forbidden
 export const assignPatrolMakeup = forbidden
 export const linkPatrolRouteShift = forbidden
 export const openPatrolEvidence = forbidden
