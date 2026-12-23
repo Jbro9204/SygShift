@@ -8,4 +8,5 @@
 ## Checks and release
 - Isolated McTester / Site T: 22 desktop and mobile grid tests, 42 scheduling and 74 time-display tests; Guard Action Center and Worker checks; synthetic PostgreSQL notice scenarios and rollback. Make Scheduler browser and vacancy regression mandatory alongside clock-in checks.
 - Applied only 20261223000500_active_coverage_notices. Checked 561 migration versions and original source/ledger history, unchanged grants on three active readers, no new historical exceptions. Before/after content checks matched: 670 schedules, 89,593 shifts, 81,521 assignments. No production test writes to schedules.
+- Clean gate caught a mock returning the prior week after an account switch. Check the returned week before recovering the editor. Separate wrong-week closure from same-week DST reset; keep the confirmation and save assertions.
 - Packaging precedes release gates. Record exact SHA, Worker and final production evidence in the Desktop receipt. Rollback Worker c015d130-c276-4f54-b2c2-bfbf72d9c1fd (1842996); active filters are compatible with prior clients. Forward-correct notice reads separately if necessary; never replay old migrations.

@@ -75,6 +75,7 @@ describe('Schedule repeated-hour save safeguards', () => {
   })
   afterAll(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
   beforeEach(() => {
+    vi.setSystemTime(new Date('2026-10-31T16:00:00.000Z'))
     window.sessionStorage.clear()
     mocks.actorId = '11111111-1111-4111-8111-111111111111'
     mocks.getSchedulerWeek.mockReset().mockResolvedValue(schedule())
@@ -192,7 +193,24 @@ describe('Schedule repeated-hour save safeguards', () => {
     expect(mocks.updateShift).not.toHaveBeenCalled()
   })
 
+  it('keeps the editor closed when a prior week comes back after switching accounts', async () => {
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([shift()]))
+    const { queryClient } = mount()
+    fireEvent.click(await screen.findByTitle('Edit this schedule block'))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit DST Test Site' })
+    fireEvent.change(within(dialog).getByLabelText('Start'), { target: { value: '01:45' } })
+    const previousSession = queryClient.getQueryData<SessionContext>(['session-context'])!
+    mocks.actorId = '66666666-6666-4666-8666-666666666666'
+    act(() => queryClient.setQueryData(['session-context'], { ...previousSession, employeeId: mocks.actorId }))
+    await waitFor(() => expect(mocks.getSchedulerWeek).toHaveBeenCalledWith('2026-10-25'))
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    expect(screen.queryByRole('dialog', { name: 'Edit DST Test Site' })).not.toBeInTheDocument()
+    expect(mocks.updateShift).not.toHaveBeenCalled()
+  })
+
   it('does not reuse another signed-in actor’s repeated-hour edit confirmation', async () => {
+    // Both owners are looking at the same current week in this case.
+    vi.setSystemTime(new Date('2026-11-01T16:00:00.000Z'))
     mocks.getSchedulerWeek.mockResolvedValue(schedule([shift()]))
     const { queryClient } = mount()
     fireEvent.click(await screen.findByTitle('Edit this schedule block'))

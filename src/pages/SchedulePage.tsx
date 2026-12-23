@@ -3551,9 +3551,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   useEffect(() => {
     if (!recheckShiftId || !canEditScheduler || scheduleQuery.isPending || scheduleQuery.isFetching) return
     setRecheckShiftId(null)
-    const current = scheduleQuery.isSuccess && scheduleQuery.data?.shifts.find((shift) => shift.id === recheckShiftId)
+    // An account switch may also reset the week. A late response for the
+    // previous week must never reopen an editor in the new week's grid.
+    const current = scheduleQuery.isSuccess && scheduleQuery.data?.week_starts_on === weekKey
+      && scheduleQuery.data.shifts.find((shift) => shift.id === recheckShiftId)
     if (current && !shiftEditor) setShiftEditor({ originalShift: current, editableShift: current, status: 'ready' })
-  }, [canEditScheduler, recheckShiftId, scheduleQuery.data, scheduleQuery.isFetching, scheduleQuery.isPending, scheduleQuery.isSuccess, shiftEditor])
+  }, [canEditScheduler, recheckShiftId, scheduleQuery.data, scheduleQuery.isFetching, scheduleQuery.isPending, scheduleQuery.isSuccess, shiftEditor, weekKey])
 
   useEffect(() => {
     if (employeeWeekOpen && (scheduleView !== 'employee' || employeeFilter === 'all')) {
