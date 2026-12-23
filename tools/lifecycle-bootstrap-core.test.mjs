@@ -28,6 +28,9 @@ function lifecycleHarness(overrides = {}) {
     calls.push(arguments_)
     commandOptions.push(options_)
     const joined = arguments_.join(' ')
+    if (joined === 'exec git ls-remote --heads origin') {
+      return { stderr: '', stdout: overrides.inventory?.(headChecks) ?? `${sourceCommit}\trefs/heads/main\n` }
+    }
     if (joined.includes('git status')) {
       statusChecks += 1
       return { stderr: '', stdout: overrides.status?.(statusChecks) ?? '' }
@@ -103,6 +106,7 @@ test('runs the full gate, rechecks source, and atomically deploys the exact comm
   const commands = harness.calls.map((call) => call.join(' '))
   assert.deepEqual(commands, [
     'exec git fetch --quiet origin main',
+    'exec git ls-remote --heads origin',
     'exec git status --porcelain=v1 --untracked-files=all',
     'exec git rev-parse HEAD',
     'exec git rev-parse origin/main',
@@ -111,6 +115,7 @@ test('runs the full gate, rechecks source, and atomically deploys the exact comm
     'build',
     'exec wrangler deployments status --json --name sygshift',
     'exec git fetch --quiet origin main',
+    'exec git ls-remote --heads origin',
     'exec git status --porcelain=v1 --untracked-files=all',
     'exec git rev-parse HEAD',
     'exec git rev-parse origin/main',
@@ -134,6 +139,16 @@ test('runs the full gate, rechecks source, and atomically deploys the exact comm
     sourceTag: `source-${sourceCommit}`,
     workerName: 'sygshift',
   })
+})
+
+test('rejects a restricted branch introduced during lifecycle verification before deployment', async () => {
+  const restricted = ['refs', 'heads', 'agent', 'test-only'].join('/')
+  const harness = lifecycleHarness({
+    inventory: count => count ? `${sourceCommit}\trefs/heads/main\n${priorSourceCommit}\t${restricted}\n` : undefined,
+  })
+  await assert.rejects(runLifecycleBootstrapDeployment(options(), { run: harness.run }), /branch/i)
+  assert.equal(harness.calls.some(call => call.includes('build')), true)
+  assert.equal(harness.calls.some(call => call.includes('deploy')), false)
 })
 
 test('refuses a dirty checkout before validation', async () => {

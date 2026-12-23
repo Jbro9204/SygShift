@@ -5,6 +5,7 @@ import {
   parseCurrentDeployment,
   parseSourceCommitFromVersion,
 } from './production-release-core.mjs'
+import { validateRemoteHeads } from './branch-policy.mjs'
 
 const gitShaPattern = /^[0-9a-f]{40}$/i
 
@@ -65,6 +66,8 @@ function validatedOptions(options) {
 
 async function requireExactCleanMain(dependencies, commandOptions) {
   await dependencies.run(['exec', 'git', 'fetch', '--quiet', 'origin', 'main'], commandOptions)
+  const inventory = await dependencies.run(['exec', 'git', 'ls-remote', '--heads', 'origin'], commandOptions)
+  validateRemoteHeads(inventory.stdout)
   const status = await dependencies.run(
     ['exec', 'git', 'status', '--porcelain=v1', '--untracked-files=all'],
     commandOptions,

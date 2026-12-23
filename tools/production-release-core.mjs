@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
+import { validateRemoteHeads } from './branch-policy.mjs'
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const gitShaPattern = /^[0-9a-f]{40}$/i
@@ -781,6 +782,8 @@ function summarizeProbe(probe) {
 
 async function requireReleaseCommit(dependencies, commandOptions) {
   await dependencies.run(['exec', 'git', 'fetch', '--quiet', 'origin', 'main'], commandOptions)
+  const inventory = await dependencies.run(['exec', 'git', 'ls-remote', '--heads', 'origin'], commandOptions)
+  validateRemoteHeads(inventory.stdout)
   const workerConfigurationDiff = await dependencies.run(
     ['exec', 'git', 'diff', '--no-ext-diff', '--no-textconv', 'HEAD', '--', 'wrangler.jsonc'],
     commandOptions,

@@ -20,6 +20,7 @@ const localSha = 'a'.repeat(40)
 const remoteSha = 'b'.repeat(40)
 const changedSha = 'c'.repeat(40)
 const zeroSha = '0'.repeat(40)
+const restrictedRef = ['refs', 'heads', 'agent', 'test-only'].join('/')
 
 function pushInput(overrides = {}) {
   const {
@@ -88,6 +89,11 @@ function createHarness(overrides = {}) {
       if (arguments_[0] === 'fetch') {
         if (typeof state.onFetch === 'function') state.onFetch(state)
         return { stderr: '', stdout: '' }
+      }
+      if (arguments_[0] === 'ls-remote') {
+        assert.deepEqual(arguments_, ['ls-remote', '--heads', 'origin'])
+        assert.equal(options.captureCompleteStdout, true)
+        return { stderr: '', stdout: state.inventory ?? `${state.remote}\trefs/heads/main\n` }
       }
       if (arguments_[0] === 'rev-parse' && arguments_[1] === 'HEAD') {
         const value = options.cwd === candidatePath ? state.candidateHead : state.head
@@ -541,7 +547,38 @@ test('Git discovers the versioned hook through core.hooksPath', async (context) 
   }
 })
 
-test('does not gate a push that does not update main', async () => {
+test('checks both ends of a non-main push and permits restricted branch removal', async () => {
+  const harness = createHarness()
+  const localRef = 'refs/heads/fix/schedule'
+  const remoteRef = localRef
+  for (const input of [
+    pushInput({ localRef: restrictedRef, remoteRef }),
+    pushInput({ localRef, remoteRef }) + pushInput({ localRef, remoteRef: restrictedRef }),
+  ]) {
+    await assert.rejects(runMainReleasePrePushGate({ ...harness.options, input }), /branch/i)
+  }
+  const cleanup = await runMainReleasePrePushGate({
+    ...harness.options,
+    input: pushInput({ localRef: '(delete)', local: zeroSha, remoteRef: restrictedRef }),
+  })
+  assert.equal(cleanup.gated, false)
+  assert.deepEqual(harness.calls, [])
+})
+
+test('blocks an existing or newly introduced restricted branch on both sides of main verification', async () => {
+  const inventory = `${remoteSha}\trefs/heads/main\n${changedSha}\t${restrictedRef}\n`
+  for (const before of [true, false]) {
+    const harness = createHarness({
+      state: before ? { inventory } : { onPnpm: (_, state) => { state.inventory = inventory } },
+    })
+    await assert.rejects(runMainReleasePrePushGate(harness.options), /branch/i)
+    assert.equal(harness.calls.some(({ command }) => command === 'pnpm'), !before)
+    assert.equal(harness.releaseLockReleased(), true)
+    if (!before) assert.equal(harness.worktreeRemoved(), true)
+  }
+})
+
+test('does not run the main quality suite for a compliant non-main push', async () => {
   const harness = createHarness()
   const result = await runMainReleasePrePushGate({
     ...harness.options,

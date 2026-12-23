@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { validatePush, validateRemoteHeads } from './branch-policy.mjs'
 
 const gitShaPattern = /^[0-9a-f]{40}$/i
 const zeroSha = '0'.repeat(40)
@@ -405,6 +406,11 @@ async function requireExactMainCandidate(dependencies, repositoryRoot, expectedL
   if (remoteSha !== expectedRemoteSha) {
     throw new Error('origin/main changed while the release candidate was being verified.')
   }
+
+  const inventory = await git(dependencies, ['ls-remote', '--heads', 'origin'], repositoryRoot, {
+    captureCompleteStdout: true,
+  })
+  validateRemoteHeads(inventory.stdout)
 
   try {
     await git(dependencies, ['merge-base', '--is-ancestor', remoteSha, localSha], repositoryRoot)
@@ -932,6 +938,7 @@ export async function runMainReleasePrePushGate(inputOptions = {}) {
     removeTemporaryDirectory = defaultRemoveTemporaryDirectory,
   } = inputOptions
   const updates = parsePrePushUpdates(input)
+  validatePush(input)
   const update = mainUpdate(updates)
   if (!update) return { gated: false, reason: 'main_not_updated' }
 

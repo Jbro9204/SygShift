@@ -141,6 +141,9 @@ function commandHarness() {
     calls.push(arguments_)
     options.push(commandOptions)
     const joined = arguments_.join(' ')
+    if (joined === 'exec git ls-remote --heads origin') {
+      return { stderr: '', stdout: `${releaseCommit}\trefs/heads/main\n` }
+    }
     if (joined.includes('deployments status')) {
       return { stderr: '', stdout: JSON.stringify({ versions: [{ percentage: 100, version_id: currentVersionId }] }) }
     }
@@ -594,6 +597,25 @@ test('rechecks exact HEAD after local gates and blocks a changed source commit b
     sleep: async () => undefined,
   }), /source commit changed during the release gate/)
   assert.equal(harness.calls.some((arguments_) => arguments_.includes('upload')), false)
+})
+
+test('refuses promotion if a restricted branch appears after upload', async () => {
+  const harness = commandHarness()
+  const restricted = ['refs', 'heads', 'agent', 'test-only'].join('/')
+  const run = async (args, options) => {
+    const result = await harness.run(args, options)
+    if (args.includes('ls-remote') && harness.calls.some(call => call.includes('upload'))) {
+      return { ...result, stdout: result.stdout + `${priorSourceCommit}\t${restricted}\n` }
+    }
+    return result
+  }
+  await assert.rejects(runProductionRelease(releaseOptions(), {
+    fetch: healthyFetch(),
+    run,
+    sleep: async () => undefined,
+  }), /branch/i)
+  assert.ok(harness.calls.some(call => call.includes('upload')))
+  assert.ok(!harness.calls.some(call => call.includes('deploy')))
 })
 
 test('does not promote an uploaded candidate when origin/main advances during candidate verification', async () => {

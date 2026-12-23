@@ -22,6 +22,7 @@ const [
   agents,
   buildGuide,
   hook,
+  lifecycleDeployment,
   mainGate,
   nodeVersion,
   npmrc,
@@ -35,6 +36,7 @@ const [
   read('AGENTS.md'),
   read('docs/BUILD_AND_HANDOFF_GUIDE.md'),
   read('.githooks/pre-push'),
+  read('tools/lifecycle-bootstrap-core.mjs'),
   read('tools/main-release-gate.mjs'),
   read('.node-version'),
   read('.npmrc'),
@@ -48,6 +50,27 @@ const [
 
 const packageJson = JSON.parse(packageText)
 const failures = []
+
+requireMatch(
+  mainGate,
+  /validatePush\(input\)\s+const update = mainUpdate\(updates\)/u,
+  'Every branch update must be checked before the main-only push gate.',
+  failures,
+)
+for (const [source, path] of [
+  [mainGate, 'main candidate'],
+  [productionRelease, 'production deployment'],
+  [lifecycleDeployment, 'lifecycle deployment'],
+]) {
+  requireIncludes(source, "'ls-remote', '--heads', 'origin'", `The ${path} gate must query the live branch inventory.`, failures)
+  requireIncludes(source, 'validateRemoteHeads(inventory.stdout)', `The ${path} gate must validate the live branch inventory.`, failures)
+}
+requireIncludes(
+  packageJson.scripts?.check ?? '',
+  '&& node tools/branch-policy.mjs &&',
+  'Release checks must include the source branch naming policy.',
+  failures,
+)
 
 let indexedHook = ''
 try {
@@ -140,6 +163,7 @@ if (packageJson.scripts?.['setup:git-hooks'] !== 'git config core.hooksPath .git
 }
 for (const expectedTest of [
   'tools/main-release-gate.test.mjs',
+  'tools/branch-policy.node-test.mjs',
   'tools/run-vitest.test.mjs',
   'tools/run-time-clock-release-test.test.mjs',
   'tools/time-clock-fixture-server.test.mjs',
@@ -252,6 +276,7 @@ for (const expected of [
   'github/codeql-action/analyze@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee',
   'pnpm exec playwright install --with-deps chromium',
   'fetch-depth: 0',
+  'run: node tools/branch-policy.mjs --remote',
   'pnpm audit --prod --audit-level high',
   'version: 11.25.0',
   'node-version: 24.19.0',
