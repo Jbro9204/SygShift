@@ -210,6 +210,27 @@ const operationsWorkspace: TimeOperationsWorkspace = {
 }
 
 describe('time command center model', () => {
+  it('counts one blocked occurrence once across multiple missing codes, pending requests and a live alert', () => {
+    const live = operationsWorkspace.exceptions[0]
+    const model = buildTimeCommandCenterModel({
+      dashboard,
+      operationsWorkspace,
+      review: {
+        ...review,
+        rows: [{
+          ...review.rows[0], employeeId: live.employeeId, shiftId: live.shiftId, firstClockIn: null,
+          exceptionCodes: ['missing_clock_in', 'missing_clock_out', 'pending_correction'],
+        }],
+        pendingCorrections: [{ ...review.pendingCorrections[0], employeeId: live.employeeId, shiftId: live.shiftId }],
+      },
+    })
+    expect(model.exceptions.total).toBe(1)
+    expect(model.exceptions.adminAction).toBe(1)
+    expect(model.missingPunches.incompleteShifts).toBe(1)
+    expect(model.missingPunches.missingReviewRows).toBe(1)
+    expect(model.missingPunches.liveMissingClockIns).toEqual([])
+  })
+
   it('summarizes real review and live-roster data without depending on historical attendance status', () => {
     const model = buildTimeCommandCenterModel({ dashboard, liveRoster, review })
 

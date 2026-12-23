@@ -10,11 +10,11 @@ const postId = 'd2000000-0000-4000-8000-000000000001'
 const shiftId = 'd3000000-0000-4000-8000-000000000001'
 const state = vi.hoisted(() => ({
   workspace: {} as TimeOperationsWorkspace,
-  create: vi.fn(), edit: vi.fn(), adjustment: vi.fn(), callOff: vi.fn(),
+  create: vi.fn(), edit: vi.fn(), adjustment: vi.fn(), callOff: vi.fn(), resolve: vi.fn(),
 }))
 
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
-vi.mock('../data/auth', () => ({ getSessionContext: async () => ({ employeeId: 'd1000000-0000-4000-8000-000000000001' }) }))
+vi.mock('../data/auth', () => ({ getSessionContext: async () => ({ employeeId: 'd1000000-0000-4000-8000-000000000001', permissions: ['time.manage'] }) }))
 vi.mock('../pages/RequestsPage', () => ({ CoverageWorkflowDialog: () => null }))
 vi.mock('../data/timekeeping', async (original) => ({
   ...await original<typeof import('../data/timekeeping')>(),
@@ -28,6 +28,7 @@ vi.mock('../data/timeOperations', async (original) => ({
   editManualTimeEntry: state.edit,
   submitTimeAdjustmentRequest: state.adjustment,
   reportEmployeeCallOff: state.callOff,
+  resolveOperationalException: state.resolve,
 }))
 
 function renderPage(onMutate?: () => Promise<void>) {
@@ -46,6 +47,7 @@ beforeEach(() => {
   state.edit.mockReset().mockResolvedValue({ id: 'edited-entry' })
   state.adjustment.mockReset().mockResolvedValue({ id: 'request' })
   state.callOff.mockReset().mockResolvedValue({ id: 'call-off' })
+  state.resolve.mockReset().mockResolvedValue(null)
   state.workspace = {
     adjustmentRequestActions: [], adjustmentRequests: [], alerts: [], callOffReports: [],
     canCreateManualEntry: true, canEditManualEntry: true, canReportCallOff: true,
@@ -59,6 +61,67 @@ beforeEach(() => {
 })
 
 describe('Time Operations manual DST boundaries', () => {
+  function openMissedStart() {
+    state.workspace.canResolveExceptions = true
+    state.workspace.exceptions = [{
+      id: 'exception-a', employeeId, employeeName: 'DST Test Guard', shiftId, status: 'unresolved',
+      exceptionCode: 'missing_clock_in', severity: 'blocking', location: 'DST Test Site', sourceTimeEventId: null,
+      scheduledStartAt: state.workspace.shifts[0].startsAt, scheduledEndAt: state.workspace.shifts[0].endsAt,
+      resolutionMethod: null, resolutionNote: null, resolvedAt: null, resolvedBy: null, detectedAt: '2026-11-01T00:15:00Z',
+    }]
+  }
+
+  it('requires a deliberate, audited operational decision and links to the Mountain start day without creating punches', async () => {
+    openMissedStart()
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Review' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByRole('link', { name: 'Check payroll blockers' })).toHaveAttribute('href',
+      `/time/review?from=2026-10-31&through=2026-10-31&employee=${employeeId}`)
+    const save = dialog.getByRole('button', { name: 'Save resolution' })
+    expect(save).toBeDisabled()
+    fireEvent.change(dialog.getByLabelText('Resolution'), { target: { value: 'resolved_adjustment' } })
+    expect(save).toBeDisabled()
+    fireEvent.change(dialog.getByLabelText('Documented reason'), { target: { value: 'Verified correction in punch history.' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(state.resolve).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'exception-a', method: 'resolved_adjustment', action: 'resolved', note: 'Verified correction in punch history.',
+    }), expect.anything()))
+    expect(state.create).not.toHaveBeenCalled()
+    expect(await screen.findByText(/Operational decision recorded/)).toBeVisible()
+  })
+
+  it('only offers a matching missed start and clears the pair and authorizations when changing employees', async () => {
+    openMissedStart()
+    const other = 'd1000000-0000-4000-8000-000000000002'
+    state.workspace.employees.push({ id: other, name: 'Other Guard', username: 'other', employmentType: 'hourly' })
+    const missedStart = state.workspace.exceptions[0]
+    state.workspace.exceptions.push(
+      { ...missedStart, id: 'wrong-shift', shiftId: 'old-shift' },
+      { ...missedStart, id: 'wrong-employee', employeeId: other },
+      { ...missedStart, id: 'wrong-type', exceptionCode: 'automatic_clock_out' },
+      { ...missedStart, id: 'closed', status: 'resolved' },
+    )
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add manual time' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText('Employee'), { target: { value: employeeId } })
+    expect(dialog.queryByLabelText('Exception being resolved')).toBeNull()
+    fireEvent.change(dialog.getByLabelText('Related scheduled shift'), { target: { value: shiftId } })
+    expect(dialog.getByLabelText('Work date')).toHaveValue('2026-10-31')
+    const exceptions = dialog.getByLabelText('Exception being resolved')
+    expect(within(exceptions).getAllByRole('option').map((option) => option.getAttribute('value'))).toEqual(['', 'exception-a'])
+    fireEvent.change(exceptions, { target: { value: 'exception-a' } })
+    fireEvent.change(dialog.getByLabelText('Clock-in'), { target: { value: '2026-10-31T18:00' } })
+    fireEvent.change(dialog.getByLabelText('Entry reason'), { target: { value: 'Original employee shift' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.change(dialog.getByLabelText('Employee'), { target: { value: other } })
+    expect(dialog.getByLabelText('Clock-in')).toHaveValue('')
+    expect(dialog.getByLabelText('Entry reason')).toHaveValue('')
+    expect(dialog.queryByLabelText('Exception being resolved')).toBeNull()
+    expect(dialog.getByRole('checkbox')).not.toBeChecked()
+    expect(state.create).not.toHaveBeenCalled()
+  })
   it('requires the selected occurrence before adding manual time and sends that exact instant', async () => {
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Add manual time' }))
@@ -94,21 +157,42 @@ describe('Time Operations manual DST boundaries', () => {
     expect(dialog.getByLabelText('Clock-in', { exact: true })).toHaveValue('2026-03-08T02:30')
   })
 
-  it('preserves original second-fold seconds when editing only a manual-entry reason', async () => {
+  it.each([
+    { originalShift: shiftId, change: 'reason only' },
+    { originalShift: shiftId, change: 'clock-out' },
+    { originalShift: null, change: 'unlinked Site/Post' },
+  ])('keeps shift ownership and original second-fold seconds when editing $change', async ({ originalShift, change }) => {
+    const alternatePost = 'd2000000-0000-4000-8000-000000000002'
+    state.workspace.posts.push({ ...state.workspace.posts[0], id: alternatePost, postName: 'Other location' })
     state.workspace.manualEntries = [{
       id: 'd4000000-0000-4000-8000-000000000001', employeeId, employeeName: 'DST Test Guard',
       workDate: '2026-11-01', clockInAt: '2026-11-01T08:30:47.125Z', clockOutAt: '2026-11-01T10:30:42.321Z',
-      shiftId, postId, reason: 'Original test entry.', notes: null, approvalStatus: 'approved',
+      shiftId: originalShift, postId, reason: 'Original test entry.', notes: null, approvalStatus: 'approved',
       createdBy: 'Test reviewer', createdAt: '2026-11-01T11:00:00.000Z', lastEditedBy: null, lastEditedAt: null, history: [],
     }]
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
     const dialog = within(await screen.findByRole('dialog'))
     expect(dialog.getByRole('combobox', { name: 'Clock-in clock occurrence' })).toHaveValue('2026-11-01T08:30:00.000Z')
-    fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: 'Reason correction only.' } })
+    const assignment = dialog.getByLabelText('Related scheduled shift')
+    expect(assignment).toBeDisabled()
+    expect(assignment).toHaveValue(originalShift ?? '')
+    expect(within(assignment).getAllByRole('option')).toHaveLength(1)
+    const location = dialog.getByLabelText(/^Site \/ post/)
+    if (originalShift) {
+      expect(location).toBeDisabled()
+      expect(dialog.getByText(/pair stays on its original shift/)).toBeVisible()
+      if (change === 'clock-out') fireEvent.change(dialog.getByLabelText('Clock-out'), { target: { value: '2026-11-01T04:30' } })
+    } else {
+      expect(location).toBeEnabled()
+      expect(dialog.getByText(/pair stays unlinked/)).toBeVisible()
+      fireEvent.change(location, { target: { value: alternatePost } })
+    }
+    fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: `Verified change: ${change}.` } })
     fireEvent.click(dialog.getByRole('button', { name: 'Save correction' }))
     await waitFor(() => expect(state.edit.mock.calls[0]?.[0]).toMatchObject({
-      clockInAt: '2026-11-01T08:30:47.125Z', clockOutAt: '2026-11-01T10:30:42.321Z',
+      shiftId: originalShift, postId: originalShift ? postId : alternatePost,
+      clockInAt: '2026-11-01T08:30:47.125Z', clockOutAt: change === 'clock-out' ? '2026-11-01T11:30:00.000Z' : '2026-11-01T10:30:42.321Z',
     }))
   })
 
@@ -163,6 +247,7 @@ describe('Time Operations manual DST boundaries', () => {
     fireEvent.change(dialog.getByLabelText('Clock-out', { exact: true }), { target: { value: '2026-11-01T03:30' } })
     fireEvent.change(dialog.getByLabelText('Entry reason'), { target: { value: 'Queued snapshot regression.' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Save manual entry' }))
+    fireEvent.submit(element.querySelector('form')!)
     await waitFor(() => expect(onMutate).toHaveBeenCalledTimes(1))
     expect(element.querySelector('form')).toHaveAttribute('inert')
     expect(state.create).not.toHaveBeenCalled()
@@ -171,6 +256,7 @@ describe('Time Operations manual DST boundaries', () => {
     fireEvent.change(post, { target: { value: otherPostId } })
     fireEvent.change(clockIn, { target: { value: '2026-11-01T03:00' } })
     await act(async () => { release() })
+    expect(state.create).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(state.create).toHaveBeenCalledWith(expect.objectContaining({
       employeeId, postId, shiftId: null, confirmWarnings: false,
       clockInAt: '2026-11-01T08:30:00.000Z', clockOutAt: '2026-11-01T10:30:00.000Z',

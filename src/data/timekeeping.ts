@@ -1887,20 +1887,59 @@ export async function supervisorRecordTimeEvent(input: {
 
 export async function supervisorCorrectTimeEvent(input: {
   timeEventId: string
+  expectedAt?: string
+  expectedKind?: TimeEventKind
   replacementTime?: string | null
   replacementKind?: TimeEventKind | null
   voided?: boolean
   reason: string
 }): Promise<z.infer<typeof correctionResultSchema>> {
-  const { data, error } = await getSupabaseClient().rpc('supervisor_correct_time_event_details', {
+  const params = {
     target_reason: input.reason,
     target_replacement_kind: input.replacementKind ?? null,
     target_replacement_time: input.replacementTime ?? null,
     target_time_event_id: input.timeEventId,
     target_voided: input.voided ?? false,
-  })
+  }
+  const { data, error } = input.expectedAt && input.expectedKind
+    ? await getSupabaseClient().rpc('supervisor_correct_time_event_checked', {
+        ...params, target_expected_time: input.expectedAt, target_expected_kind: input.expectedKind,
+      })
+    : await getSupabaseClient().rpc('supervisor_correct_time_event_details', params)
   if (error) throw new Error(error.message || 'The time event could not be corrected.')
   return correctionResultSchema.parse(data)
+}
+
+type TimecardRepair = {
+  eventId: string
+  expectedShiftId: string | null
+  expectedAt: string
+  newAt?: string | null
+  reason: string
+}
+
+function repairParams(input: TimecardRepair) {
+  return {
+    target_event_id: input.eventId,
+    target_expected_at: input.expectedAt,
+    target_expected_shift_id: input.expectedShiftId,
+    target_new_at: input.newAt ?? null,
+    target_reason: input.reason,
+  }
+}
+
+export async function reconcileTimecardPunch(input: TimecardRepair & { shiftId: string; expectedKind: TimeEventKind }) {
+  const { data, error } = await getSupabaseClient().rpc('reconcile_timecard_punch', {
+    ...repairParams(input), target_shift_id: input.shiftId, target_expected_kind: input.expectedKind,
+  })
+  if (error || data !== true) throw new Error(error?.message || 'The punch could not be linked.')
+  return true
+}
+
+export async function restoreTimecardPunch(input: TimecardRepair) {
+  const { data, error } = await getSupabaseClient().rpc('restore_timecard_punch', repairParams(input))
+  if (error || data !== true) throw new Error(error?.message || 'The punch could not be restored.')
+  return true
 }
 
 export async function supervisorUpdateTimeEventLocation(input: {

@@ -1,0 +1,76 @@
+.timecard-timeline,
+.timecard-timeline article,
+.timecard-change {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+
+.timecard-timeline {
+  margin: 0 22px;
+}
+
+.timecard-timeline h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.timecard-timeline article,
+.timecard-change {
+  grid-column: 1 / -1;
+  padding: 14px;
+  background: light-dark(#fffdf8, #171b1f);
+  border: 1px solid light-dark(#ded2bd, #33383d);
+  border-radius: 8px;
+  line-height: 1.5;
+  font-size: 14px;
+}
+
+.timecard-timeline__title,
+.timecard-timeline__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.timecard-timeline__title {
+  justify-content: space-between;
+}
+
+.timecard-timeline__actions button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+.timecard-change__line {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.timecard-change small,
+.timecard-timeline small {
+  color: light-dark(#6f6658, #b9b2a7);
+}
+
+.time-correction-editor .timecard-confirm {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  grid-column: 1 / -1;
+}
+
+.time-correction-editor .timecard-confirm input {
+  flex: none;
+  width: 18px;
+  min-height: 18px;
+}
+
+@media (max-width: 640px) {
+  .timecard-timeline { margin: 0 12px; }
+  .timecard-change__line { grid-template-columns: 1fr; gap: 2px; }
+}

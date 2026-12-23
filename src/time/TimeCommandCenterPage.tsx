@@ -34,6 +34,7 @@ import { buildTimeCommandCenterModel, canViewTeamTime } from './timeCommandCente
 import { canViewOwnTime } from './timePermissions'
 import { currentPayrollPeriod, formatUsDateKey, payrollPeriodFromBoundary } from './timeRules'
 import { shouldRetryTimekeepingReview } from './timekeepingReviewRetry'
+import { reviewPath } from './reviewScope'
 import {
   TimeAlertCard,
   TimeEmptyState,
@@ -85,6 +86,7 @@ export function TimeCommandCenterPage() {
       })
     },
     retry: shouldRetryTimekeepingReview,
+    refetchInterval: teamAllowed ? 60_000 : false,
   })
   const liveRosterQuery = useQuery({
     enabled: isSupabaseConfigured && teamAllowed,
@@ -300,11 +302,11 @@ function OperationsTimeOverview({
           value={model.payrollReadiness.percent === null ? 'Not ready' : `${model.payrollReadiness.percent}%`}
         />
         <TimeMetricCard
-          detail={`${model.exceptions.highPriority} high priority · ${model.exceptions.adminAction} admin action.`}
+          detail={`Blocked rows · ${model.exceptions.highPriority} high priority · ${model.exceptions.adminAction} pending requests.`}
           icon={AlertTriangle}
           label="Exceptions"
-          tone={model.exceptions.total > 0 ? 'warning' : 'good'}
-          to={reviewQueueAllowed ? '/time/review' : undefined}
+          tone={model.exceptions.total > 0 || model.exceptions.adminAction > 0 ? 'warning' : 'good'}
+          to={reviewQueueAllowed ? reviewPath(model.exceptions.total === 0 && model.exceptions.adminAction > 0 ? '/time/review?show=pending_correction' : '/time/review', model.period) : undefined}
           value={model.exceptions.total}
         />
         <TimeMetricCard
@@ -316,13 +318,13 @@ function OperationsTimeOverview({
           value={teamAllowed ? model.clockedIn.count : 'Self only'}
         />
         <TimeMetricCard
-          detail={`${model.missingPunches.missingClockIns} missing clock-in${model.missingPunches.missingClockIns === 1 ? '' : 's'} · ${model.missingPunches.missingClockOuts} missing clock-out${model.missingPunches.missingClockOuts === 1 ? '' : 's'}.`}
+          detail={`${model.missingPunches.missingReviewRows} payroll rows · ${model.missingPunches.liveMissingClockIns.length} live missed starts in Time Operations.`}
           icon={FileClock}
           label="Missing Punches"
           tone={model.missingPunches.incompleteShifts > 0 ? 'danger' : 'good'}
-          to={model.missingPunches.liveMissingClockIns.length > 0
-            ? (operationsRouteAllowed ? '/time/operations' : undefined)
-            : (reviewQueueAllowed ? '/time/review?show=missing_punches' : undefined)}
+          to={operationsRouteAllowed && model.missingPunches.liveMissingClockIns.length > 0 && (!reviewQueueAllowed || !model.missingPunches.missingReviewRows)
+            ? reviewPath('/time/operations', model.period)
+            : (reviewQueueAllowed ? reviewPath('/time/review?show=missing_punches', model.period) : undefined)}
           value={model.missingPunches.incompleteShifts}
         />
         <TimeMetricCard
@@ -346,7 +348,7 @@ function OperationsTimeOverview({
       {model.missingPunches.liveMissingClockIns.length > 0 ? (
         <section className="time-live-no-show-panel" aria-label="Scheduled employees not clocked in">
           <TimeSectionHeader
-            action={operationsRouteAllowed ? <Link className="time-button time-button--secondary" to="/time/operations"><ClipboardCheck aria-hidden="true" size={18} /><span>Open Time Operations</span></Link> : undefined}
+            action={operationsRouteAllowed ? <Link className="time-button time-button--secondary" to={reviewPath('/time/operations', model.period)}><ClipboardCheck aria-hidden="true" size={18} /><span>Open Time Operations</span></Link> : undefined}
             eyebrow="Dispatch attention"
             summary="These employees are scheduled now and have not clocked in after the 15-minute grace period."
             title="Scheduled employees not clocked in"
@@ -376,7 +378,7 @@ function OperationsTimeOverview({
           {teamRouteAllowed ? <Link className="time-button time-button--primary" to="/time/team"><UserRoundCheck aria-hidden="true" size={18} /><span>Team Attendance</span></Link> : null}
           {attendanceReviewAllowed ? <Link className="time-button time-button--secondary" to="/time/daily-review"><ClipboardCheck aria-hidden="true" size={18} /><span>Daily Attendance Review</span></Link> : null}
           {accountabilityAllowed ? <Link className="time-button time-button--secondary" to="/time/accountability"><ShieldCheck aria-hidden="true" size={18} /><span>Accountability Tracker</span></Link> : null}
-          {reviewQueueAllowed ? <Link className="time-button time-button--secondary" to="/time/review"><AlertTriangle aria-hidden="true" size={18} /><span>Review Queue</span></Link> : null}
+          {reviewQueueAllowed ? <Link className="time-button time-button--secondary" to={reviewPath('/time/review', model.period)}><AlertTriangle aria-hidden="true" size={18} /><span>Review Queue</span></Link> : null}
           {operationsRouteAllowed ? <Link className="time-button time-button--secondary" to="/time/operations"><ClipboardCheck aria-hidden="true" size={18} /><span>Time Operations</span></Link> : null}
           {payrollAllowed ? <Link className="time-button time-button--secondary" to="/time/payroll"><FileClock aria-hidden="true" size={18} /><span>Payroll</span></Link> : null}
         </div>

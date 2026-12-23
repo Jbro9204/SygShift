@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -32,6 +32,8 @@ import { formatOperationalDateTime } from '../lib/time'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canManageTime, canResolveTimeExceptions, canViewTeamTime } from './timePermissions'
 import { workedTimePayrollReview } from './timePayroll'
+import { payrollOccurrenceMinutes } from './payrollAllocations'
+import { reviewPath, useReviewScope } from './reviewScope'
 import { TimeReviewQueueNavigation } from './TimeReviewQueueNavigation'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
 import {
@@ -53,11 +55,11 @@ const exceptionCopy: Record<PayrollException | 'pending_correction', { label: st
     label: 'Invalid sequence',
   },
   missing_clock_in: {
-    help: 'A worked row has a clock-out but no clock-in. Add or correct the missing clock-in.',
+    help: 'Check the employee’s existing clock-in, including the previous day for overnight work. Correct its time or shift link. Add a single clock-in only if it is absent.',
     label: 'Missing clock-in',
   },
   missing_clock_out: {
-    help: 'A worked row has a clock-in but no clock-out. Add or correct the missing clock-out.',
+    help: 'Check the next day and shift link for an existing clock-out. Add only the missing punch, never another pair.',
     label: 'Missing clock-out',
   },
   pending_correction: {
@@ -107,12 +109,17 @@ function rowWindow(row: TimekeepingReviewRow): string {
   return `${clockIn} - ${clockOut}`
 }
 
-function exceptionCodesForRow(row: TimekeepingReviewRow): ExceptionCode[] {
-  return row.exceptionCodes.length > 0 ? row.exceptionCodes : ['pending_correction']
+function reviewSnapshot(row: TimekeepingReviewRow) {
+  return JSON.stringify([row.employeeId, row.operationalDate, row.shiftId, row.payrollOccurrenceKey,
+    row.reviewStatus, row.paidMinutes, row.exceptionCodes, row.exceptionDetails, row.eventTimeline])
+}
+
+function segmentTotalsAgree(row: TimekeepingReviewRow) {
+  return row.workedSegments.reduce((sum, segment) => sum + segment.paidMinutes, 0) === payrollOccurrenceMinutes(row).paidMinutes
 }
 
 function filterExceptionRows(rows: TimekeepingReviewRow[], filter: ExceptionFilter): TimekeepingReviewRow[] {
-  const exceptionRows = rows.filter((row) => !row.payrollReady || row.exceptionCodes.length > 0)
+  const exceptionRows = rows.filter((row) => !row.payrollReady || row.exceptionCodes.length > 0 || row.mixedPayrollCategories)
   if (filter === 'all') return exceptionRows
   if (filter === 'missing_punches') {
     return exceptionRows.filter((row) => row.exceptionCodes.includes('missing_clock_in') || row.exceptionCodes.includes('missing_clock_out'))
@@ -138,15 +145,12 @@ function exceptionFilterFromSearch(value: string | null): ExceptionFilter {
     || value === 'invalid_sequence'
     || value === 'zero_paid_minutes'
     || value === 'multiple_work_segments'
+    || value === 'payroll_assignment_unresolved'
     || value === 'pending_correction'
   ) {
     return value
   }
   return 'all'
-}
-
-function dateFromSearch(value: string | null, fallback: string): string {
-  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback
 }
 
 function filterRowsForEmployee(rows: TimekeepingReviewRow[], focusedEmployeeId: string | null): TimekeepingReviewRow[] {
@@ -198,21 +202,15 @@ function PendingCorrectionCard({
 
 export function TimeExceptionsPage() {
   const queryClient = useQueryClient()
-  const [searchParams] = useSearchParams()
   const [focusRequest, setFocusRequest] = useState<TimeMaintenanceFocusRequest | null>(null)
-  const [selectedExceptionRow, setSelectedExceptionRow] = useState<TimekeepingReviewRow | null>(null)
+  const [selection, setSelection] = useState<TimekeepingReviewRow | null>(null)
+  const [receipt, setReceipt] = useState('')
   const [correctionMode, setCorrectionMode] = useState(false)
   const [resolutionReason, setResolutionReason] = useState('')
   const [pendingResolution, setPendingResolution] = useState<{
     action: TimekeepingExceptionResolutionAction
     detail: TimekeepingExceptionDetail
   } | null>(null)
-  const defaultPeriod = completedPayrollPeriod()
-  const focusedEmployeeId = searchParams.get('employee')
-  const [fromDate, setFromDate] = useState(() => dateFromSearch(searchParams.get('from'), defaultPeriod.fromDate))
-  const [throughDate, setThroughDate] = useState(() => dateFromSearch(searchParams.get('through'), defaultPeriod.throughDate))
-  const [rangeTouched, setRangeTouched] = useState(() => Boolean(searchParams.get('from') || searchParams.get('through')))
-  const [filter, setFilter] = useState<ExceptionFilter>(exceptionFilterFromSearch(searchParams.get('show')))
   const [searchQuery, setSearchQuery] = useState('')
   const [sortOrder, setSortOrder] = useState<ExceptionSort>('priority')
   const [pageSize, setPageSize] = useState(10)
@@ -237,27 +235,22 @@ export function TimeExceptionsPage() {
     queryKey: ['time-exceptions-rules'],
   })
 
-  useEffect(() => {
-    if (rangeTouched || !rulesQuery.data) return
-    const completedPeriod = completedPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
-    setFromDate(completedPeriod.fromDate)
-    setThroughDate(completedPeriod.throughDate)
-  }, [rangeTouched, rulesQuery.data])
-
-  useEffect(() => {
-    const nextFilter = exceptionFilterFromSearch(searchParams.get('show'))
-    setFilter((current) => (current === nextFilter ? current : nextFilter))
-  }, [searchParams])
+  const completedPeriod = completedPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
+  const { fromDate, throughDate, validPeriod, params: searchParams, setPeriod, updateScope } = useReviewScope(completedPeriod, 45)
+  const focusedEmployeeId = searchParams.get('employee')
+  const filter = exceptionFilterFromSearch(searchParams.get('show'))
 
   const reviewQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && teamAllowed,
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && teamAllowed && validPeriod,
     queryFn: () => getTimekeepingReview({ fromDate, throughDate }),
     queryKey: ['time-exceptions-review', fromDate, throughDate],
+    refetchInterval: 60_000,
     retry: shouldRetryTimekeepingReview,
   })
   const decisionMutation = useMutation({
     mutationFn: (input: { approved: boolean; correctionId: string; note: string | null }) => reviewTimeEventCorrection(input),
     onSuccess: async (_result, variables) => {
+      setReceipt(variables.approved ? 'Correction approved. Check remaining blockers before adding time.' : 'Correction declined. The original punch is unchanged.')
       setDecisionNotes((current) => {
         const next = { ...current }
         delete next[variables.correctionId]
@@ -275,6 +268,8 @@ export function TimeExceptionsPage() {
         queryClient.invalidateQueries({ queryKey: ['timekeeping-dashboard'] }),
         queryClient.invalidateQueries({ queryKey: ['time-event-correction-queue'] }),
         queryClient.invalidateQueries({ queryKey: ['time-operations-workspace'] }),
+        queryClient.invalidateQueries({ queryKey: ['time-command-operations-workspace'] }),
+        queryClient.invalidateQueries({ queryKey: ['daily-attendance-review'] }),
       ])
     },
   })
@@ -294,8 +289,7 @@ export function TimeExceptionsPage() {
       shiftId: input.row.shiftId,
     }),
     onSuccess: async () => {
-      setPendingResolution(null)
-      setResolutionReason('')
+      setReceipt('Exception decision recorded. The original punches are unchanged.')
       closeExceptionModal()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['time-exceptions-review'] }),
@@ -334,6 +328,15 @@ export function TimeExceptionsPage() {
     () => (review?.pendingCorrections ?? []).filter((correction) => !focusedEmployeeId || correction.employeeId === focusedEmployeeId),
     [focusedEmployeeId, review?.pendingCorrections],
   )
+  const selectedExceptionRow = useMemo(() => {
+    if (!selection || correctionMode) return selection
+    if (reviewQuery.isError) return null
+    const snapshot = reviewSnapshot(selection)
+    return exceptionRows.find((row) => row.employeeId === selection.employeeId && reviewSnapshot(row) === snapshot)
+  }, [selection, correctionMode, reviewQuery.isError, exceptionRows])
+  const selectedOccurrence = selectedExceptionRow && payrollOccurrenceMinutes(selectedExceptionRow)
+  const segmentsAgree = selectedExceptionRow && segmentTotalsAgree(selectedExceptionRow)
+  const history = review?.exceptionResolutionHistory.filter((item) => !focusedEmployeeId || item.employeeId === focusedEmployeeId) ?? []
   const matchedPendingCorrections = useMemo(() => {
     const normalizedSearch = searchQuery.trim().toLocaleLowerCase()
     return focusedPendingCorrections
@@ -350,8 +353,7 @@ export function TimeExceptionsPage() {
   const safePendingPage = Math.min(pendingPage, pendingPageCount)
   const visiblePendingCorrections = matchedPendingCorrections.slice((safePendingPage - 1) * pageSize, safePendingPage * pageSize)
   const activePeriod = rulesQuery.data ? currentPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data)) : currentPayrollPeriod()
-  const completedPeriod = completedPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
-  const previousPeriod = shiftPayrollPeriod({ fromDate }, -1, rulesForPeriod(rulesQuery.data))
+  const previousPeriod = shiftPayrollPeriod(validPeriod ? { fromDate } : completedPeriod, -1, rulesForPeriod(rulesQuery.data))
   const totalPending = focusedPendingCorrections.length
   const totalExceptions = focusedEmployeeId
     ? filterExceptionRows(focusedRows, 'all').length
@@ -365,29 +367,26 @@ export function TimeExceptionsPage() {
   useEffect(() => {
     setPage(1)
     setPendingPage(1)
-  }, [filter, fromDate, pageSize, searchQuery, sortOrder, throughDate])
-
-  function setPeriod(period: Pick<TimePeriod, 'fromDate' | 'throughDate'>) {
-    setFromDate(period.fromDate)
-    setThroughDate(period.throughDate)
-    setRangeTouched(true)
-  }
+  }, [filter, focusedEmployeeId, fromDate, pageSize, searchQuery, sortOrder, throughDate])
 
   function focusRow(row: TimekeepingReviewRow) {
-    setSelectedExceptionRow(row)
+    setSelection(row)
+    setReceipt('')
+    resolutionMutation.reset()
     setCorrectionMode(false)
     setResolutionReason('')
     setPendingResolution(null)
     setFocusRequest({
       employeeId: row.employeeId,
       fromDate: row.operationalDate,
+      shiftId: row.shiftId,
       requestId: Date.now(),
       throughDate: row.operationalDate,
     })
   }
 
   function closeExceptionModal() {
-    setSelectedExceptionRow(null)
+    setSelection(null)
     setFocusRequest(null)
     setCorrectionMode(false)
     setResolutionReason('')
@@ -431,18 +430,20 @@ export function TimeExceptionsPage() {
       <TimePageHeader
         actions={
           <>
-            {teamRouteAllowed ? <Link className="time-button time-button--secondary" to="/time/team"><UserRoundCheck aria-hidden="true" size={18} /><span>Team Attendance</span></Link> : null}
-            {payrollRouteAllowed ? <Link className="time-button time-button--secondary" to="/time/payroll"><FileClock aria-hidden="true" size={18} /><span>Payroll</span></Link> : null}
+            {teamRouteAllowed && validPeriod ? <Link className="time-button time-button--secondary" to={reviewPath('/time/team', { fromDate, throughDate })}><UserRoundCheck aria-hidden="true" size={18} /><span>Team Attendance</span></Link> : null}
+            {payrollRouteAllowed && validPeriod ? <Link className="time-button time-button--secondary" to={reviewPath('/time/payroll', { fromDate, throughDate })}><FileClock aria-hidden="true" size={18} /><span>Payroll</span></Link> : null}
           </>
         }
         eyebrow="Review Queue"
         summary={focusedEmployeeId
-          ? 'Reviewing only the selected employee and date range from Time Maintenance.'
+          ? 'Reviewing only the selected employee and date range.'
           : 'Find and fix the records that can block payroll: missing punches, unscheduled time, bad punch order, and pending correction requests.'}
         title={pageTitle}
       />
 
-      <TimeReviewQueueNavigation canAccessDailyReview={dailyReviewRouteAllowed} canAccessExceptions />
+      <TimeReviewQueueNavigation canAccessDailyReview={dailyReviewRouteAllowed} canAccessExceptions period={validPeriod ? { fromDate, throughDate } : undefined} />
+      {receipt ? <p className="inline-success" role="status">{receipt}</p> : null}
+      {selection && !selectedExceptionRow && !resolutionMutation.isPending ? <p role="status">The time record changed. Reopen the latest blocker if it still needs attention.</p> : null}
 
       {rulesQuery.isError ? (
         <TimeAlertCard icon={AlertTriangle} title="Payroll rules could not be loaded" tone="warning">
@@ -454,7 +455,7 @@ export function TimeExceptionsPage() {
           <p>{decisionMutation.error.message}</p>
         </TimeAlertCard>
       ) : null}
-      {resolutionMutation.isError ? (
+      {resolutionMutation.isError && !selectedExceptionRow ? (
         <TimeAlertCard icon={AlertTriangle} title="Exception decision could not be saved" tone="danger">
           <p>{resolutionMutation.error.message}</p>
         </TimeAlertCard>
@@ -463,7 +464,7 @@ export function TimeExceptionsPage() {
       <section className="time-card time-team-controls" aria-label="Exception date range and filters">
         <TimeSectionHeader
           eyebrow="Payroll range"
-          summary={`Normal payroll cleanup should use the last completed pay period. Current view: ${periodLabel({ fromDate, throughDate })}`}
+          summary={validPeriod ? `Current view: ${periodLabel({ fromDate, throughDate })}` : 'Choose a valid date range of up to 46 days.'}
           title="Exception review range"
         />
         <div className="time-team-controls__grid time-team-controls__grid--review">
@@ -475,7 +476,7 @@ export function TimeExceptionsPage() {
           <label><span>Through</span><input min={fromDate} onChange={(event) => setPeriod({ fromDate, throughDate: event.target.value })} type="date" value={throughDate} /></label>
           <label>
             <span>Show</span>
-            <select onChange={(event) => setFilter(event.target.value as ExceptionFilter)} value={filter}>
+            <select onChange={(event) => updateScope({ show: event.target.value === 'all' ? null : event.target.value })} value={filter}>
               <option value="all">All exceptions</option>
               <option value="missing_punches">Missing punches</option>
               <option value="unscheduled">Unscheduled</option>
@@ -485,6 +486,7 @@ export function TimeExceptionsPage() {
               <option value="zero_paid_minutes">Zero paid time</option>
               <option value="multiple_work_segments">Multiple work segments</option>
               <option value="pending_correction">Pending correction</option>
+              <option value="payroll_assignment_unresolved">Payroll week unresolved</option>
             </select>
           </label>
           <label>
@@ -508,6 +510,7 @@ export function TimeExceptionsPage() {
           <TimeButton aria-pressed={fromDate === completedPeriod.fromDate && throughDate === completedPeriod.throughDate} onClick={() => setPeriod(completedPeriod)} variant={fromDate === completedPeriod.fromDate && throughDate === completedPeriod.throughDate ? 'primary' : 'secondary'}>Last completed pay period</TimeButton>
           <TimeButton aria-pressed={fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate} onClick={() => setPeriod(activePeriod)} variant={fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate ? 'primary' : 'secondary'}>Current open period</TimeButton>
           <TimeButton onClick={() => setPeriod(previousPeriod)} variant="secondary">Previous period</TimeButton>
+          {focusedEmployeeId ? <TimeButton onClick={() => updateScope({ employee: null })}>Show all employees</TimeButton> : null}
         </div>
       </section>
 
@@ -540,7 +543,7 @@ export function TimeExceptionsPage() {
           summary="Open a blocker to review its punches, worked segments, unpaid gaps, and the rule that needs a decision."
           title="Rows needing review"
         />
-        {reviewQuery.isPending ? (
+        {!validPeriod ? <p role="alert">Choose a valid date range of up to 46 days.</p> : reviewQuery.isPending ? (
           <DataStatePanel icon={Timer} title="Loading exceptions">
             <p>Checking payroll rows and correction requests.</p>
           </DataStatePanel>
@@ -560,7 +563,8 @@ export function TimeExceptionsPage() {
                   <small>{rowWindow(row)}</small>
                   {row.mixedWorkTypes ? <small>Needs classification review</small> : row.workType === 'training' ? <small>Paid training</small> : null}
                   <div className="time-exception-card__badges">
-                    {exceptionCodesForRow(row).map((code) => (
+                    {row.mixedPayrollCategories ? <TimeStatusBadge tone="warning">Mixed payroll categories</TimeStatusBadge> : null}
+                    {row.exceptionCodes.map((code) => (
                       <TimeStatusBadge key={code} tone="warning">{exceptionCopy[code].label}</TimeStatusBadge>
                     ))}
                   </div>
@@ -620,8 +624,8 @@ export function TimeExceptionsPage() {
       ) : null}
 
       {review && (
-        review.rows.some((row) => row.reviewStatus === 'corrected' || row.reviewStatus === 'approved_exception' || row.reviewStatus === 'dismissed_false_positive')
-        || review.exceptionResolutionHistory.length > 0
+        focusedRows.some((row) => row.reviewStatus === 'corrected' || row.reviewStatus === 'approved_exception' || row.reviewStatus === 'dismissed_false_positive')
+        || history.length > 0
       ) ? (
         <section className="time-card time-team-panel" aria-labelledby="resolved-exception-title">
           <TimeSectionHeader
@@ -630,7 +634,7 @@ export function TimeExceptionsPage() {
             title="Resolved this period"
           />
           <div className="time-exception-card-list">
-            {review.rows
+            {focusedRows
               .filter((row) => row.reviewStatus === 'corrected' || row.reviewStatus === 'approved_exception' || row.reviewStatus === 'dismissed_false_positive')
               .map((row) => (
                 <article className="time-exception-card time-exception-card--resolved" key={`resolved-${row.employeeId}-${row.operationalDate}-${row.shiftId ?? row.locationName}`}>
@@ -645,7 +649,7 @@ export function TimeExceptionsPage() {
                   </div>
                 </article>
               ))}
-            {review.exceptionResolutionHistory.map((resolution) => (
+            {history.map((resolution) => (
               <article className="time-exception-card time-exception-card--history" key={resolution.id}>
                 <div>
                   <TimeStatusBadge tone={resolution.action === 'reopened' ? 'warning' : 'good'}>{resolutionActionCopy[resolution.action]}</TimeStatusBadge>
@@ -677,8 +681,9 @@ export function TimeExceptionsPage() {
                 initialEmployeeId={selectedExceptionRow.employeeId}
                 lockEmployeeFilter
                 onClose={closeExceptionModal}
+                onSaved={(message) => { closeExceptionModal(); setReceipt(message) }}
                 headingEyebrow="Exception correction"
-                headingSummary="Add missing punches, change times, void mistakes, or correct the Site/Post for this payroll blocker."
+                headingSummary="Check the employee’s punches and shift links first. If a punch already exists, correct it instead of adding a duplicate."
                 headingTitle="Fix punch records"
               />
             </div> : (
@@ -690,8 +695,10 @@ export function TimeExceptionsPage() {
                       ? `${formatOperationalDateTime(selectedExceptionRow.scheduledStartsAt, { timeZone: selectedExceptionRow.timeZone })} - ${formatOperationalDateTime(selectedExceptionRow.scheduledEndsAt, { timeZone: selectedExceptionRow.timeZone })}`
                       : 'No linked schedule block'}</strong>
                   </article>
-                  <article><span>Actual worked</span><strong>{payrollHours(selectedExceptionRow.paidMinutes)} hr</strong></article>
-                  <article><span>Unpaid gaps</span><strong>{payrollHours(selectedExceptionRow.unpaidGapMinutes)} hr</strong></article>
+                  <article><span>Paid in this range</span><strong>{payrollHours(selectedExceptionRow.paidMinutes)} hr</strong></article>
+                  {selectedOccurrence && selectedOccurrence.paidMinutes !== selectedExceptionRow.paidMinutes ?
+                    <article><span>Full shift paid time</span><strong>{payrollHours(selectedOccurrence.paidMinutes)} hr</strong></article> : null}
+                  <article><span>Unpaid gaps · full shift</span><strong>{payrollHours(selectedOccurrence?.unpaidGapMinutes ?? 0)} hr</strong></article>
                   <article><span>Time category</span><strong>{selectedExceptionRow.mixedWorkTypes ? 'Needs classification review' : selectedExceptionRow.workType === 'training' ? 'Paid training' : 'Worked time'}</strong></article>
                   <article><span>Review state</span><strong>{selectedExceptionRow.reviewStatus.replaceAll('_', ' ')}</strong></article>
                 </div>
@@ -710,12 +717,14 @@ export function TimeExceptionsPage() {
 
                 <section className="time-exception-review__section">
                   <h3>Calculated work segments</h3>
+                  {!segmentsAgree ?
+                    <p role="alert">Segment times do not match the shift total. Verify dates, shift links and duplicate punches before relying on these hours.</p> : null}
                   <div className="time-exception-segments">
                     {selectedExceptionRow.workedSegments.map((segment) => (
                       <article key={segment.segmentNumber}>
                         <strong>Segment {segment.segmentNumber}</strong>
                         <span>{formatOperationalDateTime(segment.startsAt, { timeZone: selectedExceptionRow.timeZone })} - {segment.endsAt ? formatOperationalDateTime(segment.endsAt, { timeZone: selectedExceptionRow.timeZone }) : 'Open'}</span>
-                        <small>{payrollHours(segment.paidMinutes)} paid hr{segment.breakMinutes > 0 ? ` · ${payrollHours(segment.breakMinutes)} unpaid break hr` : ''}</small>
+                        {segmentsAgree ? <small>{payrollHours(segment.paidMinutes)} paid hr{segment.breakMinutes > 0 ? ` · ${payrollHours(segment.breakMinutes)} unpaid break hr` : ''}</small> : null}
                       </article>
                     ))}
                     {selectedExceptionRow.unpaidGaps.map((gap) => (
@@ -731,7 +740,7 @@ export function TimeExceptionsPage() {
                 <section className="time-exception-review__section">
                   <h3>Rules requiring review</h3>
                   <div className="time-exception-rule-list">
-                    {selectedExceptionRow.exceptionDetails.map((detail) => (
+                    {selectedExceptionRow.exceptionDetails.filter((detail) => detail.status === 'unresolved').map((detail) => (
                       <article className={detail.policy === 'hard' ? 'time-exception-rule time-exception-rule--hard' : 'time-exception-rule'} key={`${detail.code}-${detail.fingerprint}`}>
                         <div>
                           <TimeStatusBadge tone={detail.policy === 'hard' ? 'danger' : 'warning'}>{detail.policy === 'hard' ? 'Hard blocker' : 'Human review allowed'}</TimeStatusBadge>
@@ -739,7 +748,7 @@ export function TimeExceptionsPage() {
                           <p>{exceptionCopy[detail.code].help}</p>
                           {detail.reason ? <small>Last decision note: {detail.reason}</small> : null}
                         </div>
-                        {detail.policy === 'reviewable' && resolveAllowed ? (
+                        {detail.policy === 'reviewable' && resolveAllowed && !pendingResolution ? (
                           <div className="time-exception-rule__actions">
                             <TimeButton onClick={() => setPendingResolution({ action: 'dismissed_false_positive', detail })} variant="secondary">Dismiss false positive</TimeButton>
                             <TimeButton onClick={() => setPendingResolution({ action: 'approved_exception', detail })} variant="primary">Approve valid exception</TimeButton>
@@ -752,22 +761,23 @@ export function TimeExceptionsPage() {
 
                 {pendingResolution ? (
                   <section className="time-exception-decision" aria-live="polite">
-                    <h3>Confirm: {resolutionActionCopy[pendingResolution.action]}</h3>
+                    <h3>Confirm: {resolutionActionCopy[pendingResolution.action]} · {exceptionCopy[pendingResolution.detail.code].label}</h3>
                     <p>This applies only to this exact set of punches. Any later punch change requires a new review.</p>
                     <label>
                       <span>Required reason</span>
                       <textarea autoFocus maxLength={1000} minLength={8} onChange={(event) => setResolutionReason(event.target.value)} placeholder="Explain what happened and why this record is valid or why the finding is incorrect." rows={4} value={resolutionReason} />
                     </label>
+                    {resolutionMutation.isError ? <p className="inline-alert" role="alert">{resolutionMutation.error.message}</p> : null}
                     <div className="time-exception-decision__actions">
                       <TimeButton onClick={() => { setPendingResolution(null); setResolutionReason('') }} variant="secondary">Cancel</TimeButton>
-                      <TimeButton disabled={resolutionReason.trim().length < 8 || resolutionMutation.isPending} onClick={() => resolutionMutation.mutate({ action: pendingResolution.action, detail: pendingResolution.detail, reason: resolutionReason.trim(), row: selectedExceptionRow })} variant="primary">Confirm audited decision</TimeButton>
+                      <TimeButton disabled={resolutionReason.trim().length < 8} loading={resolutionMutation.isPending} onClick={() => resolutionMutation.mutate({ action: pendingResolution.action, detail: pendingResolution.detail, reason: resolutionReason.trim(), row: selectedExceptionRow })} variant="primary">Confirm audited decision</TimeButton>
                     </div>
                   </section>
                 ) : null}
 
                 <div className="time-exception-review__footer">
                   <TimeButton onClick={closeExceptionModal} variant="secondary">Leave unresolved</TimeButton>
-                  {manageAllowed ? <TimeButton onClick={() => setCorrectionMode(true)} variant="secondary">Correct punches</TimeButton> : null}
+                  {manageAllowed && !pendingResolution ? <TimeButton onClick={() => setCorrectionMode(true)} variant="secondary">Correct punches</TimeButton> : null}
                 </div>
               </div>
             )}

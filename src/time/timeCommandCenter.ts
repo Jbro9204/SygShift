@@ -34,6 +34,7 @@ export interface TimeCommandCenterModel {
   missingPunches: {
     correctionsAwaitingReview: number
     incompleteShifts: number
+    missingReviewRows: number
     liveMissingClockIns: Array<{
       employeeName: string
       id: string
@@ -153,7 +154,8 @@ function summarizeExceptions(review?: TimekeepingReview): TimeCommandCenterModel
     adminAction: review.pendingCorrections.length,
     awaitingEmployeeOrSupervisor: uniqueRows.filter((row) => row.exceptionCodes.includes('missing_clock_out') || row.exceptionCodes.includes('missing_clock_in')).length,
     highPriority: uniqueRows.filter((row) => row.exceptionCodes.includes('invalid_sequence') || row.exceptionCodes.includes('missing_clock_out')).length,
-    total: uniqueRows.length + review.pendingCorrections.length,
+    // A pending request is a separate decision, not an additional blocked time row.
+    total: review.summary.exceptionCount,
   }
 }
 
@@ -162,12 +164,16 @@ function summarizeMissingPunches(
   operationsWorkspace?: TimeOperationsWorkspace,
 ): TimeCommandCenterModel['missingPunches'] {
   const serverNow = operationsWorkspace ? new Date(operationsWorkspace.serverTimestamp).getTime() : Number.NaN
+  const missingRows = review?.rows.filter((row) =>
+    row.exceptionCodes.includes('missing_clock_in') || row.exceptionCodes.includes('missing_clock_out'),
+  ) ?? []
   const liveMissingClockIns = operationsWorkspace?.exceptions
     .filter((exception) => (
       exception.exceptionCode === 'missing_clock_in'
       && exception.status === 'unresolved'
       && serverNow >= new Date(exception.scheduledStartAt).getTime()
       && serverNow < new Date(exception.scheduledEndAt).getTime()
+      && !missingRows.some((row) => row.employeeId === exception.employeeId && row.shiftId === exception.shiftId)
     ))
     .map((exception) => ({
       employeeName: exception.employeeName,
@@ -181,7 +187,8 @@ function summarizeMissingPunches(
   const missingClockIns = reviewMissingClockIns + liveMissingClockIns.length
   return {
     correctionsAwaitingReview: review?.pendingCorrections.length ?? 0,
-    incompleteShifts: missingClockIns + missingClockOuts,
+    incompleteShifts: missingRows.length + liveMissingClockIns.length,
+    missingReviewRows: missingRows.length,
     liveMissingClockIns,
     missingClockIns,
     missingClockOuts,

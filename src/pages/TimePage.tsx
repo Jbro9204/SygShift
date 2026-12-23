@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -48,7 +48,9 @@ import {
   payrollCategoryAllocation,
   payrollCategoryLabel,
   payrollHours,
+  reconcileTimecardPunch,
   recordTimeEvent,
+  restoreTimecardPunch,
   reviewRowsToPayrollSummaryCsv,
   reviewTimeEventCorrection,
   sortTimeMaintenanceEmployees,
@@ -89,6 +91,8 @@ import { isPartialPayrollWeek, partialWeekWarning } from '../time/payrollEvidenc
 import { currentPayrollWeek } from '../time/timeRules'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from '../time/timekeepingReviewRetry'
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
+import { TimecardChangePreview, TimecardTimeline } from '../time/TimecardTimeline'
+import { missingEndpoint, previewTimecard, resolveDraftInstant, timecardGroups, timecardShiftId } from '../time/timecardPreview'
 import {
   canExportPayroll as sessionCanExportPayroll,
   canManageTime as sessionCanManageTime,
@@ -254,6 +258,7 @@ function MaintenanceEventStatus({ event }: { event: TimeMaintenanceEvent }) {
 
 export interface TimeMaintenanceFocusRequest {
   employeeId: string
+  shiftId?: string | null
   fromDate: string
   throughDate: string
   requestId: number
@@ -419,6 +424,7 @@ export function TimeMaintenanceWorkbench({
   initialEmployeeId,
   lockEmployeeFilter = false,
   onClose,
+  onSaved,
   onPeriodChange,
 }: {
   defaultPeriod?: { fromDate: string; throughDate: string }
@@ -430,6 +436,7 @@ export function TimeMaintenanceWorkbench({
   initialEmployeeId?: string
   lockEmployeeFilter?: boolean
   onClose?: () => void
+  onSaved?: (message: string) => void
   onPeriodChange?: (period: { fromDate: string; throughDate: string }) => void
 }) {
   const queryClient = useQueryClient()
@@ -443,22 +450,31 @@ export function TimeMaintenanceWorkbench({
   const defaultMaintenancePeriod = useMemo(() => defaultPeriod ?? currentPayrollWeek(), [defaultPeriod])
   const [fromDate, setFromDate] = useState(defaultMaintenancePeriod.fromDate)
   const [throughDate, setThroughDate] = useState(defaultMaintenancePeriod.throughDate)
-  const [employeeId, setEmployeeId] = useState(initialEmployeeId ?? '')
-  const [addEmployeeId, setAddEmployeeId] = useState(initialEmployeeId ?? '')
+  const [employeeId, setEmployeeId] = useState(focusRequest?.employeeId ?? initialEmployeeId ?? '')
+  const addEmployeeId = employeeId
+  const addFormRef = useRef<HTMLFormElement>(null)
+  const savingPunch = useRef(false)
+  const focusedDay = lockEmployeeFilter && focusRequest?.fromDate === focusRequest?.throughDate ? focusRequest?.fromDate : undefined
+  const initialDay = focusedDay ?? (defaultDate >= fromDate && defaultDate <= throughDate ? defaultDate : fromDate || defaultDate)
   const [addKind, setAddKind] = useState<TimeEventKind>('clock_in')
-  const [addDate, setAddDate] = useState(defaultDate)
-  const [addOperationalDate, setAddOperationalDate] = useState(defaultDate)
+  const [addDate, setAddDate] = useState(initialDay)
+  const [addOperationalDate, setAddOperationalDate] = useState(initialDay)
   const [addTime, setAddTime] = useState('08:00')
   const [addOriginalInstant, setAddOriginalInstant] = useState<string | undefined>()
   const [addReason, setAddReason] = useState('')
-  const [addShiftId, setAddShiftId] = useState<string | null>(null)
+  const [addShiftId, setAddShiftId] = useState<string | null>(focusRequest?.shiftId ?? null)
   const [addLocationPostId, setAddLocationPostId] = useState<string | null>(null)
   const [addManualLocation, setAddManualLocation] = useState('')
   const [addUsesManualLocation, setAddUsesManualLocation] = useState(false)
   const [addContext, setAddContext] = useState<string | null>(null)
   const [addSuccessMessage, setAddSuccessMessage] = useState<string | null>(null)
   const [selectedEvent, setSelectedEvent] = useState<TimeMaintenanceEvent | null>(null)
-  const [correctionMode, setCorrectionMode] = useState<'adjust' | 'void' | 'site_post' | 'work_type' | 'payroll_category'>('adjust')
+  const [correctionMode, setCorrectionMode] = useState<'adjust' | 'void' | 'site_post' | 'work_type' | 'payroll_category' | 'move' | 'restore'>('adjust')
+  const [moveDay, setMoveDay] = useState(initialDay)
+  const [confirmedChange, setConfirmedChange] = useState(false)
+  const [addOccurrence, setAddOccurrence] = useState<string>()
+  const [correctionOccurrence, setCorrectionOccurrence] = useState<string>()
+  const [correctionResult, setCorrectionResult] = useState('')
   const [correctionDate, setCorrectionDate] = useState(defaultDate)
   const [correctionTime, setCorrectionTime] = useState('08:00')
   const [correctionKind, setCorrectionKind] = useState<TimeEventKind>('clock_in')
@@ -494,6 +510,13 @@ export function TimeMaintenanceWorkbench({
     refetchInterval: 30_000,
   })
   const shiftOptionsEmployeeId = selectedEvent?.employeeId ?? (employeeId || null)
+  const targetDay = selectedEvent && correctionMode === 'move' ? moveDay : selectedEvent?.operationalDate ?? addOperationalDate
+  const outsideRange = targetDay < fromDate || targetDay > throughDate
+  const targetQuery = useQuery({
+    enabled: Boolean(employeeId && targetDay && outsideRange),
+    queryKey: ['time-maintenance', targetDay, targetDay, employeeId],
+    queryFn: () => getTimeMaintenance({ employeeId, fromDate: targetDay, throughDate: targetDay }),
+  })
   const addShiftOptionsQuery = useQuery({
     enabled: addEmployeeId !== '' && addOperationalDate !== '',
     queryKey: ['time-maintenance-add-shift-options', addOperationalDate, addEmployeeId],
@@ -504,12 +527,12 @@ export function TimeMaintenanceWorkbench({
     }),
   })
   const shiftOptionsQuery = useQuery({
-    enabled: selectedEvent !== null && correctionMode === 'site_post',
-    queryKey: ['time-maintenance-shift-options', fromDate, throughDate, shiftOptionsEmployeeId],
+    enabled: selectedEvent !== null && Boolean(targetDay),
+    queryKey: ['time-maintenance-shift-options', targetDay, shiftOptionsEmployeeId],
     queryFn: () => getTimeMaintenanceShiftOptions({
       employeeId: shiftOptionsEmployeeId,
-      fromDate,
-      throughDate,
+      fromDate: targetDay,
+      throughDate: targetDay,
     }),
   })
   const locationOptionsQuery = useQuery({
@@ -524,6 +547,7 @@ export function TimeMaintenanceWorkbench({
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-overview'] }),
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-review-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-shift-options'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-maintenance-add-shift-options'] }),
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-location-options'] }),
       queryClient.invalidateQueries({ queryKey: ['time-payroll-review'] }),
       queryClient.invalidateQueries({ queryKey: ['timekeeping-review'] }),
@@ -533,6 +557,15 @@ export function TimeMaintenanceWorkbench({
       queryClient.invalidateQueries({ queryKey: ['time-team-review'] }),
       queryClient.invalidateQueries({ queryKey: ['time-team-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['time-exceptions-review'] }),
+      queryClient.invalidateQueries({ queryKey: ['daily-attendance-review'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-operations-workspace'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-command-operations-workspace'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-event-correction-queue'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-command-dashboard'] }),
+      queryClient.invalidateQueries({ queryKey: ['my-time-dashboard'] }),
+      queryClient.invalidateQueries({ queryKey: ['my-timekeeping-review'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-command-attendance-summary'] }),
+      queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       queryClient.invalidateQueries({ queryKey: ['timekeeping-dashboard'] }),
     ])
   }
@@ -561,15 +594,32 @@ export function TimeMaintenanceWorkbench({
     onSuccess: async (savedEvent) => {
       setAddReason('')
       setAddContext(null)
-      setAddSuccessMessage(savedEvent.automaticClockOutAt
+      const message = savedEvent.automaticClockOutAt
         ? `Clock-in saved. SygShift also added the scheduled clock-out at ${formatTime(savedEvent.automaticClockOutAt, 'America/Denver')}. Do not add another clock-out for this work session.`
-        : `${actionLabels[savedEvent.kind]} saved. The employee time record is current.`)
+        : `${actionLabels[savedEvent.kind]} saved. Check the updated timecard before entering another punch.`
+      setAddSuccessMessage(message)
       await refreshTimeQueries()
+      onSaved?.(message)
     },
+    onError: refreshTimeQueries,
+    onSettled: () => { savingPunch.current = false },
   })
   const correctionMutation = useMutation<unknown, Error, string | undefined>({
     mutationFn: (occurrenceInstant?: string) => {
       if (!selectedEvent) throw new Error('Select a time event first.')
+      if (correctionMode === 'move' || correctionMode === 'restore') {
+        const input = {
+          eventId: selectedEvent.id,
+          expectedAt: selectedEvent.effectiveAt,
+          expectedShiftId: selectedEvent.shiftId,
+          newAt: zonedLocalDateTimeToUtc(`${correctionDate}T${correctionTime}`, OPERATIONAL_TIME_ZONE, {
+            occurrenceInstant, originalInstant: selectedEvent.effectiveAt, originalTimeZone: OPERATIONAL_TIME_ZONE,
+          }),
+          reason: correctionReason.trim(),
+        }
+        if (correctionMode === 'restore') return restoreTimecardPunch(input)
+        return reconcileTimecardPunch({ ...input, shiftId: correctionShiftId, expectedKind: selectedEvent.kind })
+      }
       if (correctionMode === 'site_post') {
         if (correctionShiftId === MANUAL_SITE_POST_OPTION) {
           return supervisorUpdateTimeEventLocation({
@@ -611,6 +661,8 @@ export function TimeMaintenanceWorkbench({
         })
       }
       return supervisorCorrectTimeEvent({
+        expectedAt: selectedEvent.effectiveAt,
+        expectedKind: selectedEvent.kind,
         reason: correctionReason.trim(),
         replacementKind: correctionMode === 'adjust' ? correctionKind : null,
         replacementTime: correctionMode === 'adjust' ? zonedLocalDateTimeToUtc(`${correctionDate}T${correctionTime}`, OPERATIONAL_TIME_ZONE, {
@@ -623,12 +675,20 @@ export function TimeMaintenanceWorkbench({
       })
     },
     onSuccess: async () => {
+      const message = correctionMode === 'void' ? 'Punch voided. Original evidence retained.'
+        : correctionMode === 'move' ? 'Punch moved. Review both shifts and payroll.'
+          : correctionMode === 'restore' ? 'Replacement punch saved. The void remains in the audit history.'
+            : 'Correction saved. Review the updated hours and any outstanding findings.'
+      setCorrectionResult(message)
+      await refreshTimeQueries()
       setSelectedEvent(null)
       setCorrectionShiftId('')
       setCorrectionManualLocation('')
       setCorrectionReason('')
-      await refreshTimeQueries()
+      onSaved?.(message)
     },
+    onError: refreshTimeQueries,
+    onSettled: () => { savingPunch.current = false },
   })
   const maintenance = maintenanceQuery.data
   const events = maintenance?.events ?? []
@@ -673,7 +733,12 @@ export function TimeMaintenanceWorkbench({
   const selectedNeedsAttention = (selectedOperationalSummary?.exceptionCount ?? 0) + selectedPendingCorrections
   const selectedHasDifferentPayrollAllocation = (selectedWorkedMinutes ?? 0) !== (selectedPayrollAllocatedMinutes ?? 0)
     || (selectedOperationalSummary?.overtimeMinutes ?? 0) !== (selectedPayrollSummary?.overtimeMinutes ?? 0)
-  const visibleEvents = showOverview ? [] : events
+  const visibleEvents = showOverview ? [] : events.filter((event) => event.employeeId === employeeId)
+  const loadedEvents = outsideRange ? [...events, ...(targetQuery.data?.events ?? [])] : events
+  const targetReady = !outsideRange || targetQuery.isSuccess
+  const groups = timecardGroups(loadedEvents, employeeId)
+  const dayGroups = groups.filter((group) => group[0].operationalDate === addOperationalDate
+    && (!focusRequest?.shiftId || timecardShiftId(group[0]) === focusRequest.shiftId))
   const overviewEventCount = overviewRows.reduce((total, row) => total + row.eventCount, 0)
   const overviewPendingCount = overviewRows.reduce((total, row) => total + row.pendingCorrectionCount, 0)
   const overviewExceptionCount = overviewRows.reduce((total, row) => total + row.exceptionCount, 0)
@@ -689,22 +754,67 @@ export function TimeMaintenanceWorkbench({
     const scheduledPostIds = new Set(addShiftOptions.map((option) => option.postId).filter(Boolean))
     return (locationOptionsQuery.data ?? []).filter((option) => !scheduledPostIds.has(option.postId))
   }, [addShiftOptions, locationOptionsQuery.data])
-  const canAdd = addEmployeeId !== ''
+  const addShift = addShiftOptions.find((option) => option.shiftId === addShiftId)
+  const addLocation = locationOptionsQuery.data?.find((option) => option.postId === addLocationPostId)
+  const addTarget = addShift || addLocation || (addUsesManualLocation && addManualLocation.trim())
+  const addInstant = useMemo(() => !addTime ? { instant: null, error: null } : resolveDraftInstant(addDate, addTime, addOriginalInstant, addOccurrence),
+    [addDate, addTime, addOriginalInstant, addOccurrence])
+  const addError = addShiftId && !addShift && !addShiftOptionsQuery.isPending
+    ? 'The selected shift is no longer available for this workday. Review the current timecard and choose the correct shift.'
+    : addTarget ? addInstant.error : null
+  const addPreview = addTarget && addInstant.instant ? previewTimecard(loadedEvents, {
+    action: 'add', kind: addKind, employeeId, shiftId: addShiftId, shift: addShift, workday: addOperationalDate,
+    serverTimestamp: maintenance?.serverTimestamp,
+    effectiveAt: addInstant.instant, location: addLocation ? activeSitePostLocationName(addLocation) : addManualLocation.trim(),
+  }) : null
+  const canAdd = addEmployeeId !== '' && employees.some((employee) => employee.id === employeeId)
+    && targetReady && Boolean(addPreview) && !addPreview?.blocker && !addError
+    && (!focusedDay || addOperationalDate === focusedDay)
+    && (!focusRequest?.shiftId || addShiftId === focusRequest.shiftId)
     && addReason.trim().length > 0
     && (addLocationPostId !== null || (addUsesManualLocation ? addManualLocation.trim().length > 0 : addShiftId !== null))
     && !addMutation.isPending
-  const canCorrect = selectedEvent !== null
-    && correctionReason.trim().length > 0
+  const timedCorrection = correctionMode === 'adjust' || correctionMode === 'move' || correctionMode === 'restore'
+  const needsConfirmation = correctionMode === 'move' || correctionMode === 'restore' || correctionMode === 'void'
+  const currentEvent = loadedEvents.find((event) => event.id === selectedEvent?.id && event.employeeId === employeeId)
+  const eventChanged = selectedEvent && (!currentEvent || currentEvent.kind !== selectedEvent.kind
+    || currentEvent.occurrenceKey !== selectedEvent.occurrenceKey
+    || currentEvent.shiftId !== selectedEvent.shiftId || currentEvent.effectiveAt !== selectedEvent.effectiveAt
+    || currentEvent.voided !== selectedEvent.voided || currentEvent.maintenanceNoteCount !== selectedEvent.maintenanceNoteCount)
+  const correctionInstant = useMemo(() => resolveDraftInstant(correctionDate, correctionTime, selectedEvent?.effectiveAt, correctionOccurrence),
+    [correctionDate, correctionTime, selectedEvent?.effectiveAt, correctionOccurrence])
+  const ownedShiftId = selectedEvent ? timecardShiftId(selectedEvent) : null
+  const destinationId = correctionMode === 'move' ? correctionShiftId : ownedShiftId
+  const destination = shiftOptionsQuery.data?.find((option) => option.shiftId === destinationId)
+  const correctionAt = timedCorrection ? correctionInstant.instant : selectedEvent?.effectiveAt
+  const repairError = !selectedEvent || (correctionMode !== 'move' && correctionMode !== 'restore') ? null
+    : selectedEvent.employeeId === sessionQuery.data?.employeeId ? 'Another time manager must repair your own timecard.'
+      : selectedEvent.pendingCorrectionCount ? 'Review the pending request for this punch first.'
+        : correctionMode === 'restore' && !ownedShiftId && !selectedEvent.shiftId ? 'Restoring a punch requires an original assigned shift.'
+          : null
+  const correctionPreview = selectedEvent && correctionAt && (timedCorrection || correctionMode === 'void')
+    ? previewTimecard(loadedEvents, {
+      action: correctionMode === 'restore' || correctionMode === 'move' || correctionMode === 'void' ? correctionMode : 'adjust',
+      original: selectedEvent, employeeId, shiftId: destinationId ?? null, shift: destination, workday: targetDay,
+      serverTimestamp: maintenance?.serverTimestamp,
+      kind: correctionMode === 'adjust' ? correctionKind : selectedEvent.kind, effectiveAt: correctionAt,
+      location: destination?.locationName ?? selectedEvent.locationName,
+    }) : null
+  const canCorrect = selectedEvent !== null && !eventChanged && targetReady && !repairError
+    && (!timedCorrection || Boolean(correctionPreview)) && !correctionPreview?.blocker
+    && (!needsConfirmation || (confirmedChange && correctionReason.trim().length >= 8))
+    && (correctionMode !== 'move' || Boolean(destination?.selectedEmployeeAssigned && destination.scheduleStatus === 'published' && destination.operationalDate === moveDay))
+    && (!selectedEvent.voided || correctionMode === 'restore')
+    && correctionReason.trim().length > 0 && correctionReason.length <= 700
     && (correctionMode !== 'payroll_category' || correctionReason.trim().length >= 8)
     && !correctionMutation.isPending
     && (correctionMode !== 'site_post' || (correctionShiftId !== '' && (correctionShiftId !== MANUAL_SITE_POST_OPTION || correctionManualLocation.trim().length > 0)))
-  const selectedEventDate = selectedEvent ? dateInputValue(selectedEvent.effectiveAt) : ''
   const correctionShiftOptions = useMemo(() => {
     const options = shiftOptionsQuery.data ?? []
-    if (!selectedEventDate) return options
-    return options.filter((option) =>
-      dateInputValue(option.startsAt) === selectedEventDate || dateInputValue(option.endsAt) === selectedEventDate)
-  }, [selectedEventDate, shiftOptionsQuery.data])
+    return options.filter((option) => option.operationalDate === targetDay)
+  }, [targetDay, shiftOptionsQuery.data])
+  const moveChoices = correctionShiftOptions.filter((shift) => shift.scheduleStatus === 'published'
+    && shift.selectedEmployeeAssigned && shift.shiftId !== ownedShiftId)
   const correctionActiveLocationOptions = useMemo(() => {
     const scheduledPostIds = new Set(correctionShiftOptions.map((option) => option.postId).filter(Boolean))
     return (locationOptionsQuery.data ?? []).filter((option) => !scheduledPostIds.has(option.postId))
@@ -713,7 +823,6 @@ export function TimeMaintenanceWorkbench({
   useEffect(() => {
     if (!focusRequest) return
     setEmployeeId(focusRequest.employeeId)
-    setAddEmployeeId((current) => current || focusRequest.employeeId)
     setFromDate(focusRequest.fromDate)
     setThroughDate(focusRequest.throughDate)
     window.requestAnimationFrame(() => {
@@ -722,23 +831,46 @@ export function TimeMaintenanceWorkbench({
   }, [focusRequest])
 
   useEffect(() => {
-    if (!initialEmployeeId) return
+    if (!initialEmployeeId || focusRequest) return
     setEmployeeId(initialEmployeeId)
-    setAddEmployeeId(initialEmployeeId)
-  }, [initialEmployeeId])
+  }, [initialEmployeeId, focusRequest])
 
   useEffect(() => {
     onPeriodChange?.({ fromDate, throughDate })
   }, [fromDate, onPeriodChange, throughDate])
 
+  const resetDraft = useEffectEvent((date: string) => chooseAddWorkday(date))
+  const selectFocusedShift = useEffectEvent((shift: TimeMaintenanceShiftOption) => chooseScheduledShift(shift))
   useEffect(() => {
     setSelectedEvent(null)
     setCorrectionShiftId('')
     setCorrectionManualLocation('')
     setCorrectionReason('')
-  }, [employeeId, fromDate, throughDate])
+    setCorrectionResult('')
+    resetDraft(initialDay)
+    setAddShiftId(focusRequest?.shiftId ?? null)
+  }, [employeeId, fromDate, throughDate, initialDay, focusRequest?.shiftId])
 
-  function beginCorrection(event: TimeMaintenanceEvent, mode: 'adjust' | 'void' | 'site_post' | 'work_type' | 'payroll_category') {
+  const focusedSelection = useRef('')
+  useEffect(() => {
+    if (!focusRequest?.shiftId || !addShift || !maintenanceQuery.isSuccess) {
+      focusedSelection.current = ''
+      return
+    }
+    const selection = employeeId + ':' + addShift.shiftId
+    if (selection === focusedSelection.current) return
+    focusedSelection.current = selection
+    selectFocusedShift(addShift)
+  }, [employeeId, focusRequest?.shiftId, addShift, maintenanceQuery.isSuccess])
+
+  function beginCorrection(event: TimeMaintenanceEvent, mode: 'adjust' | 'restore') {
+    if (event.employeeId !== employeeId || addMutation.isPending || correctionMutation.isPending) return
+    correctionMutation.reset()
+    setCorrectionResult('')
+    setAddSuccessMessage(null)
+    setConfirmedChange(false)
+    setCorrectionOccurrence(undefined)
+    setMoveDay(event.operationalDate)
     setSelectedEvent(event)
     setCorrectionMode(mode)
     setCorrectionDate(dateInputValue(event.effectiveAt))
@@ -751,30 +883,37 @@ export function TimeMaintenanceWorkbench({
     setCorrectionPayrollCategory(event.payrollCategory)
   }
 
-  function prefillRelatedPunch(event: TimeMaintenanceEvent) {
-    if (addMutation.isPending) return
-    setAddEmployeeId(event.employeeId)
-    setAddShiftId(event.shiftId)
+  function prefillRelatedPunch(event: TimeMaintenanceEvent, kind: TimeEventKind) {
+    if (event.employeeId !== employeeId || addMutation.isPending) return
+    const owner = timecardShiftId(event)
+    chooseAddWorkday(event.operationalDate)
+    setAddKind(kind)
+    setAddShiftId(owner)
     setAddLocationPostId(null)
-    const hasManualLocation = event.shiftId === null
+    const hasManualLocation = owner === null
       && event.locationName !== 'Unscheduled'
       && event.locationName !== 'Unscheduled Location'
     setAddUsesManualLocation(hasManualLocation)
     setAddManualLocation(hasManualLocation ? event.locationName : '')
-    setAddContext(event.shiftId
+    setAddContext(owner
       ? `${event.employeeName} · ${event.locationName} · same shift`
       : `${event.employeeName} · unscheduled time`)
-    setAddDate(dateInputValue(event.effectiveAt))
-    setAddOperationalDate(event.operationalDate)
-    setAddTime(timeInputValue(event.effectiveAt))
-    setAddOriginalInstant(event.effectiveAt)
-    setAddReason('')
+    const shift = addShiftOptions.find((option) => option.shiftId === owner)
+    if (shift) applyRecommendedAddTime(shift, kind)
+    else setAddTime('')
+    addFormRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    addFormRef.current?.querySelector<HTMLInputElement>('input[type="time"]')?.focus()
   }
 
   function chooseAddWorkday(nextWorkday: string) {
     if (!nextWorkday || addMutation.isPending) return
     setAddOperationalDate(nextWorkday)
     setAddDate(nextWorkday)
+    setAddKind('clock_in')
+    setAddTime('08:00')
+    setAddReason('')
+    setAddOccurrence(undefined)
+    setCorrectionResult('')
     setAddOriginalInstant(undefined)
     setAddShiftId(null)
     setAddLocationPostId(null)
@@ -790,11 +929,30 @@ export function TimeMaintenanceWorkbench({
   }
 
   function applyRecommendedAddTime(option: TimeMaintenanceShiftOption, kind: TimeEventKind) {
+    setAddOccurrence(undefined)
     const recommended = recommendedManualPunchTimestamp({ ...option, timeZone: OPERATIONAL_TIME_ZONE }, kind)
     setAddOriginalInstant(recommended ? (kind === 'clock_in' ? option.startsAt : option.endsAt) : undefined)
     if (recommended) {
       setAddDate(recommended.date)
       setAddTime(recommended.time)
+    } else setAddTime('')
+  }
+
+  function chooseScheduledShift(selectedShift: TimeMaintenanceShiftOption) {
+    setAddOriginalInstant(undefined)
+    setAddOccurrence(undefined)
+    const matching = dayGroups.find((group) => timecardShiftId(group[0]) === selectedShift.shiftId)
+    const missing = missingEndpoint(matching ?? [])
+    setAddOperationalDate(selectedShift.operationalDate)
+    if (missing && missing !== addKind) {
+      setAddKind(missing)
+      applyRecommendedAddTime(selectedShift, missing)
+    } else if (missing) {
+      applyRecommendedAddTime(selectedShift, addKind)
+    } else {
+      setAddKind('clock_in')
+      setAddTime('')
+      setAddContext('Already paired. Correct the existing punch above, or verify a separate work segment.')
     }
   }
 
@@ -808,10 +966,10 @@ export function TimeMaintenanceWorkbench({
         </div>
         <div className="time-maintenance-heading__controls">
           <div className="time-review-range" aria-label="Time maintenance date range">
-            <label><span>From</span><input max={throughDate} onChange={(event) => setFromDate(event.target.value)} type="date" value={fromDate} /></label>
-            <label><span>Through</span><input min={fromDate} onChange={(event) => setThroughDate(event.target.value)} type="date" value={throughDate} /></label>
+            <label><span>From</span><input disabled={Boolean(focusedDay) || addMutation.isPending} max={throughDate} onChange={(event) => setFromDate(event.target.value)} type="date" value={fromDate} /></label>
+            <label><span>Through</span><input disabled={Boolean(focusedDay) || addMutation.isPending} min={fromDate} onChange={(event) => setThroughDate(event.target.value)} type="date" value={throughDate} /></label>
           </div>
-          {onClose ? <button className="secondary-button" onClick={onClose} type="button">Close details</button> : null}
+          {onClose ? <button className="secondary-button" disabled={addMutation.isPending || correctionMutation.isPending} onClick={onClose} type="button">Close details</button> : null}
         </div>
       </div>
 
@@ -884,15 +1042,20 @@ export function TimeMaintenanceWorkbench({
             </details>
           ) : null}
 
+          {correctionResult ? <div className="inline-success" role="status">{correctionResult}</div> : null}
+          {targetQuery.isError && outsideRange ? <div className="inline-alert" role="alert">Could not verify the selected workday. {targetQuery.error.message}</div> : null}
+          <TimecardTimeline
+            groups={dayGroups}
+            busy={addMutation.isPending || correctionMutation.isPending}
+            onCorrect={(event) => beginCorrection(event, 'adjust')}
+            onFill={prefillRelatedPunch}
+          />
           <div className="time-maintenance-tools">
             <label className="time-maintenance-filter">
               <span>Employee filter</span>
               <select
-                disabled={lockEmployeeFilter}
-                onChange={(event) => {
-                  setEmployeeId(event.target.value)
-                  if (event.target.value && addEmployeeId === '') setAddEmployeeId(event.target.value)
-                }}
+                disabled={lockEmployeeFilter || addMutation.isPending}
+                onChange={(event) => setEmployeeId(event.target.value)}
                 value={employeeId}
               >
                 {lockEmployeeFilter ? null : <option value="">All active employees</option>}
@@ -905,30 +1068,31 @@ export function TimeMaintenanceWorkbench({
 
             <form
               className="time-maintenance-add"
+              ref={addFormRef}
+              onChange={(event) => {
+                if (event.target instanceof HTMLSelectElement && event.target.name === 'addPunchOccurrence') {
+                  setAddOccurrence(event.target.value || undefined)
+                }
+                if (!addMutation.isPending && addMutation.isError) addMutation.reset()
+                setAddSuccessMessage(null)
+              }}
               onSubmit={(event) => {
                 event.preventDefault()
-                if (addMutation.isPending) return
+                if (!canAdd || savingPunch.current) return
+                savingPunch.current = true
                 setAddSuccessMessage(null)
                 addMutation.mutate(String(new FormData(event.currentTarget).get('addPunchOccurrence') ?? '') || undefined)
               }}
             >
               <div>
                 <p className="eyebrow">Add missing punch</p>
-                <h3>Supervisor-entered time event</h3>
+                <h3>{employees.find((employee) => employee.id === employeeId)?.displayName ?? 'Select an employee'} · {formatDateOnly(addOperationalDate)}</h3>
               </div>
               <label>
                 <span>Employee</span>
                 <select
-                  disabled={addMutation.isPending}
-                  onChange={(event) => {
-                    setAddEmployeeId(event.target.value)
-                    setAddShiftId(null)
-                    setAddLocationPostId(null)
-                    setAddManualLocation('')
-                    setAddUsesManualLocation(false)
-                    setAddContext(null)
-                    setAddOriginalInstant(undefined)
-                  }}
+                  disabled={lockEmployeeFilter || addMutation.isPending}
+                  onChange={(event) => setEmployeeId(event.target.value)}
                   required
                   value={addEmployeeId}
                 >
@@ -943,6 +1107,7 @@ export function TimeMaintenanceWorkbench({
                 <select disabled={addMutation.isPending} onChange={(event) => {
                   const nextKind = event.target.value as TimeEventKind
                   setAddKind(nextKind)
+                  setAddOccurrence(undefined)
                   setAddOriginalInstant(undefined)
                   const selectedShift = addShiftOptions.find((option) => option.shiftId === addShiftId)
                   if (!selectedShift) return
@@ -951,23 +1116,23 @@ export function TimeMaintenanceWorkbench({
                   {Object.entries(actionLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
                 </select>
               </label>
-              <label><span>Punch date</span><input disabled={addMutation.isPending} onChange={(event) => { setAddDate(event.target.value); setAddOriginalInstant(undefined) }} required type="date" value={addDate} /></label>
-              <label><span>Time / Mountain</span><input disabled={addMutation.isPending} onChange={(event) => { setAddTime(event.target.value); setAddOriginalInstant(undefined) }} required type="time" value={addTime} /></label>
+              <label><span>Punch date</span><input disabled={addMutation.isPending} onChange={(event) => { setAddDate(event.target.value); setAddOriginalInstant(undefined); setAddOccurrence(undefined) }} required type="date" value={addDate} /></label>
+              <label><span>Time / Mountain</span><input disabled={addMutation.isPending} onChange={(event) => { setAddTime(event.target.value); setAddOriginalInstant(undefined); setAddOccurrence(undefined) }} required type="time" value={addTime} /></label>
               <ZonedTimeOccurrenceChoice disabled={addMutation.isPending} label="Punch time" name="addPunch" originalInstant={addOriginalInstant} originalTimeZone={OPERATIONAL_TIME_ZONE} showError={false} timeZone={OPERATIONAL_TIME_ZONE} value={`${addDate}T${addTime}`} />
               <div className="time-maintenance-add__site-post">
                 <div className="time-maintenance-workday">
                   <label htmlFor="time-maintenance-workday">Workday</label>
                   <div className="time-maintenance-workday__controls">
-                    <button aria-label="Previous workday" className="secondary-button secondary-button--small" disabled={addMutation.isPending} onClick={() => moveAddWorkday(-1)} type="button">Previous</button>
+                    <button aria-label="Previous workday" className="secondary-button secondary-button--small" disabled={Boolean(focusedDay) || addMutation.isPending} onClick={() => moveAddWorkday(-1)} type="button">Previous</button>
                     <input
                       id="time-maintenance-workday"
-                      disabled={addMutation.isPending}
+                      disabled={Boolean(focusedDay) || addMutation.isPending}
                       onChange={(event) => chooseAddWorkday(event.target.value)}
                       required
                       type="date"
                       value={addOperationalDate}
                     />
-                    <button aria-label="Next workday" className="secondary-button secondary-button--small" disabled={addMutation.isPending} onClick={() => moveAddWorkday(1)} type="button">Next</button>
+                    <button aria-label="Next workday" className="secondary-button secondary-button--small" disabled={Boolean(focusedDay) || addMutation.isPending} onClick={() => moveAddWorkday(1)} type="button">Next</button>
                   </div>
                   <small>
                     {addShiftId
@@ -978,7 +1143,7 @@ export function TimeMaintenanceWorkbench({
                 <label>
                   <span>Site/Post</span>
                   <select
-                    disabled={addMutation.isPending || !addEmployeeId || addShiftOptionsQuery.isPending || locationOptionsQuery.isPending}
+                    disabled={Boolean(focusRequest?.shiftId) || addMutation.isPending || !addEmployeeId || addShiftOptionsQuery.isPending || locationOptionsQuery.isPending}
                     onChange={(event) => {
                       const value = event.target.value
                       const useManualLocation = value === MANUAL_SITE_POST_OPTION
@@ -990,9 +1155,9 @@ export function TimeMaintenanceWorkbench({
                       if (!useManualLocation) setAddManualLocation('')
                       setAddContext(null)
                       setAddOriginalInstant(undefined)
+                      setAddOccurrence(undefined)
                       if (selectedShift) {
-                        setAddOperationalDate(selectedShift.operationalDate)
-                        applyRecommendedAddTime(selectedShift, addKind)
+                        chooseScheduledShift(selectedShift)
                       }
                     }}
                     required
@@ -1048,6 +1213,11 @@ export function TimeMaintenanceWorkbench({
                 {addShiftOptionsQuery.isError ? <small className="field-error">{addShiftOptionsQuery.error.message}</small> : null}
                 {locationOptionsQuery.isError ? <small className="field-error">{locationOptionsQuery.error.message}</small> : null}
               </div>
+              <TimecardChangePreview
+                title={addShift ? `Scheduled · ${formatTime(addShift.startsAt)} – ${formatTime(addShift.endsAt)}` : 'Proposed punch · Mountain time'}
+                preview={addPreview}
+                error={addError}
+              />
               <label className="time-maintenance-add__reason">
                 <span>Reason</span>
                 <textarea
@@ -1066,7 +1236,7 @@ export function TimeMaintenanceWorkbench({
                   <strong>{addContext}</strong>
                   <button
                     className="text-button"
-                    disabled={addMutation.isPending}
+                    disabled={Boolean(focusRequest?.shiftId) || addMutation.isPending}
                     onClick={() => {
                       setAddShiftId(null)
                       setAddManualLocation('')
@@ -1089,9 +1259,9 @@ export function TimeMaintenanceWorkbench({
           {addSuccessMessage ? (
             <div className="inline-success time-maintenance-entry-success" role="status">
               <span>{addSuccessMessage}</span>
-              <button className="secondary-button secondary-button--small" onClick={() => moveAddWorkday(1)} type="button">
+              {!focusedDay ? <button className="secondary-button secondary-button--small" onClick={() => moveAddWorkday(1)} type="button">
                 Add next workday
-              </button>
+              </button> : null}
             </div>
           ) : null}
           {addMutation.isError ? <div className="inline-alert" role="alert">{addMutation.error.message}</div> : null}
@@ -1106,14 +1276,32 @@ export function TimeMaintenanceWorkbench({
             >
               <form
                 className="time-correction-editor time-correction-editor--modal"
+                inert={correctionMutation.isPending}
+                onChange={(event) => {
+                  const field = event.target
+                  if (field instanceof HTMLSelectElement && field.name === 'correctedPunchOccurrence') {
+                    setCorrectionOccurrence(field.value || undefined)
+                  }
+                  if (!(field instanceof HTMLInputElement && field.type === 'checkbox')) setConfirmedChange(false)
+                  if (!correctionMutation.isPending && correctionMutation.isError) correctionMutation.reset()
+                }}
                 onSubmit={(event) => {
                   event.preventDefault()
-                  if (correctionMutation.isPending) return
+                  if (!canCorrect || savingPunch.current) return
+                  savingPunch.current = true
                   correctionMutation.mutate(String(new FormData(event.currentTarget).get('correctedPunchOccurrence') ?? '') || undefined)
                 }}
               >
-              <div className="time-correction-editor__mode" role="radiogroup" aria-label="Correction type">
+              {selectedEvent.voided ? (
+              <div className="time-correction-editor__guidance">Restore creates one replacement on the original assigned shift. The void stays in the audit history. Verify the actual time and check for an existing replacement.</div>
+              ) : <div className="time-correction-editor__mode" role="radiogroup" aria-label="Correction type">
                 <label><input checked={correctionMode === 'adjust'} onChange={() => setCorrectionMode('adjust')} type="radio" /> Change punch</label>
+                <label><input checked={correctionMode === 'move'} onChange={() => {
+                  setCorrectionMode('move')
+                  setCorrectionShiftId('')
+                  setMoveDay(selectedEvent.operationalDate)
+                  setCorrectionKind(selectedEvent.kind)
+                }} type="radio" /> Move to assigned shift</label>
                 <label><input checked={correctionMode === 'site_post'} onChange={() => {
                   setCorrectionMode('site_post')
                   setCorrectionShiftId(selectedEvent.shiftId ?? '')
@@ -1127,17 +1315,43 @@ export function TimeMaintenanceWorkbench({
                   setCorrectionPayrollCategory(selectedEvent.payrollCategory)
                 }} type="radio" /> Payroll category</label>
                 <label><input checked={correctionMode === 'void'} onChange={() => setCorrectionMode('void')} type="radio" /> Void duplicate/accidental</label>
-              </div>
-              {correctionMode === 'adjust' ? (
+              </div>}
+              {correctionMode === 'move' ? (
+                <div className="time-correction-editor__fields">
+                  <label>
+                    <span>Destination workday</span>
+                    <input type="date" required disabled={correctionMutation.isPending} value={moveDay} onChange={(event) => {
+                      setMoveDay(event.target.value)
+                      setCorrectionShiftId('')
+                    }} />
+                  </label>
+                  <label className="time-correction-editor__field--wide">
+                    <span>Assigned destination shift</span>
+                    <select required value={correctionShiftId} disabled={shiftOptionsQuery.isPending || correctionMutation.isPending} onChange={(event) => setCorrectionShiftId(event.target.value)}>
+                      <option value="">Select the verified assignment</option>
+                      {moveChoices.map((shift) => (
+                        <option key={shift.shiftId} value={shift.shiftId}>
+                          {sitePostOptionTitle(shift)} · {formatTime(shift.startsAt)} – {formatTime(shift.endsAt)}
+                        </option>
+                      ))}
+                    </select>
+                    {shiftOptionsQuery.isError ? <small className="field-error">{shiftOptionsQuery.error.message}</small> : null}
+                    {shiftOptionsQuery.isSuccess && moveChoices.length === 0 ? <small>No other published assignments for this workday. Check the destination date.</small> : null}
+                    <small>Displayed Site/Post: {selectedEvent.locationName}. Only this punch moves, keeping its type. Verify the actual date and time below.</small>
+                    {ownedShiftId !== selectedEvent.shiftId ? <small>This label differs from the workday assignment. Moving the punch updates its actual shift.</small> : null}
+                  </label>
+                </div>
+              ) : null}
+              {timedCorrection ? (
                 <div className="time-correction-editor__fields">
                   <label className="time-correction-editor__field--wide">
                     <span>Punch type</span>
-                    <select disabled={correctionMutation.isPending} onChange={(event) => setCorrectionKind(event.target.value as TimeEventKind)} value={correctionKind}>
+                    <select disabled={correctionMode !== 'adjust' || correctionMutation.isPending} onChange={(event) => setCorrectionKind(event.target.value as TimeEventKind)} value={correctionKind}>
                       {Object.entries(actionLabels).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
                     </select>
                   </label>
-                  <label><span>New date</span><input disabled={correctionMutation.isPending} onChange={(event) => setCorrectionDate(event.target.value)} required type="date" value={correctionDate} /></label>
-                  <label><span>New time / Mountain</span><input disabled={correctionMutation.isPending} onChange={(event) => setCorrectionTime(event.target.value)} required type="time" value={correctionTime} /></label>
+                  <label><span>New date</span><input disabled={correctionMutation.isPending} onChange={(event) => { setCorrectionDate(event.target.value); setCorrectionOccurrence(undefined) }} required type="date" value={correctionDate} /></label>
+                  <label><span>New time / Mountain</span><input disabled={correctionMutation.isPending} onChange={(event) => { setCorrectionTime(event.target.value); setCorrectionOccurrence(undefined) }} required type="time" value={correctionTime} /></label>
                   <ZonedTimeOccurrenceChoice disabled={correctionMutation.isPending} label="Corrected punch" name="correctedPunch" originalInstant={selectedEvent.effectiveAt} originalTimeZone={OPERATIONAL_TIME_ZONE} showError={false} timeZone={OPERATIONAL_TIME_ZONE} value={`${correctionDate}T${correctionTime}`} />
                 </div>
               ) : null}
@@ -1147,6 +1361,7 @@ export function TimeMaintenanceWorkbench({
               {correctionMode === 'site_post' ? (
                 <label className="time-correction-editor__location">
                   <span>Correct Site/Post</span>
+                  <small>Change the Site/Post label for this work. To transfer a single punch, use Move to assigned shift.</small>
                   <select
                     disabled={shiftOptionsQuery.isPending || locationOptionsQuery.isPending}
                     onChange={(event) => setCorrectionShiftId(event.target.value)}
@@ -1221,10 +1436,19 @@ export function TimeMaintenanceWorkbench({
                   </small>
                 </label>
               ) : null}
+              <TimecardChangePreview
+                title={destination
+                  ? `${destination.locationName} · ${formatTime(destination.startsAt)} – ${formatTime(destination.endsAt)}`
+                  : correctionMode === 'move' ? 'Destination shift · Mountain time' : 'Timecard preview · Mountain time'}
+                original={selectedEvent}
+                preview={correctionPreview}
+                error={eventChanged ? 'This record changed while open. Close and review the refreshed timecard.' : repairError ?? (timedCorrection ? correctionInstant.error : null)}
+              />
               <label className="time-maintenance-add__reason">
                 <span>Reason</span>
                 <textarea
                   maxLength={700}
+                  minLength={needsConfirmation || correctionMode === 'payroll_category' ? 8 : 1}
                   onChange={(event) => setCorrectionReason(event.target.value)}
                   placeholder={correctionMode === 'void' ? 'Explain why this punch is a duplicate or accidental entry.' : 'Explain why this punch is being corrected.'}
                   required
@@ -1232,11 +1456,15 @@ export function TimeMaintenanceWorkbench({
                   value={correctionReason}
                 />
               </label>
+              {needsConfirmation ? <label className="timecard-confirm">
+                <input checked={confirmedChange} disabled={correctionMutation.isPending} type="checkbox" required onChange={(event) => setConfirmedChange(event.target.checked)} />
+                I verified this {correctionMode === 'move' ? 'transfer' : correctionMode} against the employee’s timecard and documented why (8–700 characters).
+              </label> : null}
               {correctionMutation.isError ? <div className="inline-alert time-correction-editor__error" role="alert">{correctionMutation.error.message}</div> : null}
               <div className="time-correction-editor__actions">
-                <button className="secondary-button" onClick={() => setSelectedEvent(null)} type="button">Cancel</button>
+                <button className="secondary-button" disabled={correctionMutation.isPending} onClick={() => setSelectedEvent(null)} type="button">Cancel</button>
                 <button className={correctionMode === 'void' ? 'danger-primary' : 'primary-action'} disabled={!canCorrect} type="submit">
-                  {correctionMutation.isPending ? 'Saving...' : correctionMode === 'void' ? 'Void punch' : correctionMode === 'site_post' ? 'Save Site/Post' : correctionMode === 'work_type' ? 'Save work type' : correctionMode === 'payroll_category' ? 'Save payroll category' : 'Save corrected punch'}
+                  {correctionMutation.isPending ? 'Saving...' : correctionMode === 'void' ? 'Void punch' : correctionMode === 'move' ? 'Move punch' : correctionMode === 'restore' ? 'Restore punch' : correctionMode === 'site_post' ? 'Save Site/Post' : correctionMode === 'work_type' ? 'Save work type' : correctionMode === 'payroll_category' ? 'Save payroll category' : 'Save corrected punch'}
                 </button>
               </div>
               </form>
@@ -1321,10 +1549,7 @@ export function TimeMaintenanceWorkbench({
                             <td>
                               <button
                                 className="secondary-button secondary-button--small"
-                                onClick={() => {
-                                  setEmployeeId(row.employeeId)
-                                  setAddEmployeeId(row.employeeId)
-                                }}
+                                onClick={() => setEmployeeId(row.employeeId)}
                                 type="button"
                               >
                                 View details
@@ -1379,11 +1604,13 @@ export function TimeMaintenanceWorkbench({
                       </td>
                       <td>
                         <div className="time-maintenance-actions">
-                          <button className="secondary-button secondary-button--small" disabled={event.voided || addMutation.isPending} onClick={() => prefillRelatedPunch(event)} type="button">
-                            Add punch
-                          </button>
-                          <button className="secondary-button secondary-button--small" disabled={event.voided} onClick={() => beginCorrection(event, 'adjust')} type="button">
-                            <Pencil aria-hidden="true" size={15} /> Correct punch
+                          {!event.voided && !focusedDay && event.operationalDate !== addOperationalDate ? (
+                            <button className="secondary-button secondary-button--small" disabled={addMutation.isPending} onClick={() => chooseAddWorkday(event.operationalDate)} type="button">
+                              View workday
+                            </button>
+                          ) : null}
+                          <button className="secondary-button secondary-button--small" disabled={addMutation.isPending} onClick={() => beginCorrection(event, event.voided ? 'restore' : 'adjust')} type="button">
+                            <Pencil aria-hidden="true" size={15} /> {event.voided ? 'Restore punch' : 'Correct punch'}
                           </button>
                         </div>
                       </td>

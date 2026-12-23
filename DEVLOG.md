@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/23/2026 - Timecard corrections and exception reconciliation
+
+- TKT-000042: Review the actual employee and workday before editing. Preserve overnight and revision ownership, refuse duplicate or stale decisions, and keep restores and reassignment auditable. See [release checks and rollback](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_TIMECARD_RECONCILIATION.md).
+
 ## 12/23/2026 - HR Manager scheduling and approved time off
 
 - Manage approved time off from the employee week, shift editors and coverage review. Keep the original approval and a required reason; assignment and publication stay separate. See [scope, checks and rollback](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_HR_SCHEDULER.md).

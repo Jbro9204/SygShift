@@ -35,7 +35,8 @@ import {
   reconciliationNeedsCorrection,
 } from './dailyAttendanceReview'
 import { formatUsDateKey } from './timeRules'
-import { canManageAttendanceReview, canViewAttendanceReview } from './timePermissions'
+import { canManageAttendanceReview, canManageTime, canViewAttendanceReview } from './timePermissions'
+import { reviewPath, useReviewScope } from './reviewScope'
 import { TimeReviewQueueNavigation } from './TimeReviewQueueNavigation'
 import {
   TimeAlertCard,
@@ -65,12 +66,11 @@ function varianceLabel(minutes: number): string {
 
 export function DailyAttendanceReviewPage() {
   const queryClient = useQueryClient()
-  const initialPeriod = recentAttendanceReviewPeriod()
-  const [fromDate, setFromDate] = useState(initialPeriod.fromDate)
-  const [throughDate, setThroughDate] = useState(initialPeriod.throughDate)
+  const { fromDate, throughDate, focusedEmployeeId, validPeriod, setPeriod, updateScope } = useReviewScope(recentAttendanceReviewPeriod(), 31)
   const [filter, setFilter] = useState<ReviewFilter>('unresolved')
-  const [selectedRow, setSelectedRow] = useState<AttendanceReconciliationRow | null>(null)
-  const [correctionEmployeeId, setCorrectionEmployeeId] = useState<string | null>(null)
+  const [selection, setSelection] = useState<AttendanceReconciliationRow | null>(null)
+  const [correction, setCorrection] = useState<TimeMaintenanceFocusRequest | null>(null)
+  const [receipt, setReceipt] = useState('')
   const [decisionAction, setDecisionAction] = useState<AttendanceReconciliationAction>('approved_variance')
   const [clientCreditStatus, setClientCreditStatus] = useState<AttendanceClientCreditStatus>('not_required')
   const [decisionReason, setDecisionReason] = useState('')
@@ -82,10 +82,11 @@ export function DailyAttendanceReviewPage() {
   })
   const viewAllowed = canViewAttendanceReview(sessionQuery.data)
   const manageAllowed = canManageAttendanceReview(sessionQuery.data)
+  const correctAllowed = canManageTime(sessionQuery.data)
   const reviewQueueAllowed = canAccessRoute('/time/review', sessionQuery.data)
   const dailyReviewAllowed = canAccessRoute('/time/daily-review', sessionQuery.data)
   const reviewQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && viewAllowed,
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && viewAllowed && validPeriod,
     queryFn: () => getDailyAttendanceReview({ fromDate, includeResolved: true, throughDate }),
     queryKey: ['daily-attendance-review', fromDate, throughDate],
     refetchInterval: 60_000,
@@ -93,6 +94,7 @@ export function DailyAttendanceReviewPage() {
   const decisionMutation = useMutation({
     mutationFn: resolveDailyAttendanceReview,
     onSuccess: async () => {
+      setReceipt('Attendance decision saved. This does not change punches or clear payroll blockers.')
       closeModal()
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['daily-attendance-review'] }),
@@ -104,7 +106,12 @@ export function DailyAttendanceReviewPage() {
     },
   })
 
-  const rows = reviewQuery.data?.rows ?? []
+  const rows = (reviewQuery.data?.rows ?? []).filter((row) => !focusedEmployeeId ||
+    [...row.scheduledEmployees, ...row.actualEmployees, ...row.callOffs].some((person) => person.employeeId === focusedEmployeeId))
+  // Keep an in-flight editor mounted through its own cache refresh, but never reuse a stale decision.
+  const selectedRow = correction ? selection : !reviewQuery.isError && rows.find((row) =>
+    row.shiftId === selection?.shiftId && row.occurrenceFingerprint === selection.occurrenceFingerprint
+    && row.reviewStatus === selection.reviewStatus && row.resolution?.resolvedAt === selection.resolution?.resolvedAt)
   const visibleRows = rows.filter((row) => {
     if (filter === 'all') return true
     if (filter === 'resolved') return row.reviewStatus !== 'unresolved'
@@ -117,8 +124,9 @@ export function DailyAttendanceReviewPage() {
 
   function openReview(row: AttendanceReconciliationRow) {
     const action = row.reviewStatus === 'unresolved' ? recommendedAttendanceAction(row) : 'reopened'
-    setSelectedRow(row)
-    setCorrectionEmployeeId(null)
+    setSelection(row)
+    setReceipt('')
+    setCorrection(null)
     setDecisionAction(action)
     setClientCreditStatus(recommendedClientCreditStatus(action))
     setDecisionReason('')
@@ -126,8 +134,8 @@ export function DailyAttendanceReviewPage() {
   }
 
   function closeModal() {
-    setSelectedRow(null)
-    setCorrectionEmployeeId(null)
+    setSelection(null)
+    setCorrection(null)
     setDecisionReason('')
     decisionMutation.reset()
   }
@@ -138,12 +146,9 @@ export function DailyAttendanceReviewPage() {
   }
 
   function startCorrection(employeeId: string) {
-    setCorrectionEmployeeId(employeeId)
-  }
-
-  async function finishCorrection() {
-    setCorrectionEmployeeId(null)
-    await queryClient.invalidateQueries({ queryKey: ['daily-attendance-review'] })
+    if (!selectedRow || !correctAllowed) return
+    setCorrection({ employeeId, fromDate: selectedRow.operationalDate, throughDate: selectedRow.operationalDate,
+      shiftId: selectedRow.shiftId, requestId: Date.now() })
   }
 
   if (!isSupabaseConfigured) {
@@ -181,13 +186,16 @@ export function DailyAttendanceReviewPage() {
   return (
     <main className="page page--sygshift-time">
       <TimePageHeader
-        actions={reviewQueueAllowed ? <Link className="time-button time-button--secondary" to="/time/review"><AlertTriangle aria-hidden="true" size={18} /><span>Exceptions</span></Link> : undefined}
+        actions={reviewQueueAllowed && validPeriod ? <Link className="time-button time-button--secondary" to={reviewPath('/time/review', { fromDate, throughDate }, focusedEmployeeId)}><AlertTriangle aria-hidden="true" size={18} /><span>Exceptions</span></Link> : undefined}
         eyebrow="Review Queue"
         summary="Compare the published plan with SygShift punches and call-off records without rewriting schedule history or deleting valid time."
         title="Daily Attendance Review"
       />
 
-      <TimeReviewQueueNavigation canAccessDailyReview={dailyReviewAllowed} canAccessExceptions={reviewQueueAllowed} />
+      <TimeReviewQueueNavigation canAccessDailyReview={dailyReviewAllowed} canAccessExceptions={reviewQueueAllowed} period={validPeriod ? { fromDate, throughDate } : undefined} />
+
+      {receipt ? <p role="status">{receipt}</p> : null}
+      {selection && !selectedRow && !decisionMutation.isPending ? <p role="status">The shift changed. Reopen the latest finding if it still needs review.</p> : null}
 
       <TimeAlertCard icon={ClipboardCheck} title="The published schedule remains unchanged" tone="neutral">
         <p>Review decisions document what actually happened. A two-hour grace period prevents a shift from appearing before normal clock-out cleanup is complete.</p>
@@ -200,8 +208,8 @@ export function DailyAttendanceReviewPage() {
           title="Choose the days to reconcile"
         />
         <div className="time-team-controls__grid">
-          <label><span>From</span><input max={throughDate} onChange={(event) => setFromDate(event.target.value)} type="date" value={fromDate} /></label>
-          <label><span>Through</span><input min={fromDate} onChange={(event) => setThroughDate(event.target.value)} type="date" value={throughDate} /></label>
+          <label><span>From</span><input max={throughDate} onChange={(event) => setPeriod({ fromDate: event.target.value, throughDate })} type="date" value={fromDate} /></label>
+          <label><span>Through</span><input min={fromDate} onChange={(event) => setPeriod({ fromDate, throughDate: event.target.value })} type="date" value={throughDate} /></label>
           <label>
             <span>Status</span>
             <select onChange={(event) => setFilter(event.target.value as ReviewFilter)} value={filter}>
@@ -210,6 +218,7 @@ export function DailyAttendanceReviewPage() {
               <option value="all">All findings</option>
             </select>
           </label>
+          {focusedEmployeeId ? <TimeButton onClick={() => updateScope({ employee: null })}>Show shifts for all employees</TimeButton> : null}
         </div>
       </section>
 
@@ -226,7 +235,7 @@ export function DailyAttendanceReviewPage() {
           summary="Open a shift to see its planned employees, actual workers, paid segments, unpaid gaps, call-offs, and the rule that placed it here."
           title="Schedule and time discrepancies"
         />
-        {reviewQuery.isPending ? (
+        {!validPeriod ? <p role="alert">Choose a valid date range of up to 32 days.</p> : reviewQuery.isPending ? (
           <DataStatePanel icon={Timer} title="Comparing ended shifts"><p>Building the review queue from current schedule and time records.</p></DataStatePanel>
         ) : reviewQuery.isError ? (
           <DataStatePanel icon={ShieldAlert} title="Daily review could not be loaded" tone="error"><p>{reviewQuery.error.message}</p></DataStatePanel>
@@ -267,20 +276,21 @@ export function DailyAttendanceReviewPage() {
           className="modal-dialog--wide modal-dialog--attendance-review"
           description={`${formatUsDateKey(selectedRow.operationalDate)} · ${locationLabel(selectedRow)}`}
           onClose={closeModal}
-          title={correctionEmployeeId ? 'Correct employee time' : 'Review scheduled shift outcome'}
+          title={correction ? 'Correct employee time' : 'Review scheduled shift outcome'}
         >
-          {correctionEmployeeId ? (
+          {correction && correctAllowed ? (
             <div className="time-maintenance-modal-body">
               <TimeMaintenanceWorkbench
                 defaultDate={selectedRow.operationalDate}
                 defaultPeriod={{ fromDate: selectedRow.operationalDate, throughDate: selectedRow.operationalDate }}
-                focusRequest={{ employeeId: correctionEmployeeId, fromDate: selectedRow.operationalDate, requestId: Date.now(), throughDate: selectedRow.operationalDate } satisfies TimeMaintenanceFocusRequest}
+                focusRequest={correction}
                 headingEyebrow="Attendance reconciliation"
-                headingSummary="Correct missing or inaccurate punches while preserving the original audit trail."
+                headingSummary="Check the existing punches before adding a missing one. A corrected shift may still need a separate attendance decision."
                 headingTitle="Work this employee's time"
-                initialEmployeeId={correctionEmployeeId}
+                initialEmployeeId={correction.employeeId}
                 lockEmployeeFilter
-                onClose={() => void finishCorrection()}
+                onClose={() => setCorrection(null)}
+                onSaved={(message) => { closeModal(); setReceipt(message) }}
               />
             </div>
           ) : (
@@ -294,7 +304,7 @@ export function DailyAttendanceReviewPage() {
 
               {reconciliationNeedsCorrection(selectedRow) ? (
                 <TimeAlertCard icon={ShieldAlert} title="A hard payroll blocker still requires a time correction" tone="danger">
-                  <p>An attendance decision documents the operational outcome, but it cannot bypass an incomplete or impossible punch sequence. Correct the affected employee's time below.</p>
+                  <p>An attendance decision documents the outcome, but it cannot bypass an incomplete or impossible punch sequence. {correctAllowed ? 'Check the affected employee’s punches below.' : 'Ask an authorized time manager to check the punches.'}</p>
                 </TimeAlertCard>
               ) : null}
 
@@ -313,7 +323,7 @@ export function DailyAttendanceReviewPage() {
                         <span>{rowHours(employee.paidMinutes)} worked · {rowHours(employee.unpaidGapMinutes)} unpaid gaps</span>
                         <small>{employee.segmentCount} work segment{employee.segmentCount === 1 ? '' : 's'} · {employee.sequenceComplete ? 'Complete sequence' : 'Incomplete sequence'}</small>
                       </div>
-                      {manageAllowed ? <TimeButton onClick={() => startCorrection(employee.employeeId)} variant="secondary">Correct time</TimeButton> : null}
+                      {correctAllowed ? <TimeButton onClick={() => startCorrection(employee.employeeId)} variant="secondary">Correct time</TimeButton> : null}
                       <div className="attendance-review-worker__segments">
                         {employee.workedSegments.map((segment) => (
                           <span key={segment.segmentNumber}>Segment {segment.segmentNumber}: {formatOperationalDateTime(segment.startsAt, { timeZone: selectedRow.timeZone })} – {segment.endsAt ? formatOperationalDateTime(segment.endsAt, { timeZone: selectedRow.timeZone }) : 'Open'} ({rowHours(segment.paidMinutes)})</span>
@@ -324,7 +334,7 @@ export function DailyAttendanceReviewPage() {
                       </div>
                     </article>
                   ))}
-                  {manageAllowed ? selectedRow.scheduledEmployees.filter((employee) => !selectedRow.actualEmployees.some((actual) => actual.employeeId === employee.employeeId)).map((employee) => (
+                  {correctAllowed ? selectedRow.scheduledEmployees.filter((employee) => !selectedRow.actualEmployees.some((actual) => actual.employeeId === employee.employeeId)).map((employee) => (
                     <TimeButton key={employee.employeeId} onClick={() => startCorrection(employee.employeeId)} variant="secondary">Add or correct {employee.employeeName}'s time</TimeButton>
                   )) : null}
                 </section>

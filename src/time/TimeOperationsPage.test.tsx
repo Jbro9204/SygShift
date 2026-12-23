@@ -119,6 +119,7 @@ describe('Time Operations unified request queue', () => {
     const reviewLinks = screen.getAllByRole('link', { name: 'Review' })
     expect(reviewLinks).toHaveLength(1)
     expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('show=pending_correction'))
+    expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('from=2026-09-06&through=2026-09-08'))
     expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('employee=f62ca89e-66fb-4d7c-bdf3-922d3b4e04a9'))
   })
 

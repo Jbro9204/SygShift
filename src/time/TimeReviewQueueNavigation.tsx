@@ -1,5 +1,6 @@
 import { NavLink, useLocation, useSearchParams } from 'react-router-dom'
 import { ClipboardCheck, FileClock, ListChecks } from 'lucide-react'
+import { reviewPath } from './reviewScope'
 
 const reviewDestinations = [
   {
@@ -25,9 +26,11 @@ const reviewDestinations = [
 export function TimeReviewQueueNavigation({
   canAccessDailyReview,
   canAccessExceptions,
+  period,
 }: {
   canAccessDailyReview: boolean
   canAccessExceptions: boolean
+  period?: { fromDate: string; throughDate: string }
 }) {
   const location = useLocation()
   const [searchParams] = useSearchParams()
@@ -50,7 +53,7 @@ export function TimeReviewQueueNavigation({
           <NavLink
             className={active ? 'time-review-queue-navigation__item is-active' : 'time-review-queue-navigation__item'}
             key={destination.label}
-            to={destination.path}
+            to={period ? reviewPath(destination.path, period, searchParams.get('employee')) : destination.path}
           >
             <Icon aria-hidden="true" size={19} />
             <span>

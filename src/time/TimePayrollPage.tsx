@@ -993,6 +993,7 @@ export function TimePayrollPage() {
   const [exportNote, setExportNote] = useState('')
   const [focusRequest, setFocusRequest] = useState<TimeMaintenanceFocusRequest | null>(null)
   const [selectedBlockerRow, setSelectedBlockerRow] = useState<TimekeepingReviewRow | null>(null)
+  const [timecardReceipt, setTimecardReceipt] = useState('')
   const [selectedCorrection, setSelectedCorrection] = useState<PendingCorrection | null>(null)
   const [correctionNote, setCorrectionNote] = useState('')
   const [payrollAssignmentWeek, setPayrollAssignmentWeek] = useState('')
@@ -1248,6 +1249,7 @@ export function TimePayrollPage() {
   }
 
   function setPeriod(period: Pick<TimePeriod, 'fromDate' | 'throughDate'>, touched = true) {
+    setTimecardReceipt('')
     setFromDate(period.fromDate)
     setThroughDate(period.throughDate)
     setRangeTouched(touched)
@@ -1255,12 +1257,14 @@ export function TimePayrollPage() {
   }
 
   function openRowBlocker(row: TimekeepingReviewRow) {
+    setTimecardReceipt('')
     setSelectedBlockerRow(row)
     setPayrollAssignmentWeek(row.payrollBatchWeekStartsOn ?? '')
     setPayrollAssignmentReason('')
     setFocusRequest({
       employeeId: row.employeeId,
       fromDate: row.operationalDate,
+      shiftId: row.shiftId,
       requestId: Date.now(),
       throughDate: row.operationalDate,
     })
@@ -1328,6 +1332,7 @@ export function TimePayrollPage() {
         title={workspaceHeading[activeSection].title}
       />
       <PayrollWorkspaceNavigation activeSection={activeSection} search={workspaceSearch} showRules={rulesAllowed} />
+      {timecardReceipt ? <div className="inline-success" role="status">{timecardReceipt}</div> : null}
 
       {rulesQuery.isError ? (
         <TimeAlertCard icon={AlertTriangle} title="Payroll rules could not be loaded" tone="warning">
@@ -1623,6 +1628,10 @@ export function TimePayrollPage() {
               initialEmployeeId={selectedBlockerRow.employeeId}
               lockEmployeeFilter
               onClose={closeRowBlocker}
+              onSaved={(message) => {
+                closeRowBlocker()
+                setTimecardReceipt(message)
+              }}
               headingEyebrow="Payroll blocker"
               headingSummary="Add a missing punch, correct the time, void a mistake, or update the Site/Post without leaving payroll review."
               headingTitle="Correct this time record"

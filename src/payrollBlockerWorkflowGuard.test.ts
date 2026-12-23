@@ -13,6 +13,9 @@ describe('actionable payroll blocker workflow guardrails', () => {
     expect(payrollSource).toContain('<TimeMaintenanceWorkbench')
     expect(payrollSource).toContain('initialEmployeeId={selectedBlockerRow.employeeId}')
     expect(payrollSource).toContain('lockEmployeeFilter')
+    expect(payrollSource).toContain('shiftId: row.shiftId,')
+    expect(payrollSource).toMatch(/onSaved=\{\(message\) => \{\s*closeRowBlocker\(\)\s*setTimecardReceipt\(message\)/)
+    expect(payrollSource).toContain('role="status">{timecardReceipt}')
     expect(payrollSource).toContain('defaultPeriod={{ fromDate: selectedBlockerRow.operationalDate, throughDate: selectedBlockerRow.operationalDate }}')
   })
 
