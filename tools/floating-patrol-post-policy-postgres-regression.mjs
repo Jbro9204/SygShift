@@ -36,6 +36,7 @@ const sql = [
   migration('20261222012619_floating_patrol_hit_counts.sql'),
   read('tests/floating_patrol_hit_counts_postflight.sql'),
   migration('20261223014500_floating_patrol_bounded_lineage.sql'),
+  migration('20261223020500_floating_patrol_single_row_plans.sql'),
   read('tests/floating_patrol_post_policy_checks.sql'),
   read('tests/floating_patrol_hit_counts_checks.sql'),
   read('tests/floating_patrol_bounded_lineage_checks.sql'),

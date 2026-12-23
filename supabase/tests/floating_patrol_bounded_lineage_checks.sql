@@ -49,6 +49,14 @@ analyze private.schedule_shift_revision_links;
 analyze private.floating_patrol_scope_approvals;
 analyze private.floating_patrol_scope_properties;
 
+-- A 1000 x 1000 default estimate can trigger per-shift JIT compilation
+-- on installations with LLVM. Keep the estimate consistent across builds.
+insert into results values ('lineage-one-row-plans',(
+  select count(*)=3 and bool_and(p.prorows=1 and p.proretset) from pg_proc p where p.oid in (
+    'private.floating_patrol_shift_v1(uuid,uuid)'::regprocedure,
+    'private.floating_patrol_post_assignment_v1(uuid,timestamptz,boolean)'::regprocedure,
+    'private.floating_patrol_scope_state_v1(uuid,uuid)'::regprocedure)));
+
 -- Time both real service paths, not the setup. A slow ancestor lookup must
 -- fail the native release gate even if it would eventually return correct IDs.
 set local fixture.role = 'service_role';

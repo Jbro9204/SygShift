@@ -1,13 +1,13 @@
 {
   "formatVersion": 2,
-  "capturedAt": "2026-12-23T01:41:42.641Z",
-  "ledgerSha256": "5d2945ecfb878f874facc110c2bdb9520aa2761ea421ad990bb7f40002f5ac7b",
+  "capturedAt": "2026-12-23T02:03:55.850Z",
+  "ledgerSha256": "f95ad16183c8342c1f0fdac9419b4cdaa1f14091361c50fbc820cd930ecdf90f",
   "purpose": "Read-only cross-repository ownership and source-recovery evidence; does not authorize replay or rewrite migration history.",
   "identityAuthority": "SygShift owns the shared workforce identity boundary; Sygilant owns client identities and its application objects.",
   "checksumNote": "Exact statement-array checksums preserve NULL versus empty arrays. Whole-file source and ordered ledger statements have different envelopes. A matching name or version does not prove SQL equivalence.",
   "summary": {
-    "appliedMigrations": 563,
-    "sygshiftSources": 446,
+    "appliedMigrations": 564,
+    "sygshiftSources": 447,
     "sygilantSources": 249,
     "nameVersionDifferences": 20,
     "missingSources": 3,
@@ -14110,6 +14110,31 @@
       "orderedStatementsSha256": "1b0fa15af573d807134309eda2a86cd48e4a12b654cd8c9e46ff53f903d92576",
       "recoveryStatus": "captured-exact-statement-array",
       "replayAuthorization": "none-no-bulk-push"
+    },
+    {
+      "version": "20261223020500",
+      "name": "floating_patrol_single_row_plans",
+      "owner": "SygShift",
+      "sourceMatch": "exact-version-and-name",
+      "ownershipDecision": null,
+      "sourceCandidates": [
+        {
+          "owner": "SygShift",
+          "path": "C:\\Users\\Jordan\\.codex\\worktrees\\sygshift-inline-main-20261214\\supabase\\migrations\\20261223020500_floating_patrol_single_row_plans.sql",
+          "filename": "20261223020500_floating_patrol_single_row_plans.sql",
+          "version": "20261223020500",
+          "name": "floating_patrol_single_row_plans",
+          "normalizedSourceSha256": "614325ca185199ffce5c90443f1a1c058a441a42ecd1b8a1aad2c176fbcb66e5",
+          "rawSourceSha256": "614325ca185199ffce5c90443f1a1c058a441a42ecd1b8a1aad2c176fbcb66e5",
+          "disposition": "requires-ledger-reconciliation"
+        }
+      ],
+      "statementCount": 7,
+      "statementArrayState": "array",
+      "statementArraySha256": "3088035c3101a79da8565f27c12936788403f843f847d00ef306987ef2c3880c",
+      "orderedStatementsSha256": "f7e300ae5e2d3676e846e43f83d56f3945c15cbbe44940e3205a48c2cc8cc6e3",
+      "recoveryStatus": "captured-exact-statement-array",
+      "replayAuthorization": "none-no-bulk-push"
     }
   ],
   "localSources": [
@@ -18571,6 +18596,16 @@
       "name": "floating_patrol_bounded_lineage",
       "normalizedSourceSha256": "7e2b5c5249486b23fd5dcc759e7dd13be04d7b3aa73d2a0df188cd5103923f45",
       "rawSourceSha256": "7e2b5c5249486b23fd5dcc759e7dd13be04d7b3aa73d2a0df188cd5103923f45",
+      "disposition": "applied-identity-source-checksum-review-required"
+    },
+    {
+      "owner": "SygShift",
+      "path": "C:\\Users\\Jordan\\.codex\\worktrees\\sygshift-inline-main-20261214\\supabase\\migrations\\20261223020500_floating_patrol_single_row_plans.sql",
+      "filename": "20261223020500_floating_patrol_single_row_plans.sql",
+      "version": "20261223020500",
+      "name": "floating_patrol_single_row_plans",
+      "normalizedSourceSha256": "614325ca185199ffce5c90443f1a1c058a441a42ecd1b8a1aad2c176fbcb66e5",
+      "rawSourceSha256": "614325ca185199ffce5c90443f1a1c058a441a42ecd1b8a1aad2c176fbcb66e5",
       "disposition": "applied-identity-source-checksum-review-required"
     },
     {
