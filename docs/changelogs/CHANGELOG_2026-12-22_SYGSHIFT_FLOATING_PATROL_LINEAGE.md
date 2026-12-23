@@ -1,0 +1,5 @@
+# 12/22/2026 — Floating Patrol revision lookup and Fire Watch recovery
+
+Timed-out Floating Patrol history checks prevented the Fire Watch register from loading. Bound the existing same-week revision lookup, reuse per-assignment facts and retain direct predecessor, employee and authorization checks. No change to Worker code, guard permissions, assignments, reports, time or payroll.
+
+Applied only 20261223014500_floating_patrol_bounded_lineage in SygShift; verified seven ledger statements. Paired with Sygilant's 20261223015000_sygilant_fire_watch_lookup. Refreshed the 563-entry ownership baseline; prior 561 entries identical. Production read-only comparison covered 136 shifts with no membership changes. Isolated native regression includes 61,440 synthetic shifts and 57,600 links, 113 checks, both versions under the timeout budget. Required by the existing PostgreSQL release suite. Runtime receipts recorded separately. If necessary correct the private lookup functions forward, retaining the ledger and operational data; no Worker rollback required.

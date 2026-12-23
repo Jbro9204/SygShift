@@ -130,6 +130,8 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
   sql(countsMigration)
   sql(read('supabase/tests/floating_patrol_hit_counts_postflight.sql'))
   check(protectedSnapshot(), beforeContinuity, 'Count migration leaves schedules, clocks, payroll and reports untouched')
+  sql(read('supabase/migrations/20261223014500_floating_patrol_bounded_lineage.sql'))
+  check(protectedSnapshot(), beforeContinuity, 'Bounded lineage migration leaves schedules, clocks, payroll and reports untouched')
   const readHits = (shift, employee = guard) => `private.floating_patrol_site_hit_count_v1('${employee}','${shift}','${siteB}')`
   const override = (revision) => `public.save_floating_patrol_scope_v2('${floatingShift}','${guard}',${uuidArray([siteB])},
     ${revision},'Confirm explicit reporting count',jsonb_build_object('${siteB}',7),null)`

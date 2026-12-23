@@ -35,8 +35,10 @@ const sql = [
   migration('20261127211000_floating_patrol_schedule_continuity.sql'),
   migration('20261222012619_floating_patrol_hit_counts.sql'),
   read('tests/floating_patrol_hit_counts_postflight.sql'),
+  migration('20261223014500_floating_patrol_bounded_lineage.sql'),
   read('tests/floating_patrol_post_policy_checks.sql'),
   read('tests/floating_patrol_hit_counts_checks.sql'),
+  read('tests/floating_patrol_bounded_lineage_checks.sql'),
   `select jsonb_build_object('checks',count(*),'passed',coalesce(bool_and(passed is true),false),
       'failed',coalesce(jsonb_agg(name) filter(where passed is distinct from true),'[]'::jsonb)) from results;`,
   "rollback; select to_regclass('private.floating_patrol_post_policies') is null;",
@@ -51,8 +53,10 @@ try {
   const result = run('psql', ['-X','--no-password','-h','127.0.0.1','-p',String(port),'-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-qAt','-f','-'], { input:sql })
   const lines = result.split(/\r?\n/u)
   const outcome = JSON.parse(lines.findLast((line) => line.startsWith('{"checks"')))
+  const { lineageMs } = JSON.parse(lines.find((line) => line.startsWith('{"lineageMs"')))
+  assert(Number.isFinite(lineageMs) && lineageMs >= 0 && lineageMs < 4000, 'Expected both floating patrol service batches within 4s.')
   assert.equal(outcome.passed,true,JSON.stringify(outcome.failed))
   assert.equal(lines.at(-1),'t','Everything must roll back in the synthetic server.')
-  console.log(JSON.stringify({ ...outcome, syntheticOnly:true, rolledBack:true, productionConnections:0 }))
+  console.log(JSON.stringify({ ...outcome, lineageMs, syntheticOnly:true, rolledBack:true, productionConnections:0 }))
 } catch (error) { priorError = error; throw error }
 finally { stopIsolatedPostgres({ data, run, started, priorError }) }
