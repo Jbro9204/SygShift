@@ -65,7 +65,9 @@ describe('Supervisor punch preview', () => {
   it('checks active overlap, long shifts, assigned move and four-hour window', () => {
     const other = { occurrenceKey: 'other', shiftId: 'other', locationName: 'Test lobby' }
     const preview = previewTimecard([start, event('clock_in', '2026-11-01T10:00:00Z', other), event('clock_out', '2026-11-01T11:00:00Z', other)], draft)
-    expect(preview.warnings.join(' ')).toContain('Overlaps recorded work at Test lobby')
+    expect(preview.blocker).toContain('Overlaps recorded work at Test lobby')
+    const adjacent = event('clock_in', draft.effectiveAt, other)
+    expect(previewTimecard([start, adjacent, event('clock_out', '2026-11-01T16:00:00Z', other)], draft).blocker).toBe('')
     expect(previewTimecard([start], { ...draft, effectiveAt: '2026-11-01T17:00:01Z' }).blocker).toContain('Outside')
     expect(previewTimecard([start], { ...draft, shift: undefined, effectiveAt: '2026-11-01T18:00:00Z' }).warnings.join(' ')).toContain('Long shift')
     const move = previewTimecard([start], { ...draft, action: 'move', original: end, shift: { ...shift, selectedEmployeeAssigned: false } })

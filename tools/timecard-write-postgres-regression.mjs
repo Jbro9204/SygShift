@@ -100,7 +100,7 @@ end $fixture_defaults$;`
 const rehearsal = [
   'begin;',fixture.schema.replace("'active','inactive'", "'active','inactive','leave'").replace("'web','supervisor'", "'web','supervisor','system'"),
   fixture.functions,fixture.protection,schema, ...definitions,canonicalFixture,body(correctionPermissionMigration),seed,
-  body('20261223174114_timecard_write_integrity.sql'),scenarios,reconciliationSql(root),
+  body('20261223174114_timecard_write_integrity.sql'),body('20261223183121_timecard_boundary_integrity.sql'),scenarios,reconciliationSql(root),
   sourceFunction(root,attendance,'private.attendance_exception_has_current_required_assignment'),
   read(join(root,'supabase/tests/timecard_automation_integrity.sql')),'rollback;',
 ].join('\n')

@@ -275,7 +275,10 @@ export function TimeOperationsPage() {
   )
 }
 
+const manualEntryChangedMessage = 'This manual entry changed. Close this window and reopen the updated entry before saving.'
+
 function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: ManualTimeEntry; onClose: () => void; onSaved: () => Promise<unknown>; workspace: TimeOperationsWorkspace }) {
+  const queryClient = useQueryClient()
   const [confirmWarnings, setConfirmWarnings] = useState(false)
   const [postId, setPostId] = useState(entry.postId ?? '')
   const [formError, setFormError] = useState('')
@@ -283,15 +286,25 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
   const mutation = useMutation({
     mutationFn: editManualTimeEntry,
     onSuccess: async () => { await onSaved(); onClose() },
+    onError: async (error) => {
+      if (error.message === manualEntryChangedMessage) {
+        await queryClient.invalidateQueries({ queryKey: ['time-operations-workspace'] })
+      }
+    },
     onSettled: () => { submitting.current = false },
   })
+  const current = workspace.manualEntries.find((row) => row.id === entry.id)
+  const changed = mutation.error?.message === manualEntryChangedMessage || !current
+    || current.clockInAt !== entry.clockInAt || current.clockOutAt !== entry.clockOutAt
+    || current.lastEditedAt !== entry.lastEditedAt
+  const error = changed && !mutation.isPending ? manualEntryChangedMessage : formError || mutation.error?.message
   const linkedShift = workspace.shifts.find((shift) => shift.employeeId === entry.employeeId && shift.shiftId === entry.shiftId)
   const timeZone = linkedShift?.timeZone ?? workspace.posts.find((post) => post.id === postId)?.timeZone ?? 'America/Denver'
   const originalTimeZone = linkedShift?.timeZone
     ?? workspace.posts.find((post) => post.id === entry.postId)?.timeZone ?? 'America/Denver'
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting.current) return
+    if (submitting.current || changed) return
     const data = new FormData(event.currentTarget)
     setFormError('')
     if (entry.shiftId && !linkedShift) {
@@ -302,6 +315,9 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
       submitting.current = true
       mutation.mutate({
         id: entry.id,
+        expectedClockInAt: entry.clockInAt,
+        expectedClockOutAt: entry.clockOutAt,
+        expectedLastEditedAt: entry.lastEditedAt,
         clockInAt: resolveZonedFormDateTime(data, 'clockInAt', timeZone, entry.clockInAt, originalTimeZone),
         clockOutAt: resolveZonedFormDateTime(data, 'clockOutAt', timeZone, entry.clockOutAt, originalTimeZone),
         shiftId: entry.shiftId,
@@ -341,9 +357,9 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
         <label><span>Edit reason</span><input maxLength={200} name="reason" required /></label>
         <label><span>Notes</span><textarea defaultValue={entry.notes ?? ''} maxLength={1000} name="notes" rows={3} /></label>
         <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>I reviewed the corrected times and authorize saving if SygShift detects a disclosed warning.</span></label>
-        {formError || mutation.isError ? <div className="inline-alert" role="alert">{formError || mutation.error?.message}</div> : null}
+        {error ? <div className="inline-alert" role="alert">{error}</div> : null}
         {entry.shiftId && !linkedShift ? <p role="alert">The linked shift is unavailable. Verify the original shift before editing.</p> : null}
-        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={Boolean(entry.shiftId && !linkedShift)} loading={mutation.isPending} type="submit" variant="primary">Save correction</TimeButton></div>
+        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={changed || Boolean(entry.shiftId && !linkedShift)} loading={mutation.isPending} type="submit" variant="primary">Save correction</TimeButton></div>
       </form>
     </ModalDialog>
   )

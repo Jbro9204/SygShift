@@ -343,6 +343,9 @@ export async function createManualTimeEntry(input: {
 
 export async function editManualTimeEntry(input: {
   id: string
+  expectedClockInAt: string
+  expectedClockOutAt: string
+  expectedLastEditedAt: string | null
   clockInAt: string
   clockOutAt: string
   postId?: string | null
@@ -351,8 +354,11 @@ export async function editManualTimeEntry(input: {
   notes?: string | null
   confirmWarnings: boolean
 }) {
-  return rpc('edit_manual_time_entry', {
+  return rpc('edit_manual_time_entry_checked', {
     target_manual_entry_id: input.id,
+    expected_clock_in_at: input.expectedClockInAt,
+    expected_clock_out_at: input.expectedClockOutAt,
+    expected_last_edited_at: input.expectedLastEditedAt,
     target_clock_in_at: input.clockInAt,
     target_clock_out_at: input.clockOutAt,
     target_post_id: input.postId ?? null,

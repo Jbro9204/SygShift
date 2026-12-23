@@ -8,12 +8,18 @@ import { TimeOperationsPage } from './TimeOperationsPage'
 const employeeId = 'd1000000-0000-4000-8000-000000000001'
 const postId = 'd2000000-0000-4000-8000-000000000001'
 const shiftId = 'd3000000-0000-4000-8000-000000000001'
+const manualEntry = {
+  id: 'd4000000-0000-4000-8000-000000000001', employeeId, employeeName: 'DST Test Guard',
+  workDate: '2026-11-01', clockInAt: '2026-11-01T08:30:47.125Z', clockOutAt: '2026-11-01T10:30:42.321Z',
+  shiftId, postId, reason: 'Original test entry.', notes: null, approvalStatus: 'approved',
+  createdBy: 'Test reviewer', createdAt: '2026-11-01T11:00:00.000Z', lastEditedBy: null, lastEditedAt: null, history: [],
+}
 const state = vi.hoisted(() => ({
   workspace: {} as TimeOperationsWorkspace,
-  create: vi.fn(), edit: vi.fn(), adjustment: vi.fn(), callOff: vi.fn(), resolve: vi.fn(),
+  create: vi.fn(), rpc: vi.fn(), adjustment: vi.fn(), callOff: vi.fn(), resolve: vi.fn(),
 }))
 
-vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
+vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true, getSupabaseClient: () => ({ rpc: state.rpc }) }))
 vi.mock('../data/auth', () => ({ getSessionContext: async () => ({ employeeId: 'd1000000-0000-4000-8000-000000000001', permissions: ['time.manage'] }) }))
 vi.mock('../pages/RequestsPage', () => ({ CoverageWorkflowDialog: () => null }))
 vi.mock('../data/timekeeping', async (original) => ({
@@ -25,7 +31,6 @@ vi.mock('../data/timeOperations', async (original) => ({
   getMissingTimeRequestWorkspace: async () => ({ requests: [] }),
   getTimekeepingOperationsWorkspace: async () => state.workspace,
   createManualTimeEntry: state.create,
-  editManualTimeEntry: state.edit,
   submitTimeAdjustmentRequest: state.adjustment,
   reportEmployeeCallOff: state.callOff,
   resolveOperationalException: state.resolve,
@@ -44,7 +49,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = vi.fn(function showModal(this: HTMLDialogElement) { this.open = true })
   HTMLDialogElement.prototype.close = vi.fn(function close(this: HTMLDialogElement) { this.open = false })
   state.create.mockReset().mockResolvedValue({ id: 'new-entry' })
-  state.edit.mockReset().mockResolvedValue({ id: 'edited-entry' })
+  state.rpc.mockReset().mockResolvedValue({ data: { id: manualEntry.id, warningCodes: [], lastEditedAt: '2026-11-02T12:00:00Z' }, error: null })
   state.adjustment.mockReset().mockResolvedValue({ id: 'request' })
   state.callOff.mockReset().mockResolvedValue({ id: 'call-off' })
   state.resolve.mockReset().mockResolvedValue(null)
@@ -164,12 +169,8 @@ describe('Time Operations manual DST boundaries', () => {
   ])('keeps shift ownership and original second-fold seconds when editing $change', async ({ originalShift, change }) => {
     const alternatePost = 'd2000000-0000-4000-8000-000000000002'
     state.workspace.posts.push({ ...state.workspace.posts[0], id: alternatePost, postName: 'Other location' })
-    state.workspace.manualEntries = [{
-      id: 'd4000000-0000-4000-8000-000000000001', employeeId, employeeName: 'DST Test Guard',
-      workDate: '2026-11-01', clockInAt: '2026-11-01T08:30:47.125Z', clockOutAt: '2026-11-01T10:30:42.321Z',
-      shiftId: originalShift, postId, reason: 'Original test entry.', notes: null, approvalStatus: 'approved',
-      createdBy: 'Test reviewer', createdAt: '2026-11-01T11:00:00.000Z', lastEditedBy: null, lastEditedAt: null, history: [],
-    }]
+    const lastEditedAt = change === 'clock-out' ? '2026-11-01T11:07:03.123456+00:00' : null
+    state.workspace.manualEntries = [{ ...manualEntry, shiftId: originalShift, lastEditedAt }]
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
     const dialog = within(await screen.findByRole('dialog'))
@@ -190,10 +191,39 @@ describe('Time Operations manual DST boundaries', () => {
     }
     fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: `Verified change: ${change}.` } })
     fireEvent.click(dialog.getByRole('button', { name: 'Save correction' }))
-    await waitFor(() => expect(state.edit.mock.calls[0]?.[0]).toMatchObject({
-      shiftId: originalShift, postId: originalShift ? postId : alternatePost,
-      clockInAt: '2026-11-01T08:30:47.125Z', clockOutAt: change === 'clock-out' ? '2026-11-01T11:30:00.000Z' : '2026-11-01T10:30:42.321Z',
+    await waitFor(() => expect(state.rpc).toHaveBeenCalledWith('edit_manual_time_entry_checked', {
+      target_manual_entry_id: manualEntry.id,
+      expected_clock_in_at: manualEntry.clockInAt, expected_clock_out_at: manualEntry.clockOutAt,
+      expected_last_edited_at: lastEditedAt,
+      target_shift_id: originalShift, target_post_id: originalShift ? postId : alternatePost,
+      target_clock_in_at: manualEntry.clockInAt, target_clock_out_at: change === 'clock-out' ? '2026-11-01T11:30:00.000Z' : manualEntry.clockOutAt,
+      target_reason: `Verified change: ${change}.`, target_notes: null, target_confirm_warnings: false,
     }))
+    expect(await screen.findByText(/Manual time correction saved/)).toBeVisible()
+  })
+
+  it('blocks retry of a stale pair and opens fresh values without carrying the discarded edit forward', async () => {
+    state.workspace.manualEntries = [manualEntry]
+    const message = 'This manual entry changed. Close this window and reopen the updated entry before saving.'
+    state.rpc.mockResolvedValueOnce({ data: null, error: { code: '23514', message } })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const element = await screen.findByRole('dialog')
+    const dialog = within(element)
+    fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: 'Discarded draft' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    state.workspace = { ...state.workspace, manualEntries: [{ ...manualEntry, clockOutAt: '2026-11-01T11:30:00Z', lastEditedAt: '2026-11-01T11:45:00Z' }] }
+    fireEvent.click(dialog.getByRole('button', { name: 'Save correction' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent(message)
+    expect(dialog.getByRole('button', { name: 'Save correction' })).toBeDisabled()
+    fireEvent.submit(element.querySelector('form')!)
+    expect(state.rpc).toHaveBeenCalledTimes(1)
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const reopened = within(await screen.findByRole('dialog'))
+    expect(reopened.getByLabelText('Clock-out')).toHaveValue('2026-11-01T04:30')
+    expect(reopened.getByLabelText('Edit reason')).toHaveValue('')
+    expect(reopened.getByRole('checkbox')).not.toBeChecked()
   })
 
   it('preserves the trusted second-fold call-received instant when its field is unchanged', async () => {
@@ -221,7 +251,7 @@ describe('Time Operations manual DST boundaries', () => {
     await waitFor(() => expect(state.adjustment).toHaveBeenCalledWith(expect.objectContaining({
       requestedClockInAt: '2026-11-01T08:15:00.000Z', requestedClockOutAt: '2026-11-01T10:30:00.000Z',
     })))
-    expect(state.edit).not.toHaveBeenCalled()
+    expect(state.rpc).not.toHaveBeenCalled()
     expect(state.create).not.toHaveBeenCalled()
   })
 

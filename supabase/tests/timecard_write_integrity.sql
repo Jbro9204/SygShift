@@ -101,6 +101,18 @@ begin
     assert (select count(*) from public.time_event_corrections where time_event_id = person and approved_at is not null) = 1;
   end loop;
 
+  -- The next confirmed shift cannot disappear inside an extended clock-out.
+  begin
+    insert into public.time_events(employee_id,shift_id,kind,recorded_at,source,idempotency_key)
+    values(employee,published,'clock_in',t,'web','edge-in');
+    insert into public.time_events(employee_id,shift_id,kind,recorded_at,source,idempotency_key)
+    values(employee,published,'clock_out',finish,'web','edge-out') returning id into event_id;
+    insert into public.time_events(employee_id,shift_id,kind,recorded_at,source,idempotency_key) values
+      (employee,null,'clock_in',finish+interval '1 hour','web','other-in'),
+      (employee,null,'clock_out',finish+interval '2 hours','web','other-out');
+    perform public.supervisor_correct_time_event_checked(event_id,finish+interval '3 hours','clock_out',false,'Correction',finish,'clock_out');
+    raise exception 'A single clock-out extension enclosed another session';
+  exception when check_violation then assert sqlerrm like '%overlap%',sqlerrm; end;
   insert into public.timekeeping_operational_exceptions(id,employee_id,shift_id,exception_code,scheduled_start_at,scheduled_end_at)
   values (missing,employee,prior_shift,'missing_clock_in',t,finish),(other_missing,employee,other_slot,'missing_clock_in',t,finish);
   insert into public.operational_alerts(related_record_type,related_record_id)
@@ -162,7 +174,19 @@ begin
     perform public.create_manual_time_entry(employee,'2026-08-17',t-interval '2 hours',finish+interval '2 hours',null,published,'Enclosing',null,null,true);
     raise exception 'Enclosing pair was accepted';
   exception when check_violation then assert sqlerrm like '%overlap%'; end;
-  perform public.edit_manual_time_entry(pair,t+interval '2 minutes',finish,null,published,'Correction',null,true);
+  begin
+    perform public.supervisor_correct_time_event_checked((result->>'clockOutEventId')::uuid,null,null,true,'Partial void',finish,'clock_out');
+    raise exception 'Unpaired manual endpoint accepted';
+  exception when check_violation then assert sqlerrm like '%manual pair%',sqlerrm; end;
+  perform public.edit_manual_time_entry_checked(pair,t+interval '2 minutes',finish,null,published,'Correction',null,true,t,finish,null);
+  begin
+    perform public.edit_manual_time_entry_checked(pair,t,finish,null,published,'Stale entry',null,true,t,finish,null);
+    raise exception 'Stale pair overwrote newer time';
+  exception when check_violation then assert sqlerrm like '%manual entry changed%',sqlerrm; end;
+  begin
+    perform public.edit_manual_time_entry_checked(pair,t,finish,null,published,'Stale version',null,true,t+interval '2 minutes',finish,null);
+    raise exception 'Stale edit version accepted';
+  exception when check_violation then assert sqlerrm like '%manual entry changed%',sqlerrm; end;
   begin
     perform public.edit_manual_time_entry(pair,t+interval '2 minutes',finish,null,other_slot,'Wrong move',null,true);
     raise exception 'Transfer of manual row without punches accepted';

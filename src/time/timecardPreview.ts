@@ -137,13 +137,23 @@ export function previewTimecard(events: TimeMaintenanceEvent[], draft: PunchDraf
     if (!blocker && draft.shift && (at < Date.parse(draft.shift.startsAt) || at > Date.parse(draft.shift.endsAt))) {
       warnings.push('Outside scheduled hours. Verify the actual punch time.')
     }
-    const overlap = other.find((group) => {
-      const comparison = summarizeTimecard(group.filter((event) => event.id !== draft.original?.id))
-      return (comparison.openStart !== undefined && comparison.openStart < at && at - comparison.openStart <= 24 * 3_600_000)
-        || comparison.spans.some((span) => (span.start < at && at < span.end)
-        || after.spans.some(({ start, end }) => start < span.end && span.start < end))
-    })
-    if (overlap) warnings.push('Overlaps recorded work at ' + overlap[0].locationName + '. Check both shifts before saving.')
+    let uncertain = ''
+    for (const group of other) {
+      const comparison = summarizeTimecard(group.filter(event => event.id !== draft.original?.id))
+      const message = 'Overlaps recorded work at ' + group[0].locationName + '. Check both shifts before saving.'
+      // An open shift may just be missing its clock-out. Only block a known
+      // collision created by the endpoint under review, not unrelated repairs.
+      const collision = comparison.spans.some(span =>
+        (span.start < at && at < span.end) || after.spans.some(({ start, end }) =>
+          start < span.end && span.start < end && (start === at || end === at)))
+      if (collision && (draft.kind === 'clock_in' || draft.kind === 'clock_out')) {
+        blocker ||= message
+        break
+      }
+      if (collision || (comparison.openStart !== undefined && comparison.openStart < at
+        && at - comparison.openStart <= 24 * 3_600_000)) uncertain ||= message
+    }
+    if (!blocker && uncertain) warnings.push(uncertain)
     if (after.spans.some(({ start, end }) => end - start >= ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS * 3_600_000)) {
       warnings.push('Long shift (14 hours or more). Verify the end date, breaks and overtime.')
     }
