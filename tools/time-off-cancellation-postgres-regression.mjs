@@ -1,3 +1,4 @@
+import { releaseDatabaseTools } from './release-postgres.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { join, resolve } from 'node:path'
 // Synthetic only: no linked/production mode, credentials or application env.
 assert.equal(process.versions.node, '24.19.0')
 const extension = process.platform === 'win32' ? '.exe' : ''
-const bin = resolve(process.env.TIME_OFF_TEST_POSTGRES_BIN ?? (process.platform === 'win32' ? 'C:/Program Files/PostgreSQL/18/bin' : '/usr/lib/postgresql/18/bin'))
+const bin = releaseDatabaseTools({ ...process.env, POSTGRES_BIN: process.env.TIME_OFF_TEST_POSTGRES_BIN ?? process.env.POSTGRES_BIN })
 const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^PG|^(?:DATABASE_URL|SUPABASE_)/iu.test(name)))
 for (const name of ['initdb', 'pg_ctl', 'psql']) assert(existsSync(join(bin, name + extension)))
 const directory = mkdtempSync(join(tmpdir(), 'sygshift-time-off-cancel-'))

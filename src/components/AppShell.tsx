@@ -62,6 +62,8 @@ import { EmergencyAccessRevocationListener } from './EmergencyAccessRevocationLi
 import { RequiredActionsCheckpointNotice } from './RequiredActionsCheckpointNotice'
 import { SygSphereCommunicationsRuntimeProvider } from './communications/SygSphereCommunicationsRuntime'
 import { clearPushSession } from '../data/pushNotifications'
+import { browserSignedOut, watchBrowserSignOut } from '../lib/browserSignOut'
+import { clearSecurityKeySession } from '../lib/securityKeySession'
 import { completedSignInRecordKind, isSygSpherePath, requiresSecurityCheckpoint, sharedIdentityScopeAllowsPath } from '../lib/securityCheckpoint'
 import {
   publishSharedIdentityBrowserEvent,
@@ -695,7 +697,7 @@ export function AppShell() {
     let sharedIdentityRecoveryTimer: number | undefined
     let unsubscribeSharedBrowserEvents: () => void = () => undefined
 
-    if (!isSupabaseConfigured) {
+    if (!isSupabaseConfigured || browserSignedOut()) {
       setAuthLoading(false)
       setAuthRecoveryRequired(false)
       setSessionContext(null)
@@ -722,7 +724,7 @@ export function AppShell() {
     }
 
     function isCurrentSessionGeneration(generation: number): boolean {
-      return active && generation === sessionGeneration
+      return active && generation === sessionGeneration && !browserSignedOut()
     }
 
     function invalidateSessionLoads() {
@@ -1028,8 +1030,11 @@ export function AppShell() {
               true,
             )
           } else {
-            await signOut()
-            clearSessionScopedQueryCaches(queryClient)
+            await signOut().catch(() => undefined)
+            if (active && sessionGeneration === generation) {
+              tearDownSharedIdentitySession('Your access has been suspended. Contact an authorized administrator if access should be restored.', false)
+            }
+            return
           }
           if (isCurrentSessionGeneration(generation)) {
             setSessionContext(null)
@@ -1140,12 +1145,17 @@ export function AppShell() {
       }
     }
 
+    const unsubscribeSignOut = watchBrowserSignOut(() => {
+      clearSecurityKeySession()
+      tearDownSharedIdentitySession(null, false)
+    })
+
     void (async () => {
       await loadSessionContext(true, true)
-      if (!active) return
+      if (!active || browserSignedOut()) return
       const authClient = getSupabaseClient()
       const { data: { subscription } } = authClient.auth.onAuthStateChange((_event, session) => {
-        if (!isActiveSupabaseClient(authClient)) return
+        if (!isActiveSupabaseClient(authClient) || browserSignedOut()) return
         if (!session) {
           invalidateSessionLoads()
           clearSessionScopedQueryCaches(queryClient)
@@ -1187,6 +1197,7 @@ export function AppShell() {
     })()
 
     unsubscribeSharedBrowserEvents = subscribeToSharedIdentityBrowserEvents((action) => {
+      if (browserSignedOut()) return
       if (action === 'cleared') {
         if (getSharedIdentitySessionScope()) {
           tearDownSharedIdentitySession(null, false)
@@ -1231,6 +1242,7 @@ export function AppShell() {
       clearSessionContextRecoveryTimer()
       clearSharedIdentityRecoveryTimer()
       authSubscription?.unsubscribe()
+      unsubscribeSignOut()
       unsubscribeSharedBrowserEvents()
       document.removeEventListener('visibilitychange', restoreVisibleSharedSession)
       window.removeEventListener(SESSION_CONTEXT_REFRESH_EVENT, refreshSecurityContext)
@@ -1240,14 +1252,16 @@ export function AppShell() {
   async function handleSignOut() {
     authSessionInvalidationRef.current?.()
     setAuthMessage(null)
-
+    setAuthLoading(true)
     try {
       await signOut()
+      navigate('/login', { replace: true })
+    } catch {
+      navigate('/login', { replace: true, state: { message: 'Signed out on this browser. Server sign-out could not be confirmed.' } })
+    } finally {
       clearSessionScopedQueryCaches(queryClient)
       setSessionContext(null)
-      navigate('/login', { replace: true })
-    } catch (error) {
-      setAuthMessage(error instanceof Error ? error.message : 'Sign out failed.')
+      setAuthLoading(false)
     }
   }
 
@@ -1297,6 +1311,8 @@ export function AppShell() {
       authSessionInvalidationRef.current?.()
       try {
         await signOut()
+      } catch {
+        // Explicit local sign-out remains in force while the server is unavailable.
       } finally {
         clearSessionScopedQueryCaches(queryClient)
         setSessionContext(null)

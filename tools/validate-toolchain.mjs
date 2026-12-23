@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
+import { releaseDatabaseTools } from './release-postgres.mjs'
 
 const thisFile = fileURLToPath(import.meta.url)
 
@@ -19,6 +20,7 @@ export function validateToolchain({
 }
 
 async function main() {
+  releaseDatabaseTools()
   const packageJson = JSON.parse(await readFile(resolve(process.cwd(), 'package.json'), 'utf8'))
   const failures = validateToolchain()
   if (packageJson.packageManager !== 'pnpm@11.25.0') {

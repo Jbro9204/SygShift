@@ -14,10 +14,8 @@ test('Unix rehearsals discover installed PostgreSQL rather than assuming version
     { bin: '/opt/homebrew/opt/postgresql@17/bin', extension: '' })
 })
 
-test('Windows defaults and explicit platform paths never need pg_config', () => {
+test('Explicit platform paths never need pg_config', () => {
   const lookupBindir = () => { throw new Error('Unexpected discovery') }
-  assert.deepEqual(isolatedPostgresRuntime({ platform: 'win32', lookupBindir }),
-    { bin: 'C:\\Program Files\\PostgreSQL\\18\\bin', extension: '.exe' })
   assert.deepEqual(isolatedPostgresRuntime({ platform: 'win32', override: 'D:/private postgres/bin', lookupBindir }),
     { bin: 'D:\\private postgres\\bin', extension: '.exe' })
   assert.deepEqual(isolatedPostgresRuntime({ platform: 'linux', override: '/opt/pinned postgres/bin', lookupBindir }),

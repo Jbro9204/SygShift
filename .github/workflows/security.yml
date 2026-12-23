@@ -45,6 +45,17 @@ jobs:
           node-version: 24.19.0
           cache: pnpm
 
+      - name: Match production PostgreSQL major
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! test -x /usr/lib/postgresql/17/bin/postgres; then
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y --no-install-recommends postgresql-17 postgresql-client-17
+          fi
+          /usr/lib/postgresql/17/bin/postgres --version
+          echo "POSTGRES_BIN=/usr/lib/postgresql/17/bin" >> "$GITHUB_ENV"
+
       - name: Check source and published branch names
         run: node tools/branch-policy.mjs --remote
 
@@ -67,7 +78,7 @@ jobs:
             https://github.com/PostgREST/postgrest/releases/download/v14.5/postgrest-v14.5-linux-static-x86-64.tar.xz
           echo "ab5cc7e974d4940447991804588cfb8b3f7b2c57b691f0905df04d51ede69470  $runtime/postgrest.tar.xz" | sha256sum --check
           tar -xJf "$runtime/postgrest.tar.xz" -C "$runtime"
-          RETRY_TEST_POSTGRES_BIN="$(pg_config --bindir)" \
+          RETRY_TEST_POSTGRES_BIN="$POSTGRES_BIN" \
             RETRY_TEST_POSTGREST_BIN="$runtime/postgrest" \
             node tools/test-postgrest-retry-contract.mjs
 

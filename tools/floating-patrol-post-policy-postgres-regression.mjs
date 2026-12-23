@@ -27,6 +27,13 @@ function migration(filename) {
   assert(!/^(?:begin|commit|rollback);/imu.test(body), 'Unexpected migration transaction control.')
   return body
 }
+function priorFunction(filename, declaration) {
+  const original = read('migrations/' + filename)
+  const start = original.indexOf(declaration)
+  const end = original.indexOf('\n$$;', start)
+  assert(start >= 0 && end > start && original.lastIndexOf(declaration) === start, 'Missing or ambiguous patrol prerequisite.')
+  return original.slice(start, end + 4)
+}
 const sql = [
   "begin; set local statement_timeout='30s';",
   read('tests/floating_patrol_post_policy_fixtures.sql'),
@@ -39,10 +46,17 @@ const sql = [
   migration('20261223020500_floating_patrol_single_row_plans.sql'),
   migration('20261223124000_floating_patrol_site_defaults.sql'),
   read('tests/floating_patrol_site_defaults_postflight.sql'),
+  read('tests/floating_patrol_operational_posts_fixtures.sql'),
+  priorFunction('20261118133316_patrol_schedule_continuity.sql', 'create function private.patrol_same_schedule_occurrence_v1('),
+  priorFunction('20261118134218_activate_patrol_schedule_continuity.sql', 'create or replace function public.get_patrol_workspace()'),
+  'revoke all on function public.get_patrol_workspace() from public,anon; grant execute on function public.get_patrol_workspace() to authenticated;',
+  migration('20261223194850_floating_patrol_operational_posts.sql'),
+  read('tests/floating_patrol_operational_posts_postflight.sql'),
   read('tests/floating_patrol_post_policy_checks.sql'),
   read('tests/floating_patrol_hit_counts_checks.sql'),
   read('tests/floating_patrol_site_defaults_checks.sql'),
   read('tests/floating_patrol_bounded_lineage_checks.sql'),
+  read('tests/floating_patrol_operational_posts_checks.sql'),
   `select jsonb_build_object('checks',count(*),'passed',coalesce(bool_and(passed is true),false),
       'failed',coalesce(jsonb_agg(name) filter(where passed is distinct from true),'[]'::jsonb)) from results;`,
   "rollback; select to_regclass('private.floating_patrol_post_policies') is null;",

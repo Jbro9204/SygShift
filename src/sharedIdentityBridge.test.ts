@@ -49,6 +49,7 @@ describe('Sygilant to SygSphere shared session bridge', () => {
     let expectedRefreshToken = 'refresh-token-value'
     let refreshCount = 0
     let scopedSessionFailureStatus: number | null = null
+    let revocationFailure = false
     vi.stubGlobal('fetch', vi.fn(async (input, init = {}) => {
       const url = String(input)
       const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null
@@ -99,7 +100,9 @@ describe('Sygilant to SygSphere shared session bridge', () => {
           ? json({ code: 'PGRST003', message: 'Timed out acquiring connection from connection pool.' }, scopedSessionFailureStatus)
           : json(true)
       }
-      if (url.includes('/rest/v1/rpc/service_revoke_shared_identity_session')) return json(true)
+      if (url.includes('/rest/v1/rpc/service_revoke_shared_identity_session')) {
+        return revocationFailure ? json({ message: 'unavailable' }, 503) : json(true)
+      }
       return json({ error: 'unhandled' }, 500)
     }))
 
@@ -288,7 +291,7 @@ describe('Sygilant to SygSphere shared session bridge', () => {
     ), environment, requestId)
     expect(recoveredAfterPoolTimeout?.status).toBe(200)
 
-    const loggedOut = await handleSharedIdentityRequest(new Request(
+    const logout = () => handleSharedIdentityRequest(new Request(
       'https://app.sygilant.us/api/v1/auth/shared-identity/session/logout',
       {
         headers: {
@@ -298,8 +301,13 @@ describe('Sygilant to SygSphere shared session bridge', () => {
         method: 'POST',
       },
     ), environment, requestId)
+    const loggedOut = await logout()
     expect(loggedOut?.status).toBe(204)
     expect(loggedOut?.headers.get('set-cookie')).toContain('__Host-sygshift-shared-session=; Max-Age=0')
+    revocationFailure = true
+    const unconfirmed = await logout()
+    expect(unconfirmed?.status).toBeGreaterThanOrEqual(500)
+    expect(unconfirmed?.headers.get('set-cookie')).toContain('__Host-sygshift-shared-session=; Max-Age=0')
   })
 
   it('clears every bridge cookie when the integration is disabled during rollback', async () => {

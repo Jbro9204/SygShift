@@ -7,7 +7,23 @@ import {
 } from '../data/patrol'
 import { findPatrolScheduleCandidate, patrolScheduleCandidateValue } from '../patrolOperations'
 
-type PolicyPost = { id: string; label: string }
+type PolicyPost = { id: string; label: string; schedulingOnly?: boolean }
+
+function schedulingPosts(workspace: PatrolWorkspace): PolicyPost[] {
+  const byId = new Map<string, PolicyPost>()
+  for (const item of workspace.locations) {
+    if (item.clientId && item.postId && item.postName) {
+      byId.set(item.postId, { id: item.postId, label: `${item.siteName} · ${item.postName}` })
+    }
+  }
+  for (const item of workspace.operationalPosts ?? []) {
+    const code = item.siteCode ? ` (${item.siteCode})` : ''
+    byId.set(item.postId, { id: item.postId, label: `${item.siteName} · ${item.postName}${code} · Scheduling only`, schedulingOnly: true })
+  }
+  return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label))
+}
+
+const postSearchKey = (value: string) => value.toLowerCase().replace(/[\s·_–-]+/gu, ' ').trim()
 type PropertyTarget = { assignment: PatrolScheduleCandidate; post?: never } | { post: PolicyPost; assignment?: never }
 type SavedProperties = FloatingPatrolScope | FloatingPatrolPostScope
 type PropertyEdit = { source: SavedProperties; ids: string[]; counts: Record<string, string>; reviewed: boolean }
@@ -229,10 +245,10 @@ export function FloatingPatrolProperties({
   }, [])
   const selected = findPatrolScheduleCandidate(workspace.scheduleCandidates, selection ?? (suggested ? patrolScheduleCandidateValue(suggested) : ''))
   const canManagePost = workspace.actor.canManageAssignments && workspace.actor.canManageRoutes
-  const posts = [...new Map(workspace.locations.flatMap<[string, PolicyPost]>((location) => location.clientId && location.postId && location.postName
-    ? [[location.postId, { id: location.postId, label: `${location.siteName} · ${location.postName}` }]] : [])).values()].sort((left, right) => left.label.localeCompare(right.label))
+  const posts = canManagePost && mode === 'post' ? schedulingPosts(workspace) : []
   const post = posts.find((option) => option.id === postId)
-  const matchingPosts = posts.filter((option) => option.id === postId || option.label.toLowerCase().includes(postSearch.trim().toLowerCase()))
+  const term = postSearchKey(postSearch)
+  const matchingPosts = posts.filter((option) => option.id === postId || postSearchKey(option.label).includes(term))
   const shiftLabel = (candidate: PatrolScheduleCandidate) => `${candidate.employeeName} · ${candidate.siteName ?? candidate.postName ?? 'Scheduled shift'} · ${formatPatrolDateTime(candidate.startsAt, candidate.timeZone)}`
   const matchingShifts = workspace.scheduleCandidates.filter((candidate) => candidate === selected || shiftLabel(candidate).toLowerCase().includes(shiftSearch.trim().toLowerCase()))
   return <section aria-labelledby="floating-patrol-properties-heading" className="operations-panel patrol-link-panel patrol-floating-panel" id="floating-patrol-properties" ref={section}>
@@ -257,6 +273,7 @@ export function FloatingPatrolProperties({
         <label className="patrol-form--wide"><span>Find a scheduling post</span><input type="search" value={postSearch} disabled={busy} onChange={(event) => setPostSearch(event.target.value)} /></label>
         <label className="patrol-form--wide"><span>Scheduling post</span><select disabled={busy} value={postId} onChange={(event) => setPostId(event.target.value)}><option value="">Choose a post</option>{matchingPosts.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
         {!matchingPosts.length ? <p className="patrol-form--wide" role="status">No matching active scheduling posts.</p> : null}
+        {post?.schedulingOnly ? <p className="patrol-form--wide" role="status">This post groups shifts only. Choose the client properties below where guards can report.</p> : null}
       </div>
       {post ? <PropertyEditor key={post.id} actorId={workspace.actor.employeeId} target={{ post }} options={workspace.locations} setBusy={setBusy} /> : null}
     </> : null}

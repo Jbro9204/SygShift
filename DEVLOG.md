@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/23/2026 - Reliability, patrol, leave and sign-out
+
+- [Release controls](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_RELEASE_PARITY.md), [operational posts](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_FLOATING_PATROL_OPERATIONAL_POSTS.md), [selected dates and staffing](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_SCHEDULER_LEAVE_DATES_AND_ADVISORIES.md), [sign-out](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_SIGN_OUT_CONTINUITY.md). Isolated evidence only; hosted quality, exact ledger verification, promotion and authenticated acceptance remain separate. No automatic changes to leave or scheduling.
+
 ## 12/23/2026 - Timecard corrections and exception reconciliation
 
 - TKT-000042: Review the actual employee and workday before editing. Preserve overnight and revision ownership, refuse duplicate or stale decisions, and keep restores and reassignment auditable. See [release checks and rollback](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_TIMECARD_RECONCILIATION.md).

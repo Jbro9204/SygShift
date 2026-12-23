@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { appendProtectedSessionHeaders } from './protectedSessionHeaders'
 import { getSharedIdentitySessionScope } from './sharedIdentitySession'
+import { signOutStamp } from './browserSignOut'
 
 const defaultSupabaseUrl = 'https://eqkdfrbwtioiqtjsyglg.supabase.co'
 const defaultSupabasePublishableKey = 'sb_publishable_-uU9fD3XIeZ58r815-fl_Q_g4IIRPQ5'
@@ -92,6 +93,17 @@ export function attachTrustedDeviceHeader(input: RequestInfo | URL, init?: Reque
   } catch {
     return init
   }
+  // Limit the provider logout request just like the shared bridge, without
+  // changing timeout or keepalive behavior for login, MFA or application data.
+  if (pathname === '/auth/v1/logout') {
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    const deadline = AbortSignal.timeout(10_000)
+    return {
+      ...init,
+      keepalive: true,
+      signal: signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, deadline]) : signal ?? deadline,
+    }
+  }
   const isRestRequest = pathname.includes('/rest/v1/')
   const isSygSphereRequest = /\/rest\/v1\/rpc\/sygsphere_[a-z0-9_]+$/i.test(pathname)
     || /\/rest\/v1\/rpc\/record_platform_presence$/i.test(pathname)
@@ -153,6 +165,7 @@ export async function activateSharedIdentitySupabaseSession(
   if (!supabaseUrl || !supabasePublishableKey) {
     throw new Error('The secure data connection has not been configured.')
   }
+  const stamp = signOutStamp()
   const existingSharedIdentityClient = sharedIdentityClient
   const candidateStorage = existingSharedIdentityClient
     ? sharedIdentityAuthStorage
@@ -198,6 +211,7 @@ export async function activateSharedIdentitySupabaseSession(
       )
     }
     throwIfSecureAccessAborted(signal)
+    if (stamp !== signOutStamp()) throw new Error('Sign-in changed during verification.')
 
     if (candidateIsPartial) {
       sharedIdentityClient = candidateClient

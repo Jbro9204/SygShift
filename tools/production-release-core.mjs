@@ -780,6 +780,25 @@ function summarizeProbe(probe) {
   }
 }
 
+export async function requireHostedQuality(sha, fetcher, environment = {}) {
+  if (!gitShaPattern.test(sha)) throw new Error('Invalid release revision.')
+  const query = new URLSearchParams({ branch: 'main', event: 'push', head_sha: sha, per_page: '100' })
+  const token = environment.GH_TOKEN || environment.GITHUB_TOKEN
+  const response = await fetcher('https://api.github.com/repos/Jbro9204/SygShift/actions/workflows/security.yml/runs?' + query, {
+    cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'sygshift-quality-verification',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+  })
+  if (!response.ok) throw new Error('Cannot verify hosted quality for this release.')
+  const payload = await response.json()
+  const runs = payload?.workflow_runs
+  if (!Array.isArray(runs) || !runs.length || payload.total_count !== runs.length ||
+    !runs.every(run => run?.event === 'push' && run.head_branch === 'main' && run.head_sha === sha &&
+      run.status === 'completed' && run.conclusion === 'success')) {
+    throw new Error('Hosted push quality must be complete and green for the exact main revision.')
+  }
+}
+
 async function requireReleaseCommit(dependencies, commandOptions) {
   await dependencies.run(['exec', 'git', 'fetch', '--quiet', 'origin', 'main'], commandOptions)
   const inventory = await dependencies.run(['exec', 'git', 'ls-remote', '--heads', 'origin'], commandOptions)
@@ -1135,6 +1154,7 @@ export async function runProductionRelease(inputOptions, injected = {}) {
   }
 
   const sourceCommit = await requireReleaseCommit(dependencies, commandOptions)
+  if (!options.dryRun) await requireHostedQuality(sourceCommit, dependencies.fetch, options.environment ?? process.env)
 
   const deployment = await dependencies.run(
     ['exec', 'wrangler', 'deployments', 'status', '--json', '--name', options.workerName],
@@ -1253,6 +1273,7 @@ export async function runProductionRelease(inputOptions, injected = {}) {
     throw new Error('The source commit changed during candidate verification; the candidate was not promoted.')
   }
   const promotionWatermark = prePromotionWorker.readiness.lastFullSuccessAt
+  await requireHostedQuality(sourceCommit, dependencies.fetch, options.environment ?? process.env)
 
   dependencies.log('Promoting the exact validated Worker version to production.')
   let promotionCommandFailed = false

@@ -84,6 +84,10 @@ const workspaceSchema = z.object({
     canManageRoutes: z.boolean(), canViewEvidence: z.boolean(), canViewOperations: z.boolean(), employeeId: z.string().uuid(),
   }),
   assignments: z.array(assignmentSchema), locations: z.array(patrolLocationSchema), makeupQueue: z.array(makeupQueueSchema),
+  // Scheduling anchors are not client locations. Older Workers may omit this catalog.
+  operationalPosts: z.array(z.object({
+    postId: z.string().uuid(), postName: z.string(), siteName: z.string(), siteCode: z.string().nullable(),
+  })).optional(),
   routes: z.array(routeSchema), scheduleCandidates: z.array(scheduleCandidateSchema),
   continuityIssues: z.array(z.object({
     id: z.string().uuid(), assignmentId: z.string().uuid(), sourceShiftId: z.string().uuid(),

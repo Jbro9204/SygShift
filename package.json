@@ -17,7 +17,7 @@
     "test:watch": "node tools/run-vitest.mjs",
     "test:e2e": "playwright test",
     "check:toolchain": "node tools/validate-toolchain.mjs",
-    "check": "pnpm check:toolchain && node tools/branch-policy.mjs && pnpm typecheck && pnpm lint && pnpm test && pnpm test:history-native && pnpm test:employee-restore-native && pnpm test:hr-separation-native && pnpm test:patrol-route-native && pnpm test:patrol-schedule-native && pnpm test:patrol-continuity-release && pnpm test:support-technology-native && node tools/timecard-write-postgres-regression.mjs && node tools/scheduler-notice-postgres-regression.mjs && pnpm test:e2e:scheduler && pnpm release:test && pnpm build",
+    "check": "pnpm check:toolchain && node tools/branch-policy.mjs && node --test tools/release-postgres.test.mjs && pnpm typecheck && pnpm lint && pnpm test && pnpm test:history-native && pnpm test:employee-restore-native && pnpm test:hr-separation-native && pnpm test:patrol-route-native && pnpm test:patrol-schedule-native && pnpm test:patrol-continuity-release && pnpm test:support-technology-native && node tools/timecard-write-postgres-regression.mjs && node tools/scheduler-notice-postgres-regression.mjs && node tools/scheduler-leave-dates-postgres-regression.mjs && pnpm test:e2e:scheduler && pnpm release:test && pnpm build",
     "test:e2e:time-clock": "node tools/run-time-clock-release-test.mjs",
     "test:e2e:scheduler": "playwright test --config playwright.scheduler.config.ts",
     "release:verify": "pnpm check && pnpm test:e2e:time-clock && pnpm build",

@@ -513,6 +513,16 @@ Completion criteria:
 
 ## Workforce Data Integrity & Attendance
 
+### Timekeeping exceptions must open the referenced punch
+
+- Priority: **Urgent**
+- Status: Open — wrong shift reproduced during live verification
+- Added: 12/23/2026
+- Target window: Next timekeeping fix, before closing the release reliability work
+
+- [ ] Make Correct punches follow the linked punch and assignment rather than relying on the exception's workday alone. If the match is ambiguous, show the choices instead of opening another shift.
+- [ ] Require a regression test with adjacent overnight shifts and a corrected punch on the following date. Verify the correct record opens for authorized HR users without altering any live punches or payroll.
+
 ## Client, Patrol & Operational Migration
 
 ### Client Data Import, Association, and Visibility Hardening
@@ -621,6 +631,22 @@ Required work:
 - [ ] Do not discontinue TrackTik until the replacement workflows, migrated data, reports, media, permissions, and recovery plan are tested and formally accepted.
 
 ## Platform Strategy & Business Systems
+
+### Release reliability across Sygilant and SygShift
+
+- Priority: **Urgent**
+- Status: Open — existing checks cover only part of the release process
+- Added: 12/23/2026
+- Target window: Before the next major feature release
+- Scope: One shared initiative tracked in both product queues. Record evidence per system before closing.
+
+- [ ] Verify the production PostgreSQL version; pin matching local and hosted test versions. Reproduce the PostgreSQL 16/18 timecard fixture difference without upgrading production.
+- [ ] Reproduce the hosted clean build and SQL tests locally. Require the exact application and migration candidate to pass hosted checks and an isolated rollback rehearsal before changing either live database or application.
+- [ ] Require high-volume SQL tests with realistic data and time budgets, including the 61,440-shift patrol lookup and its query plan.
+- [ ] Verify uninterrupted traffic during rollout, including unsaved reports, video uploads and clock actions while the new version starts its scheduled work.
+- [ ] Separate expected readiness checks from user-facing errors. Alert on real request failures, stuck deployments and missed background cycles.
+- [ ] Automatically check signed-in critical workflows after each release with designated test accounts: login/MFA, clock and breaks, scheduling, timekeeping, payroll export, reports, media and PDFs. Protect real records and verify rollback criteria.
+- [ ] Require a permanent regression test for each confirmed defect. Demonstrate that the test catches the original failure and passes on the fix.
 
 ### Sygilant Convergence and Shared Identity
 

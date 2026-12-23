@@ -18,6 +18,13 @@ afterEach(() => {
 })
 
 describe('supabase browser configuration', () => {
+  it('keeps provider sign-out alive across navigation and bounds it without changing login requests', () => {
+    const logout = attachTrustedDeviceHeader('https://project.supabase.co/auth/v1/logout?scope=local', { method: 'POST' })
+    expect(logout?.keepalive).toBe(true)
+    expect(logout?.signal).toBeDefined()
+    expect(attachTrustedDeviceHeader('https://project.supabase.co/auth/v1/token', { method: 'POST' })).toEqual({ method: 'POST' })
+  })
+
   it('uses the public fallback when Vite env vars are absent from the build host', () => {
     expect(resolveSupabaseConfig({}).isConfigured).toBe(true)
   })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { schedulerCheck } from '../lib/schedulerCheck'
 import { getSupabaseClient } from '../lib/supabase'
 import { reportAttendanceIssue } from './timekeeping'
 
@@ -46,6 +47,15 @@ const timeOffEarlyReturnSchema = z.object({
 
 const timeOffCancellationContextSchema = z.object({
   phase: z.enum(['future', 'in_progress', 'ended', 'ended_early']),
+  revision: z.number().int().nonnegative().optional(),
+  canReleaseDates: z.boolean().optional(),
+  firstReleasableOn: z.iso.date().optional(),
+  remaining: z.array(z.object({
+    startsAt: z.string(), endsAt: z.string(), from: z.iso.date(), through: z.iso.date(),
+  })).optional(),
+  released: z.array(z.object({
+    from: z.iso.date(), through: z.iso.date(), recordedAt: z.string(),
+  })).optional(),
   canEndNow: z.boolean(),
   canCancel: z.boolean(),
   blockReason: z.string().nullable(),
@@ -158,6 +168,7 @@ const coverageCandidateSchema = z.object({
   requiresOvertimeApproval: z.boolean(),
   eligible: z.boolean(),
   recommended: z.boolean(),
+  staffingUntil: z.string().optional(),
   blockReason: z.string().nullable(),
 }).transform((candidate) => ({
   ...candidate,
@@ -707,6 +718,20 @@ export async function endApprovedTimeOffNow(requestId: string, note: string): Pr
     throw new Error('Ending leave could not be confirmed. Refresh the request status before trying again.')
   }
   if (data !== true) throw new Error('Ending leave could not be confirmed. Refresh the request status before trying again.')
+}
+
+export async function releaseApprovedLeaveDates(input: {
+  requestId: string; employeeId: string; revision: number; from: string; through: string; reason: string
+}) {
+  // A lost response does not prove that the release failed. Never replay it automatically.
+  const receipt = await schedulerCheck(new AbortController().signal, async signal =>
+    getSupabaseClient().rpc('release_approved_leave_dates_v1', {
+      target_request_id: input.requestId, target_employee_id: input.employeeId, expected_revision: input.revision,
+      release_from: input.from, release_through: input.through, target_reason: input.reason.trim(),
+    }).abortSignal(signal)).catch(() => null)
+  if (!receipt || receipt.error || receipt.data !== true) {
+    throw new Error('The release could not be verified. Refresh and review the current dates before retrying.')
+  }
 }
 
 export async function reportCallOff(shiftId: string, reason: string): Promise<string> {

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { deactivateSharedIdentitySupabaseSession, getSupabaseClient } from '../lib/supabase'
 import { publishSharedIdentityBrowserEvent } from '../lib/sharedIdentityBrowserSync'
+import { beginBrowserSignOut, confirmExplicitLogin, signOutStamp } from '../lib/browserSignOut'
 import { clearSecurityKeySession } from '../lib/securityKeySession'
 import { clearSharedIdentityServerSession, getSharedIdentitySessionScope } from '../lib/sharedIdentitySession'
 import { clearPushSession } from './pushNotifications'
@@ -110,6 +111,7 @@ export function usernameToAuthEmail(username: string): string {
 }
 
 export async function signInWithUsername(username: string, password: string): Promise<void> {
+  const stamp = signOutStamp()
   const { error } = await getSupabaseClient().auth.signInWithPassword({
     email: usernameToAuthEmail(username),
     password,
@@ -118,6 +120,7 @@ export async function signInWithUsername(username: string, password: string): Pr
   if (error) {
     throw new Error('The username or password was not accepted.')
   }
+  confirmExplicitLogin(stamp)
 }
 
 export async function requestPasswordReset(username: string): Promise<string> {
@@ -177,21 +180,29 @@ export async function verifyPasswordRecoveryToken(tokenHash: string): Promise<vo
 }
 
 export async function signOut(): Promise<void> {
+  beginBrowserSignOut()
+  const stamp = signOutStamp()
+  const client = getSupabaseClient()
+  const sharedIdentitySession = getSharedIdentitySessionScope() !== null
   clearIdentityVerificationSession()
   cancelLoginSound()
-  await clearPushSession()
-  const sharedIdentitySession = getSharedIdentitySessionScope() !== null
-  await clearSharedIdentityServerSession()
-  const client = getSupabaseClient()
   try {
-    const { error } = await client.auth.signOut()
-    if (error) throw new Error('You could not be signed out. Please try again.')
+    const [bridge, provider] = await Promise.allSettled([
+      clearSharedIdentityServerSession(),
+      client.auth.signOut(),
+      clearPushSession(),
+    ])
+    if (bridge.status === 'rejected' || !bridge.value || provider.status === 'rejected' || provider.value.error) {
+      throw new Error('Signed out on this browser. Server sign-out could not be confirmed.')
+    }
   } finally {
-    deactivateSharedIdentitySupabaseSession()
-    clearSecurityKeySession()
-    clearViewDateSelections()
-    clearScopedRecovery()
-    if (sharedIdentitySession) publishSharedIdentityBrowserEvent('cleared')
+    if (stamp === signOutStamp()) {
+      deactivateSharedIdentitySupabaseSession()
+      clearSecurityKeySession()
+      clearViewDateSelections()
+      clearScopedRecovery()
+      if (sharedIdentitySession) publishSharedIdentityBrowserEvent('cleared')
+    }
   }
 }
 

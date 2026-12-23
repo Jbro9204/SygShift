@@ -1,3 +1,5 @@
+import { browserSignedOut, signOutStamp } from './browserSignOut'
+
 const tokenPattern = /^[A-Za-z0-9_-]{40,180}$/
 export type SharedIdentityScope = 'platform' | 'sygsphere'
 const legacyStorageKeys = [
@@ -109,7 +111,10 @@ export function sharedIdentityRefreshDelayMs(accessToken: string, now = Date.now
 }
 
 export async function hydrateSharedIdentitySession(signal?: AbortSignal): Promise<HydratedSharedIdentitySession | null> {
+  const stamp = signOutStamp()
+  if (browserSignedOut() || signal?.aborted) return null
   const response = await requestSharedIdentitySession(signal)
+  if (signal?.aborted || stamp !== signOutStamp()) return null
   if (response.status === 204 || response.status === 401 || response.status === 403) {
     clearSharedIdentitySession()
     return null
@@ -126,6 +131,7 @@ export async function hydrateSharedIdentitySession(signal?: AbortSignal): Promis
     )
   }
   const payload = await response.json().catch(() => null) as SharedIdentitySessionResponse | null
+  if (signal?.aborted || stamp !== signOutStamp()) return null
   const scope = sharedIdentityResponseScope(payload)
   if (
     !scope
@@ -249,15 +255,20 @@ function sharedIdentityResponseScope(payload: SharedIdentitySessionResponse | nu
   return null
 }
 
-export async function clearSharedIdentityServerSession(accessToken?: string): Promise<void> {
+export async function clearSharedIdentityServerSession(accessToken?: string): Promise<boolean> {
+  const previous = currentSession
   try {
-    await fetch('/api/v1/auth/shared-identity/session/logout', {
+    const response = await fetch('/api/v1/auth/shared-identity/session/logout', {
       cache: 'no-store',
       headers: accessToken ? { authorization: `Bearer ${accessToken}` } : undefined,
       keepalive: true,
       method: 'POST',
-    }).catch(() => undefined)
+      signal: AbortSignal.timeout(10_000),
+    })
+    return response.ok
+  } catch {
+    return false
   } finally {
-    clearSharedIdentitySession()
+    if (currentSession === previous) clearSharedIdentitySession()
   }
 }

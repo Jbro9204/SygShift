@@ -61,6 +61,19 @@ insert into results values ('lineage-one-row-plans',(
 -- fail the native release gate even if it would eventually return correct IDs.
 set local fixture.role = 'service_role';
 set local statement_timeout = '4s';
+-- Confirm the benchmark really exercises all 24 weeks and that the planner
+-- expects one joined record for the relevant shift, not a million candidates.
+insert into results select 'lineage-history-volume',
+  count(*)=61440 and count(distinct lane)=160 and count(distinct n)=384 from history;
+do $plan$
+declare evidence json;
+begin
+  execute 'explain (analyze, format json, timing off)
+    select 1 from private.floating_patrol_shift_v1(pg_temp.fx(2),pg_temp.fx(12401)) a
+    cross join private.floating_patrol_scope_state_v1(pg_temp.fx(2),pg_temp.fx(12401)) b' into evidence;
+  insert into results values ('lineage-join-estimate-and-result',
+    (evidence#>>'{0,Plan,Plan Rows}')::int=1 and (evidence#>>'{0,Plan,Actual Rows}')::int=1);
+end $plan$;
 create temporary table lineage_batch as
 select array_agg(shift_id order by n) as ids from history where lane=0 and n%16=15;
 create temporary table lineage_reads as

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { browserSignedOut } from '../lib/browserSignOut'
 import {
   AUTH_EMAIL_DOMAIN,
   authSessionIdFromAccessToken,
@@ -10,6 +11,7 @@ import {
   normalizeUsername,
   recordCompletedSignIn,
   recordCompletedSignInWithRetry,
+  signInWithUsername,
   signOut,
   usernameToAuthEmail,
   validatePassword,
@@ -25,6 +27,7 @@ const supabaseMock = vi.hoisted(() => ({
   deactivateSharedIdentitySupabaseSession: vi.fn(),
   client: {
     auth: {
+      signInWithPassword: vi.fn(),
       signOut: vi.fn(),
       verifyOtp: vi.fn(),
     },
@@ -58,7 +61,28 @@ describe('auth helpers', () => {
 })
 
 describe('signOut', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    localStorage.removeItem('sygshift:browser-sign-out:v1')
+  })
+
+  it('blocks browser restoration on server failure, but permits a subsequent successful manual login', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
+    supabaseMock.client.auth.signOut.mockResolvedValueOnce({ error: null })
+    await expect(signOut()).rejects.toThrow('could not be confirmed')
+    expect(supabaseMock.client.auth.signOut).toHaveBeenCalled()
+    expect(browserSignedOut()).toBe(true)
+    supabaseMock.client.auth.signInWithPassword.mockResolvedValueOnce({ error: true })
+    await expect(signInWithUsername('mctester', 'test-input')).rejects.toThrow()
+    expect(browserSignedOut()).toBe(true)
+    supabaseMock.client.auth.signInWithPassword.mockResolvedValueOnce({ error: null })
+    await signInWithUsername('mctester', 'test-input')
+    expect(browserSignedOut()).toBe(false)
+  })
+
   it('keeps remembered-device trust available for the next login', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    supabaseMock.deactivateSharedIdentitySupabaseSession.mockClear()
     localStorage.setItem('sygshift:trusted-device-token:v1', 'remembered-device-token')
     sessionStorage.setItem('sygshift:view-date-selections:v1', JSON.stringify({ ownerId: 'employee-a', selections: {} }))
     supabaseMock.client.auth.signOut.mockResolvedValueOnce({ error: null })

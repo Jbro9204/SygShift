@@ -510,6 +510,7 @@ describe('Cloudflare Worker boundary', () => {
 
     expect(response.status).toBe(503)
     expect(payload).toMatchObject({
+      awaitingFirstCycle: true,
       checks: {
         scheduledRuntimeFresh: false,
         scheduledRuntimeSourceCommit: true,
@@ -517,6 +518,26 @@ describe('Cloudflare Worker boundary', () => {
       ready: false,
       status: 'degraded',
     })
+  })
+
+  it.each([
+    { consecutiveFailures: 1 },
+    { mode: 'open' },
+    { lastFullSuccessAtMs: Date.now() - 121_000 },
+    { lastFullSuccessAtMs: Date.now() + 60_000 },
+    { lastFullSuccessSourceCommit: null },
+  ])('never treats unhealthy or stale proof as a normal update: %o', async (patch) => {
+    const snapshot = { ...healthyScheduledRuntimeSnapshot(), lastFullSuccessSourceCommit: 'b'.repeat(40), ...patch }
+    const response = await worker.fetch(
+      new Request('https://app.sygshift.example/api/v1/ready'),
+      environment(new Response('asset'), {
+        ...configuredEnvironment,
+        SCHEDULE_COORDINATOR: { getByName: () => ({ getSnapshot: vi.fn(async () => snapshot) }) },
+        SYGSHIFT_SOURCE_COMMIT: sourceCommit,
+      }),
+    )
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ awaitingFirstCycle: false, ready: false })
   })
 
   it('fails readiness configuration for a malformed source commit', async () => {

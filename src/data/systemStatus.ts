@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { MaintenanceAccessMode } from './maintenance'
 
 const systemReadinessSchema = z.object({
+  awaitingFirstCycle: z.boolean().optional(),
   checks: z.object({
     assetsBinding: z.boolean(),
     scheduledRuntimeCoordinator: z.boolean(),
@@ -106,6 +107,17 @@ export function deriveSystemServiceStatus(input: {
         service: 'Release verification',
         severity: 'disruption',
         summary: 'The deployed source commit is invalid.',
+      })
+    } else if (input.readiness.awaitingFirstCycle && input.readiness.status === 'degraded'
+      && !input.readiness.ready && !input.readiness.checks.scheduledRuntimeFresh
+      && input.readiness.scheduledRuntime?.mode === 'closed'
+      && input.readiness.scheduledRuntime.consecutiveFailures === 0) {
+      issues.push({
+        action: 'No action needed unless the next scheduled checks fail. Keep your work open.',
+        impact: 'The previous version completed its last check. The new version has not been verified yet.',
+        service: 'Release verification',
+        severity: 'attention',
+        summary: 'Update in progress: waiting for the first scheduled check.',
       })
     } else if (!input.readiness.checks.scheduledRuntimeFresh) {
       const runtimeMode = input.readiness.scheduledRuntime?.mode

@@ -8,6 +8,8 @@ import {
 import { schedulerCheck } from '../lib/schedulerCheck'
 import { formatOperationalDateTime } from '../lib/time'
 import { ModalDialog } from './ModalDialog'
+import { ReleaseLeaveDatesDialog } from './ReleaseLeaveDatesDialog'
+import { leavePeriods, type DateRelease } from '../schedule/leaveDates'
 
 type ShiftWindow = { startsAt: string; endsAt: string }
 type Props = ShiftWindow & {
@@ -34,20 +36,23 @@ function matchingLeave(row: TimeOffRequest, props: Props) {
     throw new Error('Leave window unavailable.')
   }
   if (![props, ...(props.additionalWindows ?? [])].some(window =>
-    Date.parse(window.startsAt) < Date.parse(context.endsAt) && Date.parse(window.endsAt) > Date.parse(context.startsAt),
+    (context.remaining ?? [context]).some(period =>
+      Date.parse(window.startsAt) < Date.parse(period.endsAt) && Date.parse(window.endsAt) > Date.parse(period.startsAt)),
   )) return null
   const action = context.blockReason ? null : context.phase === 'future' && context.canCancel ? 'cancel'
     : context.phase === 'in_progress' && context.canEndNow ? 'end' : null
   const dates = row.starts_on === row.ends_on ? dateLabel(row.starts_on)
     : dateLabel(row.starts_on) + ' – ' + dateLabel(row.ends_on)
   const options = { includeTimeZoneName: true, timeZone: context.timeZone }
-  const label = row.partial_day_start || row.partial_day_end
+  const label = context.released?.length && context.remaining
+    ? leavePeriods(context.remaining) + ' · All day · ' + context.timeZone
+    : row.partial_day_start || row.partial_day_end
     ? formatOperationalDateTime(context.startsAt, options) + ' – ' + formatOperationalDateTime(context.endsAt, options)
     : dates + ' · All day · ' + context.timeZone
   const kind = row.request_type === 'paid_vacation' ? 'Paid vacation' : row.request_type === 'sick_time' ? 'Sick time'
     : row.request_type === 'unpaid_time_off' ? 'Unpaid time off' : 'Approved time off'
-  const version = JSON.stringify([row.id, row.updated_at, action, context.startsAt, context.endsAt, kind, label])
-  return { id: row.id, action, version, label, kind, blockReason: context.blockReason }
+  const version = JSON.stringify([row.id, row.updated_at, action, context.startsAt, context.endsAt, context.revision, kind, label])
+  return { id: row.id, action, version, label, kind, context, blockReason: context.blockReason }
 }
 
 type Leave = NonNullable<ReturnType<typeof matchingLeave>>
@@ -83,6 +88,7 @@ function LeaveReview(props: Props) {
   const { viewerId, employeeId, employeeName, employeeNumber, coverageSummary, onResolved, onClose } = props
   const client = useQueryClient()
   const [selection, setSelection] = useState<Leave | null>(null)
+  const [release, setRelease] = useState<DateRelease | null>(null)
   const [note, setNote] = useState('')
   const [refreshFailed, setRefreshFailed] = useState(false)
   const confirming = useRef<AbortController | null>(null)
@@ -133,6 +139,8 @@ function LeaveReview(props: Props) {
     setNote('')
   }
 
+  if (release) return <ReleaseLeaveDatesDialog target={release} viewerId={viewerId}
+    onClose={() => setRelease(null)} onResolved={onResolved} />
   return (
     <ModalDialog title="Manage time off" eyebrow="Scheduler" description={[employeeName, employeeNumber].filter(Boolean).join(' · ')}
       busy={pending} busyLabel="Verifying time off and refreshing availability…" onClose={onClose}>
@@ -156,8 +164,10 @@ function LeaveReview(props: Props) {
                 <>
                   <div className="time-off-record__header"><div><h3>{selection.kind}</h3><p>{selection.label}</p></div></div>
                   <p className="form-note">{end
-                    ? 'Only the remaining leave ends, starting when you confirm. Earlier leave stays on record.'
-                    : 'This cancels the entire request shown above, even outside this week. Confirm the employee no longer needs any of these dates.'} Your reason and the original approval stay in history. No shifts will be assigned or published.</p>
+                    ? 'Only the remaining leave ends, starting when you confirm. Earlier leave stays on record. To keep later dates approved, go back and release selected dates instead.'
+                    : selection.context.released?.length
+                      ? 'This cancels all remaining approved dates shown above, even outside this week. Previously released dates stay in history.'
+                      : 'This cancels the entire request shown above, even outside this week. Confirm the employee no longer needs any of these dates.'} Your reason and the original approval stay in history. No shifts will be assigned or published.</p>
                   <label className="field-stack"><span>{end ? 'Early-return reason' : 'Cancellation reason'}</span>
                     <textarea required rows={3} maxLength={2000} disabled={pending} value={note} onChange={event => setNote(event.target.value)} />
                   </label>
@@ -170,7 +180,13 @@ function LeaveReview(props: Props) {
                   {query.data.map(leave => (
                     <article className="time-off-record" key={leave.id}>
                       <div className="time-off-record__header"><div><h3>{leave.kind}</h3><p>{leave.label}</p></div></div>
+                      {leave.action === 'end' && <p className="form-note">End leave now means the employee is returning immediately. It releases all unused leave on this request.</p>}
+                      {leave.action === 'cancel' && leave.context.released?.length
+                        ? <p className="form-note">Only future leave remains. Cancel approved time off to release all remaining dates.</p>
+                        : leave.action === 'cancel' && leave.context.canReleaseDates && <p className="form-note">This leave has not started. Release just the dates you need, or cancel the entire request.</p>}
                       <div className="time-off-record__actions">
+                        {leave.context.canReleaseDates && <button type="button" className="primary-action"
+                          onClick={() => setRelease({ id: leave.id, employeeId, name: employeeName, context: leave.context })}>Release selected dates</button>}
                         {leave.action ? <button className="secondary-button" type="button" onClick={() => setSelection(leave)}>
                           {leave.action === 'end' ? 'End leave now' : 'Cancel approved time off'}
                         </button> : <p className="form-note">{leave.blockReason ?? 'Ask HR to review this request before making changes.'}</p>}

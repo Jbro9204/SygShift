@@ -10,6 +10,7 @@ import {
   parseSourceCommitFromVersion,
   parseUploadedVersionReceipt,
   probeCandidateWorker,
+  requireHostedQuality,
   releaseOutcomes,
   runProductionRelease,
 } from './production-release-core.mjs'
@@ -89,11 +90,29 @@ function readinessPayload(overrides = {}) {
   }
 }
 
+const hostedRun = { head_branch: 'main', head_sha: releaseCommit, event: 'push', status: 'completed', conclusion: 'success' }
+
+test('requires complete hosted quality on the exact push before release', async () => {
+  for (const patch of [{ head_sha: priorSourceCommit }, { head_branch: 'staging' }, { event: 'schedule' },
+    { status: 'queued' }, { conclusion: 'cancelled' }, { conclusion: 'failure' }]) {
+    await assert.rejects(requireHostedQuality(releaseCommit, async () =>
+      jsonResponse({ total_count: 1, workflow_runs: [{ ...hostedRun, ...patch }] })), /Hosted push quality/)
+  }
+  await assert.rejects(requireHostedQuality(releaseCommit, async () =>
+    jsonResponse({ total_count: 0, workflow_runs: [] })), /Hosted push quality/)
+  await assert.rejects(requireHostedQuality(releaseCommit, async () =>
+    jsonResponse({ total_count: 2, workflow_runs: [hostedRun] })), /Hosted push quality/)
+})
+
 function healthyFetch(overrides = {}) {
   let readinessChecks = 0
   return async (input) => {
     const url = String(input)
     if (overrides[url]) return overrides[url]()
+    if (url.startsWith('https://api.github.com/repos/Jbro9204/SygShift/actions/workflows/security.yml/runs?')) {
+      assert.equal(new URL(url).searchParams.get('head_sha'), releaseCommit)
+      return jsonResponse({ total_count: 1, workflow_runs: [hostedRun] })
+    }
     if (url.endsWith('/api/v1/health')) return jsonResponse({ status: 'ok' })
     if (url.endsWith('/api/v1/ready')) {
       readinessChecks += 1

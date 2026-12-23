@@ -177,6 +177,29 @@ try {
       reason: 'Approved recurring dispatch locations for this post',
     })
     assert.equal(await page.locator('body').getAttribute('data-fixture-mutation-count'), '2')
+    const postPicker = page.getByRole('combobox', { name: 'Scheduling post', exact: true })
+    await page.getByRole('searchbox', { name: 'Find a scheduling post' }).fill('patrol library')
+    const operationalId = '10000000-0000-4000-8000-000000000022'
+    await postPicker.selectOption(operationalId)
+    await page.getByText(/This post groups shifts only/).waitFor()
+    assert.equal(await page.getByRole('checkbox', { name: /PATROL LIBRARY/ }).count(), 0)
+    assert.equal(await property.isChecked(), false)
+    await property.check()
+    await courtHits.fill('2')
+    await page.getByLabel('Reason for changing this post’s list').fill('Recurring library coverage')
+    await page.getByRole('checkbox', { name: /I confirm this change applies/ }).check()
+    await saveList.click()
+    await page.getByText(/Verified\. This post now has a reusable list/).waitFor()
+    await page.getByText('Saved: 2 hits · Post override', { exact: true }).waitFor()
+    assert.deepEqual(JSON.parse(await page.locator('body').getAttribute('data-fixture-floating-post-request')), {
+      postId: operationalId, revision: null, siteIds: ['10000000-0000-4000-8000-000000000010'],
+      hitCounts: { '10000000-0000-4000-8000-000000000010': 2 }, reason: 'Recurring library coverage',
+    })
+    assert(await postPicker.evaluate(element => element.getBoundingClientRect().left >= -1 && element.getBoundingClientRect().right <= innerWidth + 1))
+    await page.getByRole('searchbox', { name: 'Find a scheduling post' }).fill('')
+    await postPicker.selectOption(postId)
+    await page.getByText('Saved: 3 hits · Post override', { exact: true }).waitFor()
+    assert.equal(await page.locator('body').getAttribute('data-fixture-mutation-count'), '3')
     assert.deepEqual(errors, [])
     assert.deepEqual(external, [])
     results.push({ width, theme, scenario: 'floating', passed: true, geometry, postGeometry, verifiedReadback: true, reusablePostReadback: true })

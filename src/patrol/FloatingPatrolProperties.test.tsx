@@ -208,6 +208,34 @@ describe('Floating patrol properties', () => {
     expect(data.get).toHaveBeenCalledExactlyOnceWith(otherShift)
   })
 
+  it('selects a scheduling-only post without a shift, never adding its anchor as a reportable client property', async () => {
+    const postId = 'library-post'
+    const initial: FloatingPatrolPostScope = { postId, active: false, siteIds: [], approvedSiteIds: [], revision: null, hitCounts: {}, managedSiteIds: [] }
+    const saved = { ...initial, active: true, siteIds: ['cherry'], approvedSiteIds: ['cherry'], revision: 1, hitCounts: { cherry: 2 } }
+    data.getPost.mockResolvedValueOnce(initial).mockResolvedValue(saved)
+    data.savePost.mockResolvedValue(saved)
+    const user = await openEditor({ ...workspace, actor: { ...workspace.actor, canManageRoutes: true },
+      scheduleCandidates: [], operationalPosts: [
+        { postId, siteName: 'PATROL LIBRARY', siteCode: 'LIB', postName: 'Patrol Agent' },
+        { postId: 'other-post', siteName: 'Another post', siteCode: null, postName: 'Patrol Agent' },
+      ] }, null)
+    await user.click(screen.getByRole('button', { name: 'Manage reusable post lists' }))
+    await user.type(screen.getByRole('searchbox', { name: 'Find a scheduling post' }), 'patrol-library')
+    expect(screen.queryByRole('option', { name: /Another post/ })).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Scheduling post'), postId)
+    expect(screen.getByText(/This post groups shifts only/)).toBeInTheDocument()
+    await user.click(await screen.findByRole('checkbox', { name: /Cherry Tree/ }))
+    expect(screen.queryByRole('checkbox', { name: /PATROL LIBRARY|No client/ })).not.toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: /Report hits for Cherry Tree/ }), '2')
+    await user.type(screen.getByLabelText('Reason for changing this post’s list'), 'Approve this patrol property')
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this change applies/ }))
+    await user.click(screen.getByRole('button', { name: 'Save reusable list' }))
+    await screen.findByText(/Verified. This post now has a reusable list/)
+    expect(data.savePost).toHaveBeenCalledExactlyOnceWith(postId, { siteIds: ['cherry'], hitCounts: { cherry: 2 }, revision: null, reason: 'Approve this patrol property' })
+    expect(data.getPost.mock.calls).toEqual([[postId], [postId]])
+    expect(data.save).not.toHaveBeenCalled()
+  })
+
   it('shows a reusable list only to an authorized route and assignment manager and verifies exact post readback', async () => {
     const postId = 'floating-dispatch-post'
     const initial: FloatingPatrolPostScope = { postId, active: false, siteIds: [], approvedSiteIds: [], revision: null, hitCounts: {}, managedSiteIds: [] }

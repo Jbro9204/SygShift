@@ -7,6 +7,7 @@ import { RequestsPage } from './RequestsPage'
 import type { TimeOffRequest } from '../data/requests'
 
 const dataMocks = vi.hoisted(() => ({
+  releaseApprovedLeaveDates: vi.fn(),
   cancelApprovedTimeOff: vi.fn(),
   endApprovedTimeOffNow: vi.fn(),
   getCallOffCoverageWorkspace: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('../data/requests', async (loadOriginal) => {
   const original = await loadOriginal<typeof import('../data/requests')>()
   return {
     ...original,
+    releaseApprovedLeaveDates: dataMocks.releaseApprovedLeaveDates,
     cancelApprovedTimeOff: dataMocks.cancelApprovedTimeOff,
     endApprovedTimeOffNow: dataMocks.endApprovedTimeOffNow,
     getCallOffCoverageWorkspace: dataMocks.getCallOffCoverageWorkspace,
@@ -239,6 +241,7 @@ describe('Requests absence coverage workflow', () => {
       idempotentReplay: false,
     })
     dataMocks.withdrawTimeOff.mockResolvedValue(undefined)
+    dataMocks.releaseApprovedLeaveDates.mockReset().mockResolvedValue(undefined)
     dataMocks.cancelApprovedTimeOff.mockReset().mockResolvedValue(undefined)
     dataMocks.endApprovedTimeOffNow.mockReset().mockResolvedValue(undefined)
   })
@@ -330,6 +333,42 @@ describe('Requests absence coverage workflow', () => {
     expect(await screen.findByRole('heading', { name: 'Review Time-Off Request' })).toBeVisible()
     expect(await screen.findByText('Alex Guard')).toBeVisible()
     expect(screen.getByText('Return 10/15/2026')).toBeVisible()
+  })
+
+  it('releases a final date from Time Off and does not present the old return or affected shifts as current', async () => {
+    const ctx = {
+      ...timeOffRequest().cancellationContext, revision: 0, canReleaseDates: true, firstReleasableOn: '2099-10-12',
+      remaining: [{ from: '2099-10-12', through: '2099-10-14', startsAt: '2099-10-12T06:00:00Z', endsAt: '2099-10-15T06:00:00Z' }],
+    }
+    const approved = timeOffRequest({status: 'approved', request_type: 'unpaid_time_off', pay_treatment: 'unpaid',
+      starts_on: '2099-10-12', ends_on: '2099-10-14', return_on: '2099-10-15', cancellationContext: ctx,
+      employee: { id: absentEmployeeId, first_name: 'Test', last_name: 'McTester', preferred_name: null }})
+    dataMocks.getRequestCenter.mockResolvedValue({ ...requestCenter(), callOffs: [], timeOff: [approved] })
+    dataMocks.releaseApprovedLeaveDates.mockImplementationOnce(async () => {
+      dataMocks.getRequestCenter.mockResolvedValue({ ...requestCenter(), callOffs: [], timeOff: [{ ...approved, cancellationContext: {
+        ...ctx, revision: 1, remaining: [{ ...ctx.remaining[0], through: '2099-10-13', endsAt: '2099-10-14T06:00:00Z' }],
+        released: [{ from: '2099-10-14', through: '2099-10-14', recordedAt: '2099-10-01T12:00:00Z' }],
+      }}] })
+    })
+    const user = userEvent.setup()
+    renderPage('/time-off')
+    await user.click(await screen.findByRole('button', { name: 'Release selected dates' }))
+    const dialog = screen.getByRole('dialog', { name: 'Release selected dates' })
+    expect(dialog).toHaveTextContent('Test McTester')
+    fireEvent.change(within(dialog).getByLabelText('First date to release'), { target: { value: '2099-10-14' } })
+    await user.type(within(dialog).getByLabelText('Reason for releasing these dates'), 'Confirmed return')
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm date release' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Done' }))
+    expect(dataMocks.releaseApprovedLeaveDates).toHaveBeenCalledExactlyOnceWith({
+      requestId: timeOffRequestId, employeeId: absentEmployeeId, revision: 0,
+      from: '2099-10-14', through: '2099-10-14', reason: 'Confirmed return',
+    })
+    expect(dataMocks.cancelApprovedTimeOff).not.toHaveBeenCalled()
+    expect(await screen.findByText('Still approved: 10/12/2099 – 10/13/2099')).toBeVisible()
+    expect(screen.getByText('Released dates: 10/14/2099')).toBeVisible()
+    expect(screen.getByText('Original expected return')).toBeVisible()
+    expect(screen.getByText('Original requested time')).toBeVisible()
+    expect(screen.getByText('Originally affected shifts')).toBeVisible()
   })
 
   it('confirms a reason before canceling approved leave and refreshes scheduling availability without assigning a shift', async () => {

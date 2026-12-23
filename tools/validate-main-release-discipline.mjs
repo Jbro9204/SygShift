@@ -152,8 +152,12 @@ if (packageJson.scripts?.['release:verify']
   failures.push('release:verify must run check, the mandatory Time Clock browser workflow, and a fresh build.')
 }
 if (packageJson.scripts?.['test:e2e:scheduler'] !== 'playwright test --config playwright.scheduler.config.ts'
-    || !packageJson.scripts?.check?.includes('&& node tools/scheduler-notice-postgres-regression.mjs && pnpm test:e2e:scheduler &&')) {
-  failures.push('Schedule continuity and vacancy notice tests are mandatory on every release.')
+    || !packageJson.scripts?.check?.includes('&& node tools/scheduler-notice-postgres-regression.mjs && node tools/scheduler-leave-dates-postgres-regression.mjs && pnpm test:e2e:scheduler &&')) {
+  failures.push('Schedule continuity, vacancy notices, selected leave dates and staffing tests are mandatory on every release.')
+}
+if (!packageJson.scripts?.check?.startsWith('pnpm check:toolchain && node tools/branch-policy.mjs && node --test tools/release-postgres.test.mjs &&')
+    || !packageJson.scripts?.['test:patrol-schedule-native']?.includes('node tools/floating-patrol-post-policy-postgres-regression.mjs')) {
+  failures.push('PostgreSQL version parity and high-volume floating patrol policy checks are mandatory.')
 }
 if (packageJson.scripts?.['test:e2e:time-clock'] !== 'node tools/run-time-clock-release-test.mjs') {
   failures.push('test:e2e:time-clock must use the focused repository-controlled Time Clock runner.')

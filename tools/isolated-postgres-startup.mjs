@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { closeSync, existsSync, fstatSync, openSync, readSync, writeFileSync } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
+import { releaseDatabaseTools } from './release-postgres.mjs'
 
 // Local synthetic rehearsals only: callers supply their already-filtered
 // process environment. No application configuration or connection is read.
 export function isolatedPostgresRuntime({ platform, override, environment, lookupBindir } = {}) {
   const paths = platform === 'win32' ? win32 : posix
-  const lookup = lookupBindir ?? (() => execFileSync('pg_config', ['--bindir'], {
-    encoding: 'utf8', timeout: 10_000, windowsHide: true, env: environment,
-  }))
-  const directory = override ?? (platform === 'win32' ? 'C:/Program Files/PostgreSQL/18/bin' : lookup())
+  const directory = override ?? lookupBindir?.() ?? releaseDatabaseTools()
   assert(typeof directory === 'string' && directory.trim(), 'A local PostgreSQL binary directory is required')
+  if (override && !lookupBindir) releaseDatabaseTools({ POSTGRES_BIN: directory.trim() })
   return { bin: paths.resolve(directory.trim()), extension: platform === 'win32' ? '.exe' : '' }
 }
 

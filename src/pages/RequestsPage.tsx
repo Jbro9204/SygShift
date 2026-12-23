@@ -26,6 +26,8 @@ import {
 } from 'lucide-react'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
+import { ReleaseLeaveDatesDialog } from '../components/ReleaseLeaveDatesDialog'
+import { leavePeriods, type DateRelease } from '../schedule/leaveDates'
 import { TimeOffRequestModal, TimeOffReviewDialog } from '../components/TimeOffRequestModal'
 import {
   cancelApprovedTimeOff,
@@ -363,6 +365,7 @@ function TimeOffRequestCard({
   onWithdraw,
   onCancel,
   onEndNow,
+  onReleaseDates,
   ownRequest,
   request,
 }: {
@@ -373,6 +376,7 @@ function TimeOffRequestCard({
   onWithdraw?: (requestId: string) => void
   onCancel?: (requestId: string) => void
   onEndNow?: (requestId: string) => void
+  onReleaseDates?: (release: DateRelease) => void
   ownRequest: boolean
   request: TimeOffRequest
 }) {
@@ -383,6 +387,8 @@ function TimeOffRequestCard({
     ? `${request.partial_day_start.slice(0, 5)} – ${request.partial_day_end.slice(0, 5)}`
     : null
   const affectedShiftCount = Math.max(request.affected_shift_count, request.affected_shifts.length)
+  const released = request.cancellationContext?.released
+  const hasReleases = Boolean(released?.length)
 
   return (
     <article className={`time-off-record${highlighted ? ' time-off-record--highlighted' : ''}`} id={`request-${request.id}`}>
@@ -390,15 +396,20 @@ function TimeOffRequestCard({
         <div>
           {manager ? <span className="time-off-record__employee">{employeeName(request.employee)}{request.employee_number ? ` · ${request.employee_number}` : ''}</span> : null}
           <h3>{timeOffTypeLabel(request.request_type)}</h3>
-          <p>{request.earlyReturn ? 'Originally approved: ' : ''}{formatRequestDateRange(request)}{partialTime ? ` · ${partialTime}` : ''}</p>
+          <p>{request.earlyReturn || hasReleases ? 'Originally approved: ' : ''}{formatRequestDateRange(request)}{partialTime ? ` · ${partialTime}` : ''}</p>
+          {released?.length ? <>
+            <p>Released dates: {leavePeriods(released)}</p>
+            {request.status === 'approved' && !request.earlyReturn &&
+              <p><strong>Still approved: {leavePeriods(request.cancellationContext.remaining ?? [])}</strong></p>}
+          </> : null}
         </div>
         <StatusBadge status={timeOffDisplayStatus(request)} />
       </header>
       <dl className="time-off-record__details">
-        <div><dt>{request.earlyReturn ? 'Leave ended' : 'Expected return'}</dt><dd>{request.earlyReturn ? formatLeaveTimestamp(request.earlyReturn.endedAt, request.earlyReturn.timeZone) : request.return_on ? formatRequestDate(request.return_on) : 'Not provided'}</dd></div>
-        <div><dt>{request.earlyReturn ? 'Original requested time' : 'Requested time'}</dt><dd>{timeOffDurationLabel(request, affectedShiftCount)}</dd></div>
+        <div><dt>{request.earlyReturn ? 'Leave ended' : hasReleases ? 'Original expected return' : 'Expected return'}</dt><dd>{request.earlyReturn ? formatLeaveTimestamp(request.earlyReturn.endedAt, request.earlyReturn.timeZone) : request.return_on ? formatRequestDate(request.return_on) : 'Not provided'}</dd></div>
+        <div><dt>{request.earlyReturn || hasReleases ? 'Original requested time' : 'Requested time'}</dt><dd>{timeOffDurationLabel(request, affectedShiftCount)}</dd></div>
         <div>
-          <dt>Affected shifts</dt>
+          <dt>{hasReleases ? 'Originally affected shifts' : 'Affected shifts'}</dt>
           <dd>{affectedShiftCount > 0 ? `${affectedShiftCount} published shift${affectedShiftCount === 1 ? '' : 's'}` : 'No published shifts found'}</dd>
           {shiftNames.length > 0 ? <small>{shiftNames.join(' · ')}{affectedShiftCount > shiftNames.length ? ` +${affectedShiftCount - shiftNames.length} more` : ''}</small> : null}
         </div>
@@ -421,6 +432,10 @@ function TimeOffRequestCard({
       ) : null}
       {request.status === 'approved' && !request.earlyReturn && !request.cancellationContextUnavailable && manager && !ownRequest ? (
         <footer className="time-off-record__actions">
+          {request.cancellationContext?.canReleaseDates && onReleaseDates && <button className="primary-action"
+            disabled={mutationPending} type="button" onClick={() => onReleaseDates({ id: request.id, employeeId: request.employee_id,
+              name: employeeName(request.employee), context: request.cancellationContext! })}>Release selected dates</button>}
+          {request.cancellationContext?.canEndNow && <p className="form-note">End leave now releases the entire unused remainder immediately.</p>}
           {request.cancellationContext?.canEndNow && onEndNow
             ? <button className="secondary-button" disabled={mutationPending} onClick={() => onEndNow(request.id)} type="button">End leave now</button>
             : request.cancellationContext?.canCancel && onCancel
@@ -491,6 +506,7 @@ function TimeOffWorkspace({
     </nav>
   }
 
+  const [release, setRelease] = useState<DateRelease | null>(null)
   const renderRecords = (items: TimeOffRequest[]) => items.map((request) => (
     <TimeOffRequestCard
       highlighted={request.id === highlightedRequestId}
@@ -501,6 +517,7 @@ function TimeOffWorkspace({
       onWithdraw={() => onWithdraw(request)}
       onCancel={() => onCancel(request)}
       onEndNow={() => onEndNow(request)}
+      onReleaseDates={setRelease}
       ownRequest={request.employee_id === viewerEmployeeId}
       request={request}
     />
@@ -508,6 +525,7 @@ function TimeOffWorkspace({
 
   return (
     <div className="time-off-workspace">
+      {manager && release && <ReleaseLeaveDatesDialog viewerId={viewerEmployeeId} target={release} onClose={() => setRelease(null)} />}
       <section className="time-off-workspace__welcome" aria-labelledby="time-off-workspace-title">
         <div className="time-off-workspace__welcome-icon"><CalendarOff aria-hidden="true" size={28} /></div>
         <div>
@@ -624,7 +642,8 @@ function CancelTimeOffDialog({ endNow, mutation, onClose, onCanceled, request, s
     <ModalDialog busy={mutation.isPending} busyLabel={endNow ? 'Ending leave now...' : 'Canceling approved time off...'} onClose={onClose}
       title={endNow ? 'End approved leave now?' : 'Cancel approved time off?'} description={endNow ? 'Release only the unused remainder of this approved unpaid leave. Earlier leave and the original approval remain in history.' : 'Only future, unused hourly or flex time off can be canceled here. Original approval and request history are preserved.'}>
       <form className="time-off-review-form" onSubmit={submit}>
-        <div className="time-off-withdraw-summary"><strong>{employeeName(request.employee)}</strong><span>{endNow ? 'Originally approved: ' : ''}{formatRequestDateRange(request)}</span>{endNow && request.cancellationContext ? <small>Leave time zone: {request.cancellationContext.timeZone}. Original end: {formatLeaveTimestamp(request.cancellationContext.endsAt, request.cancellationContext.timeZone)}.</small> : null}</div>
+        {request.cancellationContext?.released?.length ? <p className="form-note">Remaining approved dates: {leavePeriods(request.cancellationContext.remaining ?? [])}. This action releases all unused dates.</p> : null}
+        <div className="time-off-withdraw-summary"><strong>{employeeName(request.employee)}</strong><span>{endNow || request.cancellationContext?.released?.length ? 'Originally approved: ' : ''}{formatRequestDateRange(request)}</span>{endNow && request.cancellationContext ? <small>Leave time zone: {request.cancellationContext.timeZone}. Original end: {formatLeaveTimestamp(request.cancellationContext.endsAt, request.cancellationContext.timeZone)}.</small> : null}</div>
         <p className="form-note">{endNow ? 'The server records the end time when you confirm. The employee can be considered for shifts starting then, including tonight, but any time before that stays approved leave. This does not assign a shift, change published schedules, or change hours, pay, or leave balances. HR-linked leave and locked payroll require separate reconciliation.' : 'Cancel only when the employee no longer needs this leave. This removes the time-off scheduling restriction; it does not assign a shift, change published schedules, or change hours, pay, or leave balances. HR-linked leave and locked payroll require separate reconciliation.'}</p>
         <label className="field-stack"><span>{endNow ? 'Early-return reason' : 'Cancellation reason'}</span><textarea data-dialog-autofocus disabled={mutation.isPending} maxLength={2000} onChange={(event) => setNote(event.target.value)} required rows={3} value={note} /></label>
         {!statusVerified ? <div className="inline-alert" role={statusPending ? 'status' : 'alert'}>{statusPending ? 'Checking the current request status…' : 'The current request status could not be verified. Your reason is still here; refresh before confirming.'}{!statusPending ? <button className="secondary-button" onClick={onRefresh} type="button">Refresh request status</button> : null}</div>
@@ -727,6 +746,8 @@ export function CoverageWorkflowDialog({
   const workspaceQuery = useQuery({
     queryKey: ['call-off-coverage', report.id],
     queryFn: () => getCallOffCoverageWorkspace(report.id),
+    refetchInterval: query => query.state.data?.actionable ? 60_000 : false,
+    refetchOnWindowFocus: 'always',
   })
   const mutation = useMutation({
     mutationFn: resolveCallOffCoverage,
@@ -841,7 +862,7 @@ export function CoverageWorkflowDialog({
                 {candidateDirectory.sections.map((section) => <section aria-labelledby={`coverage-candidate-${section.key}`} className="coverage-candidate-group" key={section.key} role="group">
                   <div className="coverage-candidate-group__heading"><div><h3 id={`coverage-candidate-${section.key}`}>{section.label}</h3><p>{section.description}</p></div><span>{section.candidates.length}</span></div>
                   <div className="coverage-candidate-group__options">
-                    {section.candidates.map((candidate) => <label className={replacementEmployeeId === candidate.id ? 'is-selected' : ''} key={candidate.id}><input checked={replacementEmployeeId === candidate.id} disabled={!candidate.eligible} name="replacement-employee" onChange={() => { setReplacementEmployeeId(candidate.id); setAllowOvertime(false) }} type="radio" /><span><strong>{candidate.name}</strong><small>{candidate.employeeNumber ? `${candidate.employeeNumber} · ` : ''}{candidate.isFlex ? 'Flex' : candidate.workClassification || candidate.employmentType} · {candidate.noOverlap ? 'No shift conflict' : 'Schedule conflict'}{candidate.requiresOvertimeApproval ? ` · ${Math.round(candidate.overtimeMinutes / 60 * 10) / 10} projected overtime hr` : ' · No projected overtime'}</small>{candidate.blockReason ? <em>{candidate.blockReason}</em> : null}</span></label>)}
+                    {section.candidates.map((candidate) => <label className={replacementEmployeeId === candidate.id ? 'is-selected' : ''} key={candidate.id}><input checked={replacementEmployeeId === candidate.id} disabled={!candidate.eligible} name="replacement-employee" onChange={() => { setReplacementEmployeeId(candidate.id); setAllowOvertime(false) }} type="radio" /><span><strong>{candidate.name}</strong><small>{candidate.employeeNumber ? `${candidate.employeeNumber} · ` : ''}{candidate.isFlex ? 'Flex' : candidate.workClassification || candidate.employmentType} · {candidate.noOverlap ? 'No shift conflict' : 'Schedule conflict'}{candidate.requiresOvertimeApproval ? ` · ${Math.round(candidate.overtimeMinutes / 60 * 10) / 10} projected overtime hr` : ' · No projected overtime'}</small>{candidate.staffingUntil && <em>Unavailable until {formatLeaveTimestamp(candidate.staffingUntil, 'America/Denver')} · Confirm before assigning.</em>}{candidate.blockReason ? <em>{candidate.blockReason}</em> : null}</span></label>)}
                   </div>
                 </section>)}
                 {candidateDirectory.matchingCount === 0 ? <p className="coverage-candidate-empty">No employees match that search.</p> : null}
@@ -863,6 +884,7 @@ export function CoverageWorkflowDialog({
 
           {step === 3 ? <section className="coverage-panel coverage-review">
             <h3>Review before saving</h3>
+            {selectedCandidate?.staffingUntil && <p className="inline-alert" role="status">Unavailable until {formatLeaveTimestamp(selectedCandidate.staffingUntil, 'America/Denver')}. Confirm availability before assigning.</p>}
             <dl><div><dt>Original assignment</dt><dd>{workspace.callOff.employeeName} · preserved</dd></div><div><dt>Coverage plan</dt><dd>{coverageChoices.find((choice) => choice.value === mode)?.label}</dd></div>{selectedCandidate ? <div><dt>Replacement</dt><dd>{selectedCandidate.name}{selectedCandidate.requiresOvertimeApproval ? ' · overtime approved' : ''}</dd></div> : null}<div><dt>Shift</dt><dd>{workspace.shift.title} · {workspace.shift.location}</dd></div></dl>
             <label htmlFor="coverage-management-note"><span>Required management note</span><textarea aria-label="Required management note" autoFocus id="coverage-management-note" maxLength={2000} minLength={8} onChange={(event) => setReason(event.target.value)} placeholder="Record who confirmed the plan and any operational details needed for the audit history." required rows={4} value={reason} /><small>{reason.trim().length}/2,000 · minimum 8 characters</small></label>
             {mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}

@@ -26,6 +26,18 @@ vi.mock('../lib/supabase', () => ({
 }))
 
 describe('LoginPage', () => {
+  it('does not auto-enter with a retained provider session after explicit sign-out', () => {
+    localStorage.setItem('sygshift:browser-sign-out:v1', 'out:manual')
+    try {
+      loginMocks.getSession.mockResolvedValue({ data: { session: { access_token: 'stale' } } })
+      render(<MemoryRouter><LoginPage /></MemoryRouter>)
+      expect(screen.getByLabelText('Username')).toBeEnabled()
+      expect(loginMocks.getSession).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem('sygshift:browser-sign-out:v1')
+    }
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     loginMocks.getSession.mockResolvedValue({ data: { session: null } })

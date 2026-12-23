@@ -343,10 +343,12 @@ test('isolates candidate browser verification onto the reserved Playwright port 
   try {
     const result = await createIsolatedCandidateEnvironment(temporaryDirectory, {
       LOCALAPPDATA: join(tmpdir(), 'reviewed-browser-cache'),
+      POSTGRES_BIN: join(tmpdir(), 'reviewed-postgres-17'),
       PATH: 'C:/toolchain/bin',
       PLAYWRIGHT_PORT_OFFSET: '0',
     })
     assert.equal(result.environment.PLAYWRIGHT_PORT_OFFSET, '1000')
+    assert.equal(result.isolatedEnvironment.POSTGRES_BIN, join(tmpdir(), 'reviewed-postgres-17'))
     assert.equal(result.isolatedEnvironment.PLAYWRIGHT_PORT_OFFSET, '1000')
     assert.equal(result.environment.PLAYWRIGHT_BROWSERS_PATH, join(tmpdir(), 'reviewed-browser-cache', 'ms-playwright'))
     assert.equal(result.environment.PLAYWRIGHT_PORT_OFFSET === '0', false)

@@ -6,9 +6,11 @@ create table public.employees(id uuid primary key, status text);
 create table public.clients(id uuid primary key, status text, archived_at timestamptz);
 create table public.sites(id uuid primary key, client_id uuid references public.clients(id), active boolean);
 create table public.posts(id uuid primary key, site_id uuid references public.sites(id), active boolean, requires_armed boolean);
-create table public.schedules(id uuid primary key,status text,week_starts_on date,revision integer,published_at timestamptz);
+create table public.schedules(id uuid primary key,status text,week_starts_on date,revision integer,published_at timestamptz,
+  previous_revision_id uuid,published_by uuid);
 create table public.shifts(id uuid primary key, schedule_id uuid references public.schedules(id), post_id uuid references public.posts(id), starts_at timestamptz, ends_at timestamptz,
-  time_zone text default 'America/Denver', requires_armed boolean default false, canceled_at timestamptz, event_id uuid, work_type text default 'post', assignment_type text default 'standard');
+  time_zone text default 'America/Denver', requires_armed boolean default false, canceled_at timestamptz, event_id uuid, work_type text default 'post', assignment_type text default 'standard',
+  time_zone_source text,time_zone_employee_id uuid,payroll_category text,coverage_source_shift_id uuid);
 create table public.shift_assignments(id uuid primary key,shift_id uuid references public.shifts(id),employee_id uuid references public.employees(id),
   status text default 'assigned',canceled_at timestamptz,assigned_at timestamptz default now());
 create table public.patrol_assignments(id uuid primary key,shift_id uuid,employee_id uuid,status text,canceled_at timestamptz);

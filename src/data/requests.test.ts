@@ -1,13 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   employeeName,
   parseCallOffCoverageWorkspace,
   parseRequestCenterPayload,
   parseRequestCenterRecords,
+  releaseApprovedLeaveDates,
   requestShiftLocation,
   requestShiftTitle,
   type RequestShift,
 } from './requests'
+
+const rpc = vi.hoisted(() => vi.fn())
+vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({ rpc }) }))
 
 const employee = {
   id: '10000000-0000-4000-8000-000000000001',
@@ -30,6 +34,25 @@ const shift: RequestShift = {
 }
 
 describe('request center contracts', () => {
+  it('stops a stalled date release without retrying an unconfirmed write', async () => {
+    vi.useFakeTimers()
+    try {
+      const abortSignal = vi.fn((_signal: AbortSignal) => new Promise<never>(() => {}))
+      rpc.mockReturnValueOnce({ abortSignal })
+      const release = releaseApprovedLeaveDates({
+        requestId: '50000000-0000-4000-8000-000000000001', employeeId: employee.id,
+        revision: 0, from: '2099-08-02', through: '2099-08-02', reason: 'Synthetic release',
+      })
+      const rejection = expect(release).rejects.toThrow(/refresh.*before retrying/i)
+      await vi.advanceTimersByTimeAsync(15_001)
+      await rejection
+      expect(abortSignal.mock.calls[0][0].aborted).toBe(true)
+      expect(rpc).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('accepts the exact nested records returned by the database', () => {
     const parsed = parseRequestCenterRecords({
       timeOff: [{

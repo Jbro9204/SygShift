@@ -4,11 +4,11 @@ const mcTester = 'bb88e823-ecf5-4ac1-b33e-000000000000'
 const writes = async (page: Page) => page.evaluate(() => (Reflect.get(window, 'fixtureCalls') as string[])
   .filter(name => !name.startsWith('get_') && name !== 'sygilant_schedule_publish_warnings_v1'))
 
-async function openScheduler(page: Page, scenario: 'future' | 'current' | 'denied' | 'locked') {
+async function openScheduler(page: Page, scenario: 'future' | 'current' | 'denied' | 'locked' | 'partial' | 'dispatch') {
   await page.context().route('**/*', route => route.request().url().startsWith('http://127.0.0.1:4298/') ? route.continue() : route.abort())
   await page.addInitScript(value => sessionStorage.setItem('scheduler-leave', value), scenario)
   await page.goto('/scheduler?week=2030-01-06')
-  await expect(page.getByRole('button', {name:'Site coverage'})).toBeVisible()
+  if (scenario !== 'dispatch') await expect(page.getByRole('button', {name:'Site coverage'})).toBeVisible()
 }
 
 async function blockedOpening(page: Page) {
@@ -89,6 +89,55 @@ test('HR can end in-progress leave while keeping unsaved shift inputs and requir
   await employee.selectOption(mcTester)
   await expect(editor.getByRole('button', {name:'Save draft shift'})).toBeEnabled()
   expect(await writes(page)).toEqual(['end_approved_time_off_now'])
+})
+
+test('HR releases only the selected date for McTester and keeps later leave approved', async ({page}) => {
+  await openScheduler(page, 'partial')
+  const row = await blockedOpening(page)
+  await row.getByRole('button', {name:/Manage time off/}).click()
+  await page.getByRole('button', {name:'Release selected dates'}).click()
+  const release = page.getByRole('dialog', {name:'Release selected dates'})
+  await release.getByLabel('First date to release').fill('2030-01-08')
+  await expect(release).toContainText('Keep approved: 01/09/2030')
+  await release.getByLabel('Reason for releasing these dates').fill('Synthetic partial release')
+  await release.getByRole('button', {name:'Confirm date release'}).click()
+  await expect(release).toContainText('Still approved: 01/09/2030')
+  await release.getByRole('button', {name:'Done'}).click()
+  await expect(page.getByRole('dialog')).toContainText('No matching approved time off')
+  await page.getByRole('button', {name:'Close dialog'}).click()
+  await expect(row.getByRole('button', {name:'Assign Test McTester'})).toBeEnabled()
+  expect(await writes(page)).toEqual(['release_approved_leave_dates_v1'])
+})
+
+test('HR can set and clear a temporary status without changing leave or schedule', async ({page}) => {
+  await openScheduler(page, 'future')
+  await page.getByRole('button', {name:'Employee schedule', exact:true}).click()
+  await page.getByLabel('Work on employee schedule').selectOption(mcTester)
+  await page.getByRole('button', {name:'Set unavailable until'}).click()
+  const dialog = page.getByRole('dialog', {name:'Temporary unavailability'})
+  await dialog.getByLabel('Until date (Denver)').fill('2030-01-08')
+  await dialog.getByLabel('Until time (Denver)').fill('12:00')
+  await dialog.getByLabel('Reason for the audit record').fill('Synthetic notice')
+  await dialog.getByRole('button', {name:'Save staffing notice'}).click()
+  await expect(dialog).toContainText('Staffing notice saved.')
+  await dialog.getByRole('button', {name:'Done'}).click()
+  await expect(page.getByText('Temporarily unavailable · 1')).toBeVisible()
+  await page.getByRole('button', {name:/^Unavailable until/}).click()
+  await dialog.getByRole('combobox').selectOption('clear')
+  await dialog.getByLabel('Reason for the audit record').fill('Synthetic notice')
+  await dialog.getByRole('button', {name:'Clear notice'}).click()
+  await expect(dialog).toContainText('Notice cleared.')
+  expect(await writes(page)).toEqual(['set_staffing_advisory_v1','set_staffing_advisory_v1'])
+})
+
+test('Dispatch sees the McTester staffing notice and Denver return time, without leave details or editing', async ({page}) => {
+  await openScheduler(page, 'dispatch')
+  await page.getByText('Temporarily unavailable · 1').click()
+  const notice = page.locator('details.operations-panel li').filter({hasText:'Test McTester'})
+  await expect(notice).toContainText(/Unavailable until 01\/08\/2030, 12:00 PM.*MST/)
+  await expect(page.getByRole('button', {name:/unavailable until/i})).toHaveCount(0)
+  expect(await page.evaluate(() => Reflect.get(window, 'fixtureCalls'))).not.toContain('get_time_off_request_page_v1')
+  expect(await writes(page)).toEqual([])
 })
 
 test('Scheduler without request management cannot inspect or change approved leave', async ({page}) => {

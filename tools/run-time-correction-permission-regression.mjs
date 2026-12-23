@@ -1,3 +1,4 @@
+import { releaseDatabaseTools } from './release-postgres.mjs'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -9,7 +10,7 @@ import { correctionPermissionMigration, correctionPermissionSignature, timeCorre
 // No environment connection string is read and no existing database is used.
 // The sole database is created under this process's disposable local cluster.
 const root = resolve(import.meta.dirname, '..')
-const bin = process.env.POSTGRES_BIN ?? (process.platform === 'win32' ? 'C:/Program Files/PostgreSQL/18/bin' : '/usr/lib/postgresql/18/bin')
+const bin = releaseDatabaseTools()
 const extension = process.platform === 'win32' ? '.exe' : ''
 assert(existsSync(join(bin, 'initdb' + extension)), 'Native isolated PostgreSQL binaries are required.')
 const directory = mkdtempSync(join(tmpdir(), 'sygshift-time-correction-permission-'))

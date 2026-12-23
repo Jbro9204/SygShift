@@ -23,6 +23,14 @@ function candidate(overrides: Partial<CallOffCoverageCandidate>): CallOffCoverag
 }
 
 describe('coverage candidate directory', () => {
+  it('does not recommend a temporarily unavailable guard but keeps authorized selection available', () => {
+    const guard = candidate({ isFlex: true, staffingUntil: '2099-12-27T18:00:00Z', requiresOvertimeApproval: true })
+    const directory = buildCoverageCandidateDirectory([guard], '', false)
+    expect(directory.availableCount).toBe(1)
+    expect(directory.overtimeCount).toBe(1)
+    expect(directory.sections.map(section => section.key)).toEqual(['advisory'])
+    expect(directory.sections[0].candidates[0].eligible).toBe(true)
+  })
   it('keeps every available non-Flex employee visible after a long Flex list', () => {
     const candidates = [
       ...Array.from({ length: 15 }, (_, index) => candidate({

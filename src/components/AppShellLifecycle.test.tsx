@@ -335,6 +335,31 @@ function prepareNativeSession() {
 }
 
 describe('AppShell native session continuity', () => {
+  it('drops an old workspace on page restore after a sign-out and new login in another tab', async () => {
+    prepareNativeSession()
+    const { queryClient } = renderShell('/')
+    expect(await screen.findByText('Platform home')).toBeInTheDocument()
+    localStorage.setItem('sygshift:browser-sign-out:v1', 'in:peer')
+    act(() => { window.dispatchEvent(new Event('pageshow')) })
+    expect(await screen.findByText('Native login')).toBeInTheDocument()
+    expect(queryClient.getQueryData(['session-context'])).toBeUndefined()
+    expect(localStorage.getItem('sygshift:browser-sign-out:v1')).toBe('in:peer')
+  })
+
+  it('one peer sign-out closes the native workspace and ignores delayed sign-in and shared events', async () => {
+    const session = prepareNativeSession()
+    const { queryClient } = renderShell('/')
+    expect(await screen.findByText('Platform home')).toBeInTheDocument()
+    const replay = shared.authListener
+    const sharedUpdate = shared.browserListener
+    localStorage.setItem('sygshift:browser-sign-out:v1', 'out:peer')
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'sygshift:browser-sign-out:v1' })) })
+    expect(await screen.findByText('Native login')).toBeInTheDocument()
+    act(() => { replay?.('SIGNED_IN', session); sharedUpdate?.('updated') })
+    expect(screen.queryByText('Platform home')).not.toBeInTheDocument()
+    expect(queryClient.getQueryData(['session-context'])).toBeUndefined()
+  })
+
   it('retains an unsaved field and session data during repeated SIGNED_IN events while rechecking access and mandatory actions', async () => {
     const session = prepareNativeSession()
     const { getSessionContextWithSignal } = await import('../data/auth')

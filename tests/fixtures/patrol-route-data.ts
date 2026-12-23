@@ -29,6 +29,7 @@ const fixture: PatrolWorkspace = {
   ],
 }
 if (floatingScenario) {
+  fixture.operationalPosts = [{ postId: '10000000-0000-4000-8000-000000000022', siteName: 'PATROL LIBRARY', postName: 'Patrol Agent', siteCode: null }]
   const candidate = {
     employeeId: connectEmployeeId, employeeName: 'Sample Guard', siteName: 'Sample schedule location',
     postName: 'Sample post', requiresArmed: false, timeZone: 'America/Denver',
@@ -128,10 +129,10 @@ export async function saveFloatingPatrolScope(target: FloatingPatrolTarget, { si
   floatingScope = { ...prior, hitCounts, siteDefaultHitCounts: sampleSiteDefaults(siteIds), postRevision: null, approvedSiteIds: siteIds, siteIds, configured: true, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length), status: siteIds.length ? 'ready' : 'blocked' }
   return structuredClone(floatingScope)
 }
-let floatingPostScope: FloatingPatrolPostScope | null = null
+const floatingPostScopes = new Map<string, FloatingPatrolPostScope>()
 export async function getFloatingPatrolPostScope(postId: string): Promise<FloatingPatrolPostScope> {
-  if (!floatingScenario || !fixture.locations.some((site) => site.postId === postId)) return forbidden()
-  return structuredClone(floatingPostScope ?? { postId, hitCounts: {}, managedSiteIds: [], siteIds: [], approvedSiteIds: [], active: false, revision: null })
+  if (!floatingScenario || !(fixture.locations.some((site) => site.postId === postId) || fixture.operationalPosts?.some(post => post.postId === postId))) return forbidden()
+  return structuredClone(floatingPostScopes.get(postId) ?? { postId, hitCounts: {}, managedSiteIds: [], siteIds: [], approvedSiteIds: [], active: false, revision: null })
 }
 export async function saveFloatingPatrolPostScope(postId: string, { siteIds, revision, reason, hitCounts }: FloatingChange) {
   const prior = await getFloatingPatrolPostScope(postId)
@@ -139,7 +140,8 @@ export async function saveFloatingPatrolPostScope(postId: string, { siteIds, rev
   mutationCount += 1
   document.body.dataset.fixtureMutationCount = String(mutationCount)
   document.body.dataset.fixtureFloatingPostRequest = JSON.stringify({ postId, siteIds, revision, reason, hitCounts })
-  floatingPostScope = { ...prior, hitCounts, siteDefaultHitCounts: sampleSiteDefaults(siteIds), siteIds, approvedSiteIds: siteIds, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length) }
+  const floatingPostScope = { ...prior, hitCounts, siteDefaultHitCounts: sampleSiteDefaults(siteIds), siteIds, approvedSiteIds: siteIds, revision: (revision ?? 0) + 1, active: Boolean(siteIds.length) }
+  floatingPostScopes.set(postId, floatingPostScope)
   return structuredClone(floatingPostScope)
 }
 export async function getPatrolReleaseReadiness() {

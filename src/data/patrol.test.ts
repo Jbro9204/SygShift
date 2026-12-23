@@ -17,6 +17,16 @@ describe('patrol route data contracts', () => {
     expect((await getPatrolWorkspace()).locations).toEqual([location])
   })
 
+  it('keeps operational scheduling posts independent from reportable locations', async () => {
+    const post = { postId: crypto.randomUUID(), postName: 'Patrol Agent', siteName: 'PATROL LIBRARY', siteCode: null }
+    rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_patrol_makeup_work' ? [] : {
+      actor: { employeeId: crypto.randomUUID(), canExportReports: false, canManageAssignments: true, canManageExceptions: false,
+        canManageRoutes: true, canViewEvidence: false, canViewOperations: true },
+      assignments: [], locations: [], operationalPosts: [post], makeupQueue: [], routes: [], scheduleCandidates: [],
+    } }))
+    expect(await getPatrolWorkspace()).toMatchObject({ operationalPosts: [post], locations: [] })
+  })
+
   it('passes the exact request identity and expected version to the backend', async () => {
     const route = { ...input(), id: crypto.randomUUID(), expectedVersionId: crypto.randomUUID() }
     rpc.mockResolvedValue({ error: null, data: route.id })

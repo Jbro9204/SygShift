@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { beginBrowserSignOut, confirmExplicitLogin, signOutStamp } from './browserSignOut'
 import {
   clearSharedIdentitySession,
   getSharedIdentitySessionExpiresAt,
@@ -20,6 +21,28 @@ afterEach(() => {
 })
 
 describe('shared identity browser session', () => {
+  it('discards a shared response arriving after logout and only resumes after a fresh explicit login', async () => {
+    const response = () => Response.json({
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      persistent: false,
+      sharedIdentityToken: sharedToken,
+      supabaseSession: { accessToken: 'fresh', refreshToken: 'fresh-refresh' },
+    })
+    let release!: (value: Response) => void
+    const request = vi.fn<() => Promise<Response>>().mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      .mockImplementation(async () => response())
+    vi.stubGlobal('fetch', request)
+    const old = hydrateSharedIdentitySession()
+    beginBrowserSignOut()
+    release(response())
+    await expect(old).resolves.toBeNull()
+    expect(getSharedIdentitySessionToken()).toBeNull()
+    await expect(hydrateSharedIdentitySession()).resolves.toBeNull()
+    expect(request).toHaveBeenCalledOnce()
+    confirmExplicitLogin(signOutStamp())
+    await expect(hydrateSharedIdentitySession()).resolves.toMatchObject({ accessToken: 'fresh' })
+  })
+
   it('keeps the shared bearer in module memory and never Web Storage', () => {
     window.localStorage.clear()
     window.sessionStorage.clear()

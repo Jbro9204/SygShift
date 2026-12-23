@@ -1,9 +1,10 @@
+import { releaseDatabaseTools } from './release-postgres.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { renderAuthBanSerializationRepairSql, validateAuthBanRepairManifest } from './auth-ban-serialization-repair.mjs'
 
@@ -12,8 +13,7 @@ import { renderAuthBanSerializationRepairSql, validateAuthBanRepairManifest } fr
 // Application .env files, database URLs, credentials and account APIs are unused.
 assert.equal(process.versions.node, '24.19.0', 'Use the repository-pinned Node.js 24.19.0 runtime.')
 const extension = process.platform === 'win32' ? '.exe' : ''
-const bin = resolve(process.env.AUTH_BAN_TEST_POSTGRES_BIN ?? (process.platform === 'win32'
-  ? 'C:/Program Files/PostgreSQL/18/bin' : '/usr/lib/postgresql/18/bin'))
+const bin = releaseDatabaseTools({ ...process.env, POSTGRES_BIN: process.env.AUTH_BAN_TEST_POSTGRES_BIN ?? process.env.POSTGRES_BIN })
 for (const name of ['initdb', 'postgres', 'pg_ctl', 'psql', 'createdb']) {
   assert(existsSync(join(bin, name + extension)), `Native isolated PostgreSQL binary missing: ${name}`)
 }

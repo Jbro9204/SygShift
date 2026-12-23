@@ -12,6 +12,7 @@ import {
 } from '../data/auth'
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase'
 import { beginLoginSound, cancelLoginSound } from '../lib/notificationSounds'
+import { browserSignedOut, signOutStamp, watchBrowserSignOut } from '../lib/browserSignOut'
 
 type LoginLocationState = {
   from?: {
@@ -47,15 +48,21 @@ export function LoginPage() {
 
   useEffect(() => {
     let active = true
+    const stamp = signOutStamp()
+    const unsubscribe = watchBrowserSignOut(() => {
+      setAlreadySignedIn(false)
+      setSessionRetryAvailable(false)
+      setCheckingSession(false)
+    })
 
     async function checkSession() {
-      if (!isSupabaseConfigured) {
+      if (!isSupabaseConfigured || browserSignedOut()) {
         setCheckingSession(false)
         return
       }
 
       const { data } = await getSupabaseClient().auth.getSession()
-      if (!active) return
+      if (!active || stamp !== signOutStamp()) return
 
       if (!data.session) {
         setSessionRetryAvailable(false)
@@ -65,11 +72,12 @@ export function LoginPage() {
 
       try {
         await getSessionContext()
-        if (active) {
+        if (active && stamp === signOutStamp()) {
           setSessionRetryAvailable(false)
           setAlreadySignedIn(true)
         }
       } catch (error) {
+        if (!active || stamp !== signOutStamp()) return
         if (isTransientSessionContextError(error)) {
           if (active) {
             setErrorMessage('SygShift could not verify your secure session yet. Your sign-in was kept; retry the check when the connection recovers.')
@@ -77,7 +85,9 @@ export function LoginPage() {
           }
           return
         }
-        await signOut()
+        await signOut().catch(() => {
+          if (active) setErrorMessage('Signed out on this browser. Server sign-out could not be confirmed.')
+        })
       } finally {
         if (active) setCheckingSession(false)
       }
@@ -87,6 +97,7 @@ export function LoginPage() {
 
     return () => {
       active = false
+      unsubscribe()
     }
   }, [sessionCheckVersion])
 

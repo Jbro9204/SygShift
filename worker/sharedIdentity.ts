@@ -481,20 +481,14 @@ async function clearSharedSession(request: Request, config: SharedIdentityConfig
     ? await decryptEnvelope<SharedIdentitySessionEnvelope>(cookieValue, config.sessionSecret)
     : null
   if (validSharedSessionEnvelope(shared)) {
-    try {
-      await callServiceRpc('service_revoke_shared_identity_session', {
-        target_request_id: requestId,
-        target_token_hash: await sha256Hex(shared.sessionToken),
-      }, config)
-    } catch {
-      // Browser sign-out must still clear the protected cookie if revocation is temporarily unavailable.
-    }
+    // The logout error handler still clears every bridge cookie. Do not
+    // acknowledge a failed server revocation as a confirmed sign-out.
+    await callServiceRpc('service_revoke_shared_identity_session', {
+      target_request_id: requestId,
+      target_token_hash: await sha256Hex(shared.sessionToken),
+    }, config)
   }
-  const response = responseEmpty(204)
-  response.headers.append('set-cookie', clearCookie(sessionCookie))
-  response.headers.append('set-cookie', clearCookie(bootstrapCookie))
-  response.headers.append('set-cookie', clearCookie(ticketCookie))
-  return response
+  return clearAllSharedIdentityCookies(responseEmpty(204))
 }
 
 function clearAllSharedIdentityCookies(response: Response): Response {

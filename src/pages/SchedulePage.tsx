@@ -74,6 +74,8 @@ import { ShiftHours } from './SchedulerHours'
 import { SchedulerRoster, RosterOptions, RosterStatus, ManageTimeOff } from './SchedulerRoster'
 import { SchedulerTimeOffDialog } from '../components/SchedulerTimeOffDialog'
 import { LeaveReviewContext, coverageSummary, hasLeaveConflict, shiftWindow, type LeaveTarget } from '../schedule/leaveReview'
+import { StaffingAdvisories, StaffingEditor } from '../components/StaffingAdvisories'
+import { useStaffingAdvisories } from '../data/staffingAdvisories'
 import { useSchedulerRoster, type RosterQuery } from '../data/schedulerRoster'
 import './schedulerHours.css'
 import { downloadScheduleCalendar } from '../schedule/calendar'
@@ -3305,6 +3307,9 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   }, [employeeFilter, employeeFilterOptions, employeeRows, visibleEmployeeRows])
   const focusedEmployeeId = scheduleView === 'employee' && employeeFilter !== 'all' ? employeeFilter : null
   const leaveEmployee = builderOptionsQuery.data?.employees.find(e => e.id === focusedEmployeeId)
+  const staffingNotices = useStaffingAdvisories(selectionReady && isSupabaseConfigured && sessionQuery.data?.hasMfa
+    && sessionHasAnyPermission(sessionQuery.data, ['scheduler.view','scheduler.manage','schedule.view','schedule.manage','schedule.publish'])
+    ? rosterScope : null)
   const leaveScope = canEditScheduler && selectionReady && !isHistoricalSchedulerWeek
     && sessionHasAnyPermission(sessionQuery.data, ['requests.manage']) && activeSelectionOwnerId
     ? JSON.stringify([activeSelectionOwnerId, weekKey]) : null
@@ -3864,6 +3869,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         ) : null}
       </section>
 
+      <StaffingAdvisories status={staffingNotices} />
       {canUseScheduler ? (
         <div className="scheduler-display-tools" role="group" aria-label="Scheduler display">
           <button ref={workspace.focusButton} className="secondary-button secondary-button--small" onClick={workspace.toggleFocus}
@@ -5116,6 +5122,10 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                           startsAt: scheduleWallClockToInstant(weekKey, '00:00', 'America/Denver'),
                           endsAt: scheduleWallClockToInstant(format(addWeeks(weekStart, 1), 'yyyy-MM-dd'), '00:00', 'America/Denver'),
                         }] }} />}
+                      {canEditScheduler && !isHistoricalSchedulerWeek && leaveEmployee && leaveEmployee.id !== activeSelectionOwnerId
+                        && staffingNotices.rows && sessionHasAnyPermission(sessionQuery.data, ['requests.manage','scheduler.manage','schedule.manage'])
+                        && <StaffingEditor key={rosterScope + ':' + leaveEmployee.id} employee={{ id: leaveEmployee.id, name: scheduleEmployeeName(leaveEmployee) }}
+                          current={staffingNotices.rows.find(item => item.employeeId === leaveEmployee.id)} />}
                     </div>
                   ) : null}
                 </div>

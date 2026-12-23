@@ -37,6 +37,16 @@ function baseInput() {
 }
 
 describe('deriveSystemServiceStatus', () => {
+  it('distinguishes the first scheduled check from a failed update without showing online', () => {
+    const readiness = {
+      ...ready, status: 'degraded' as const, ready: false, awaitingFirstCycle: true,
+      checks: { ...ready.checks, scheduledRuntimeFresh: false },
+    }
+    const result = deriveSystemServiceStatus({ ...baseInput(), readiness })
+    expect(result.state).toBe('attention')
+    expect(result.issues[0].summary).toContain('Update in progress')
+    expect(deriveSystemServiceStatus({ ...baseInput(), readiness: { ...readiness, awaitingFirstCycle: false } }).state).toBe('disruption')
+  })
   it('reports online only after readiness and maintenance checks succeed', () => {
     expect(deriveSystemServiceStatus(baseInput())).toMatchObject({ issues: [], state: 'online' })
   })

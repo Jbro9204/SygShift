@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { activateSharedIdentitySupabaseSession, deactivateSharedIdentitySupabaseSession } from '../lib/supabase'
 import { publishSharedIdentityBrowserEvent } from '../lib/sharedIdentityBrowserSync'
+import { confirmExplicitLogin, signOutStamp } from '../lib/browserSignOut'
 import {
   clearSharedIdentityServerSession,
   setSharedIdentitySession,
@@ -31,6 +32,7 @@ export function SharedIdentityCallbackPage() {
 
   useEffect(() => {
     let active = true
+    const stamp = signOutStamp()
     void (async () => {
       try {
         window.history.replaceState(null, '', '/auth/shared-identity/callback')
@@ -43,6 +45,7 @@ export function SharedIdentityCallbackPage() {
           method: 'POST',
         })
         const payload = await response.json().catch(() => null) as Partial<FinalizationResponse> | null
+        if (stamp !== signOutStamp()) throw new Error('Your sign-in changed. Sign in again.')
         if (!response.ok || !isFinalizationResponse(payload)) {
           throw new Error('The shared SygShift session could not be verified.')
         }
@@ -50,6 +53,7 @@ export function SharedIdentityCallbackPage() {
           payload.supabaseSession.accessToken,
           payload.supabaseSession.refreshToken,
         )
+        confirmExplicitLogin(stamp)
         setSharedIdentitySession(
           payload.sharedIdentityToken,
           payload.expiresAt,
@@ -59,8 +63,10 @@ export function SharedIdentityCallbackPage() {
         publishSharedIdentityBrowserEvent('updated')
         navigate(payload.destination, { replace: true })
       } catch (callbackError) {
-        await clearSharedIdentityServerSession()
-        deactivateSharedIdentitySupabaseSession()
+        if (stamp === signOutStamp()) {
+          await clearSharedIdentityServerSession()
+          if (stamp === signOutStamp()) deactivateSharedIdentitySupabaseSession()
+        }
         if (active) setError(callbackError instanceof Error ? callbackError.message : 'SygShift could not be opened.')
       }
     })()

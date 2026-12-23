@@ -9459,8 +9459,21 @@ async function readiness(environment: Environment, requestId: string): Promise<R
     .every(([, value]) => value))
   const ready = configured && scheduledRuntimeFresh
   const status = !configured ? 'misconfigured' : ready ? 'ready' : 'degraded'
+  // Only a clean, recent cycle from another revision qualifies. Never advertise
+  // readiness or reuse the preceding revision's proof to pass promotion.
+  const awaitingFirstCycle = Boolean(
+    configured && !ready && scheduledRuntime?.mode === 'closed'
+    && scheduledRuntime.consecutiveFailures === 0
+    && scheduledRuntime.nextProbeAtMs === null
+    && scheduledRuntime.lastFullSuccessAtMs !== null
+    && scheduledRuntime.lastFullSuccessAtMs <= readinessCheckedAtMs
+    && readinessCheckedAtMs - scheduledRuntime.lastFullSuccessAtMs < 120_000
+    && /^[0-9a-f]{40}$/.test(scheduledRuntime.lastFullSuccessSourceCommit ?? '')
+    && scheduledRuntime.lastFullSuccessSourceCommit !== sourceCommit.value,
+  )
 
   return json({
+    awaitingFirstCycle,
     checks,
     ready,
     requestId,

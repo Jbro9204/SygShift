@@ -1,4 +1,5 @@
 import { lstat, mkdir, mkdtemp, open, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -45,6 +46,7 @@ const childEnvironmentKeys = new Set([
 const proxyEnvironmentKeys = new Set(['ALL_PROXY', 'HTTP_PROXY', 'HTTPS_PROXY'])
 const noProxyEnvironmentKeys = new Set(['NO_PROXY'])
 const isolatedChildEnvironmentKeys = Object.freeze([
+  'POSTGRES_BIN',
   'APPDATA',
   'HOME',
   'LOCALAPPDATA',
@@ -579,7 +581,11 @@ export async function createIsolatedCandidateEnvironment(temporaryDirectory, inh
     mkdir(appDataDirectory, { mode: 0o700, recursive: true }),
     mkdir(localAppDataDirectory, { mode: 0o700, recursive: true }),
   ])
+  const portable = join(inheritedEnvironment.LOCALAPPDATA || '', 'Guardianship-QA', 'PostgreSQL', '17', 'pgsql', 'bin')
+  const databaseDirectory = inheritedEnvironment.POSTGRES_BIN ||
+    (process.platform === 'win32' && isAbsolute(portable) && existsSync(join(portable, 'postgres.exe')) ? portable : null)
   const isolatedEnvironment = {
+    ...(databaseDirectory ? { POSTGRES_BIN: databaseDirectory } : {}),
     APPDATA: appDataDirectory,
     HOME: runtimeRoot,
     LOCALAPPDATA: localAppDataDirectory,
