@@ -78,9 +78,28 @@ const definitions = [
   sourceFunction(root, '20261026142700_bound_payroll_effective_event_source.sql', 'private.refresh_timekeeping_effective_event_projection_trigger'),
   between(projection,'create trigger zzz_refresh_timekeeping_effective_projection','do $catch_up_effective_event_projection$'),
 ]
+// PG16 includes parser offsets in pg_proc.proargdefaults. Define the three
+// default-bearing fixture functions in the canonical form a replay uses, so
+// byte-for-byte checks cover real metadata, not the fixture's indentation.
+// Both immutable migrations and their security postconditions run unchanged.
+const canonicalFixture = `do $fixture_defaults$
+declare
+  f regprocedure;
+  original text;
+begin
+  foreach f in array array[
+    'public.supervisor_correct_time_event_details(uuid,timestamptz,public.time_event_kind,boolean,text)'::regprocedure,
+    'private.refresh_attendance_alert_schedule_state(date,uuid,boolean)'::regprocedure,
+    'private.service_reconcile_operational_alert_lifecycle_pre_call_off(boolean)'::regprocedure
+  ] loop
+    original := pg_get_functiondef(f);
+    execute original;
+    if pg_get_functiondef(f) is distinct from original then raise exception 'Fixture definition changed: %',f; end if;
+  end loop;
+end $fixture_defaults$;`
 const rehearsal = [
   'begin;',fixture.schema.replace("'active','inactive'", "'active','inactive','leave'").replace("'web','supervisor'", "'web','supervisor','system'"),
-  fixture.functions,fixture.protection,schema, ...definitions,body(correctionPermissionMigration),seed,
+  fixture.functions,fixture.protection,schema, ...definitions,canonicalFixture,body(correctionPermissionMigration),seed,
   body('20261223174114_timecard_write_integrity.sql'),scenarios,reconciliationSql(root),
   sourceFunction(root,attendance,'private.attendance_exception_has_current_required_assignment'),
   read(join(root,'supabase/tests/timecard_automation_integrity.sql')),'rollback;',
@@ -98,7 +117,9 @@ const run = (name, args, options = {}) => {
     encoding: 'utf8', env: environment, windowsHide: true, timeout: 45_000,
     ...(name === 'pg_ctl' ? { stdio: 'ignore' } : {}), ...options,
   })
-  assert.equal(result.status, 0, result.error?.message ?? result.stderr ?? result.stdout)
+  // ON_ERROR_STOP can close stdin early. Preserve the PostgreSQL diagnostic
+  // even when the Node writer also reports EPIPE.
+  assert.equal(result.status, 0, [result.stderr, result.error?.message].filter(Boolean).join('\n') || result.stdout)
   return (result.stdout ?? '').trim()
 }
 const db = 'sygshift_timecard_write_fixture'
