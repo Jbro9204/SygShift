@@ -2,6 +2,7 @@
 
 ## Workflow
 
+- Request history remains readable when cancellation details are absent. Ineligible requests do not offer release controls.
 - Scheduler → Employee schedule → choose an employee → Manage time off, or open the approved request in Time Off. For eligible unpaid leave, release a single future day or a continuous range in the request's time zone. Review both the dates being released and those remaining approved, enter a reason, and confirm. No shifts are created or published. Review availability and coverage separately.
 - Cancel approved time off releases all remaining dates when none have been used. If the first day was released earlier, cancel the last future day this way even after the original start. End leave now is only for someone returning immediately. When leave has already been used and today is a gap, release selected future dates instead.
 - Scheduler → Employee schedule → Set unavailable until. Authorized staff can add, change or clear a temporary notice. The notice expires automatically. Staffing views show the end time without the private reason, and warn on affected coverage and shift selections. Notices do not block assignment or change leave, punches, pay or payroll.

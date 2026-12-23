@@ -400,7 +400,7 @@ function TimeOffRequestCard({
           {released?.length ? <>
             <p>Released dates: {leavePeriods(released)}</p>
             {request.status === 'approved' && !request.earlyReturn &&
-              <p><strong>Still approved: {leavePeriods(request.cancellationContext.remaining ?? [])}</strong></p>}
+              <p><strong>Still approved: {leavePeriods(request.cancellationContext?.remaining ?? [])}</strong></p>}
           </> : null}
         </div>
         <StatusBadge status={timeOffDisplayStatus(request)} />
