@@ -73,4 +73,22 @@
 @media (max-width: 640px) {
   .timecard-timeline { margin: 0 12px; }
   .timecard-change__line { grid-template-columns: 1fr; gap: 2px; }
+
+  .time-correction-editor.time-correction-editor--modal,
+  .time-correction-editor--modal .time-correction-editor__fields,
+  .time-correction-editor--modal .time-correction-editor__actions {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  .time-correction-editor.time-correction-editor--modal .time-correction-editor__actions {
+    display: grid;
+  }
+
+  .time-correction-editor.time-correction-editor--modal .time-correction-editor__actions button {
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }

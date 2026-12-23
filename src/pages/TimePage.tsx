@@ -1270,7 +1270,7 @@ export function TimeMaintenanceWorkbench({
               busy={correctionMutation.isPending}
               busyLabel="Saving time correction..."
               className="modal-dialog--time-workflow modal-dialog--time-correction"
-              description={`${selectedEvent.employeeName} · Workday ${formatDateOnly(selectedEvent.operationalDate)} · ${formatTime(selectedEvent.effectiveAt, selectedEvent.timeZone)}`}
+              description={`${selectedEvent.employeeName} · Workday ${formatDateOnly(selectedEvent.operationalDate)} · Punch ${formatOperationalDateTime(selectedEvent.effectiveAt, { includeTimeZoneName: true })}`}
               onClose={() => setSelectedEvent(null)}
               title="Correct punch"
             >

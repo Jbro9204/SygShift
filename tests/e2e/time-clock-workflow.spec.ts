@@ -1,6 +1,33 @@
 import { expect, test } from '@playwright/test'
 
 const fixture = `http://127.0.0.1:${4186 + Number(process.env.PLAYWRIGHT_PORT_OFFSET ?? 0)}/tests/fixtures/clock-ui.html`
+test('supervisor timecard: overnight date, elapsed time, mobile actions and cancel', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 820 })
+  await page.goto(new URL('supervisor-timecard.html', fixture).href)
+  const correct = page.getByRole('button', { name: 'Correct punch', exact: true }).last()
+  await correct.click()
+  const editor = page.getByRole('dialog', { name: 'Correct punch' })
+  await expect(editor).toContainText('Workday 10/31/2026 · Punch 11/01/2026')
+  await expect(editor.locator('input[type=date]')).toHaveValue('2026-11-01')
+  const time = editor.locator('input[type=time]')
+  await expect(time).toHaveValue('06:00')
+  await time.fill('05:45')
+  await expect(editor).toContainText('Estimated worked time: 8h 45m')
+  for (const width of [320, 360, 390, 1440]) {
+    await page.setViewportSize({ width, height: 820 })
+    await expect.poll(() => editor.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    for (const name of ['Cancel', 'Save corrected punch']) {
+      const button = editor.getByRole('button', { name, exact: true })
+      await button.scrollIntoViewIfNeeded()
+      await expect(button).toBeInViewport({ ratio: 0.99 })
+    }
+  }
+  await editor.getByRole('button', { name: 'Cancel' }).click()
+  await expect(editor).toHaveCount(0)
+  await correct.click()
+  await expect(time).toHaveValue('06:00')
+})
+
 for (const surface of ['home', 'workspace']) {
   for (const scenario of ['early', 'empty']) {
     test(`${surface}: ${scenario} clock-in opens real forced acknowledgment without a punch`, async ({ page }) => {
