@@ -30,7 +30,7 @@ import {
   getTrainingCatalog,
   markEmployeeActionViewed,
   publishTrainingVersion,
-  trainingCalendarDate,
+  actionCalendarDate,
   trainingComplianceCsv,
   type EmployeeActionCenter,
   type EmployeeActionHistoryItem,
@@ -196,7 +196,7 @@ function EmployeeActions({ data, employeeTimeZone, busyId, emptyCopy, onOpen, on
               <article className="action-item" key={item.id} onClick={() => onOpen('announcement', item.id)}>
                 <div className="action-item__icon"><Megaphone aria-hidden="true" size={22} /></div>
                 <div className="action-item__body">
-                  <div className="action-item__title"><h3>{item.title}</h3><ActionStatus status={item.status} /></div>
+                  <div className="action-item__title"><h3>{announcementDisplayText(item.title)}</h3><ActionStatus status={item.status} /></div>
                   <p>{announcementDisplayText(item.body)}</p>
                   <small>Version {item.version} · Due {formatDate(item.dueAt)} · Viewed {formatDateTime(item.viewedAt)}</small>
                 </div>
@@ -227,7 +227,7 @@ function EmployeeActions({ data, employeeTimeZone, busyId, emptyCopy, onOpen, on
                     {inLearning ? <p>Open My Learning and select this course to continue.</p>
                       : item.instructions ? <div className="action-instructions">{item.instructions}</div> : null}
                     <small>
-                      Version {item.version} · {item.cycleOn ? 'Cycle ' + trainingCalendarDate(item.cycleOn) : 'Effective ' + trainingCalendarDate(item.effectiveOn)}
+                      Version {item.version} · {item.cycleOn ? 'Cycle ' + actionCalendarDate(item.cycleOn) : 'Effective ' + actionCalendarDate(item.effectiveOn)}
                       {' · '}{item.dueAt ? 'Due ' + formatDate(item.dueAt) : 'No due date'}
                     </small>
                     {!inLearning ? <TrainingMaterial item={item} /> : null}
@@ -257,7 +257,7 @@ function EmployeeActions({ data, employeeTimeZone, busyId, emptyCopy, onOpen, on
               <article className="action-item" key={item.id} onClick={() => onOpen('schedule', item.id)}>
                 <div className="action-item__icon"><CalendarCheck2 aria-hidden="true" size={22} /></div>
                 <div className="action-item__body">
-                  <div className="action-item__title"><h3>Week of {formatDate(item.weekStartsOn)}</h3><ActionStatus status={item.status} /></div>
+                  <div className="action-item__title"><h3>Week of {actionCalendarDate(item.weekStartsOn)}</h3><ActionStatus status={item.status} /></div>
                   <p>Published revision {item.scheduleRevision} on {formatDateTime(item.publishedAt)}.</p>
                   <div className="schedule-ack-shifts">
                     {item.shifts.map((shift) => (
@@ -311,7 +311,7 @@ function scheduleHistoryLocations(item: EmployeeActionHistoryItem): string[] {
 function ActionHistoryDetails({ item, onClose }: { item: EmployeeActionHistoryItem; onClose: () => void }) {
   const locations = scheduleHistoryLocations(item)
   return (
-    <ModalDialog className="modal-dialog--action-history" description="This is a read-only audit record. Corrections create a new linked action instead of changing this outcome." onClose={onClose} title={item.title}>
+    <ModalDialog className="modal-dialog--action-history" description="This is a read-only audit record. Corrections create a new linked action instead of changing this outcome." onClose={onClose} title={item.actionType === 'announcement' ? announcementDisplayText(item.title) : item.title}>
       <div className="action-history-detail">
         <div className="action-history-detail__status"><ActionStatus status={item.status} /><span>{historyResolutionLabel(item)}</span></div>
         <dl>
@@ -367,7 +367,7 @@ function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
         {historyQuery.data && !historyQuery.data.items.length ? <div className="action-history-empty"><Archive aria-hidden="true" size={28} /><div><strong>No completed actions match these filters.</strong><span>Change the filters or return after an assigned action is resolved.</span></div></div> : null}
         {historyQuery.data?.items.length ? <div className="action-history-list">{historyQuery.data.items.map((item) => (
           <article key={`${item.actionType}-${item.id}`}>
-            <div className="action-history-list__main"><span className="action-history-type">{historyTypeLabel(item.actionType)}</span><strong>{item.title}</strong><small>{item.employeeName} · {item.contextLabel ?? 'Action Center record'}</small></div>
+            <div className="action-history-list__main"><span className="action-history-type">{historyTypeLabel(item.actionType)}</span><strong>{item.actionType === 'announcement' ? announcementDisplayText(item.title) : item.title}</strong><small>{item.employeeName} · {item.contextLabel ?? 'Action Center record'}</small></div>
             <div><span>Outcome</span><ActionStatus status={item.status} /></div>
             <div><span>Resolved</span><strong>{formatDateTime(item.resolvedAt)}</strong><small>{item.resolvedByName ?? 'SygShift automation'}</small></div>
             <button className="secondary-button" onClick={() => setSelected(item)} type="button"><Eye aria-hidden="true" size={16} />View details</button>

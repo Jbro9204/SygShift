@@ -266,7 +266,7 @@ vi.mock('./MaintenanceNotice', () => ({
 }))
 vi.mock('./SystemStatusIndicator', () => ({ SystemStatusIndicator: () => null }))
 vi.mock('./SupportHelpButton', () => ({ SupportHelpButton: () => null }))
-vi.mock('./SygSphereLauncher', () => ({ SygSphereLauncher: () => null }))
+vi.mock('./SygSphereLauncher', () => ({ SygSphereLauncher: () => null, SygSphereMobileLauncher: () => null }))
 vi.mock('./SygilantLauncher', () => ({ SygilantLauncher: () => null }))
 vi.mock('./SygTasksLauncher', () => ({ SygTasksLauncher: () => null }))
 vi.mock('./SygTasksAlarmHost', () => ({ SygTasksAlarmHost: () => null }))

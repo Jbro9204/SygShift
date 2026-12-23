@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   opportunityAvailability,
+  opportunityCoverageLabel,
   opportunityLocation,
   opportunityRequest,
   opportunityRequestError,
@@ -34,6 +35,14 @@ const opportunity: Opportunity = {
 }
 
 describe('open opportunity presentation', () => {
+  it('shows one month on historical event labels without modifying the event', () => {
+    const event = { ...opportunity.event!, name: 'Coverage · Dec December 10' }
+    const historical = { ...opportunity, event, starts_at: '2025-12-10T17:00:00Z' }
+    expect(opportunityTitle(historical)).toBe('Coverage · December 10')
+    expect(opportunityCoverageLabel(historical)).toBe('Coverage · December 10')
+    expect(event.name).toBe('Coverage · Dec December 10')
+  })
+
   it('uses an event name and standalone location when no permanent site exists', () => {
     expect(opportunityTitle(opportunity)).toBe('Community event')
     expect(opportunityLocation(opportunity)).toBe('Civic Center')

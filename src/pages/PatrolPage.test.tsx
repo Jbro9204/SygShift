@@ -472,6 +472,29 @@ function renderRecovery(canManage = true) {
   return render(<QueryClientProvider client={queryClient}><MemoryRouter initialEntries={['/patrol/recovery']}><Routes><Route path="/patrol/:patrolTab" element={<PatrolPage />} /></Routes></MemoryRouter></QueryClientProvider>)
 }
 
+describe('Patrol Activity report access', () => {
+  it('keeps self-service patrol available without advertising an unauthorized report', async () => {
+    const value = workspace(false)
+    const { queryClient } = renderOperations('/patrol', value)
+    const employeeId = value.actor.employeeId
+    const setAccess = (id: string, permissions: string[]) => act(async () => {
+      queryClient.setQueryData(['session-context'], { employeeId: id, permissions })
+    })
+    expect(await screen.findByRole('button', { name: 'Open My Patrol' })).toBeEnabled()
+    expect(screen.queryByRole('link', { name: 'Open report' })).not.toBeInTheDocument()
+    await setAccess(employeeId, ['patrol.self.view'])
+    expect(screen.queryByText('Patrol Activity report')).not.toBeInTheDocument()
+    await setAccess(employeeId, ['patrol.reports.view'])
+    expect(await screen.findByRole('link', { name: 'Open report' })).toHaveAttribute('href', '/reports/patrolActivity')
+    await setAccess(employeeId, ['reports.view', 'patrol.operations.view'])
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Open report' })).not.toBeInTheDocument())
+    await setAccess(employeeId, ['patrol.manage'])
+    expect(await screen.findByRole('link', { name: 'Open report' })).toBeVisible()
+    await setAccess(crypto.randomUUID(), ['patrol.manage'])
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Open report' })).not.toBeInTheDocument())
+  })
+})
+
 describe('Patrol schedule connection review', () => {
   function reviewWorkspace(removed = false) {
     const value = workspace(true)

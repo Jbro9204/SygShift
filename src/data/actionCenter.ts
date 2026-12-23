@@ -393,8 +393,8 @@ function csvValue(value: unknown): string {
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
-// Cycle dates are calendar days, not instants in the viewer's time zone.
-export function trainingCalendarDate(day: string): string {
+// Schedule weeks and training cycles are calendar days, not instants in the viewer's time zone.
+export function actionCalendarDate(day: string): string {
   return day.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$2/$3/$1')
 }
 
@@ -411,7 +411,7 @@ export function trainingComplianceCsv(report: EmployeeActionComplianceReport): s
     record.completedAt,
     record.status,
     record.attestation,
-    ...(includeCycles ? [record.cycleOn ? trainingCalendarDate(record.cycleOn) : ''] : []),
+    ...(includeCycles ? [record.cycleOn ? actionCalendarDate(record.cycleOn) : ''] : []),
   ])
   return [header, ...rows].map((row) => row.map(csvValue).join(',')).join('\n')
 }

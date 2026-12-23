@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/22/2026 - Staffing and Guard reliability
+
+- Separate full-week and remaining work, verify staffing per selected opening, restore scheduler filters, and keep mobile clock, reporting and document controls usable. Local development and 90-case clock browser checks passed. No hosted changes. See [checks and release limits](docs/changelogs/CHANGELOG_2026-12-22_STAFFING_AND_GUARD_RELIABILITY.md).
+
 ## 12/16/2026 - Protected ticket email routing
 
 - Use the exact native Sygilant ticket link and generic copy for work and personal delivery. See `docs/changelogs/CHANGELOG_2026-12-16_SECURE_TICKET_MAIL.md` for tests, paired release and rollback boundaries.

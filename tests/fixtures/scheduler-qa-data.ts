@@ -31,7 +31,7 @@ function lookup(name: string, args: Record<string,any> = {}) {
     const proposedMinutes = 480 * (name === 'get_scheduled_overtime_create_preview_v2' ? args.shift_operational_dates.length : 1)
     const resultingMinutes = currentMinutes + proposedMinutes
     const overtimeMinutes = Math.max(0, resultingMinutes - 2400)
-    return {employeeId,shiftId:shift.id,currentMinutes,proposedMinutes,resultingMinutes,overtimeMinutes,
+    return {employeeId,shiftId:args.target_shift_id??shift.id,currentMinutes,proposedMinutes,resultingMinutes,overtimeMinutes,
       additionalOvertimeMinutes:overtimeMinutes,requiresOverride:overtimeMinutes>0,weekStartsOn:week,weekEndsOn:'2030-01-12',countedShifts:[]}
   }
   switch(name) {
@@ -42,6 +42,17 @@ function lookup(name: string, args: Record<string,any> = {}) {
       has_mfa:true,mfa_required:true,mfa_enrolled_at:null,must_change_password:false,password_changed_at:null,
     }
     case 'get_weekly_schedule_payload': {
+      if (args.target_week_starts_on === week && sessionStorage.getItem('multi-seat')) {
+        return {...draft,shifts:[{...shift,headcount_required:3,assignments:[{id:id(42),status:'assigned',employee:people[0]}]}]}
+      }
+      if (args.target_week_starts_on === week && sessionStorage.getItem('open-week')) {
+        const shifts = Array.from({ length: 7 }, (_, i) => {
+          const date = '2030-01-' + String(6 + i).padStart(2,'0')
+          return { ...shift, id:id(30+i), post:i<5?post:restrictedPost,
+            starts_at:date+'T15:00:00Z', ends_at:date+'T23:00:00Z' }
+        })
+        return {...draft,revision:11,shifts}
+      }
       if (args.target_week_starts_on === week && sessionStorage.getItem('assigned-days')) {
         const assigned = ['2030-01-06','2030-01-07'].map((date,i)=>({
           ...shift, id:id(31+i), is_open:false, starts_at:date+'T15:00:00Z', ends_at:date+'T23:00:00Z',
@@ -52,10 +63,12 @@ function lookup(name: string, args: Record<string,any> = {}) {
       return {...draft,week_starts_on:args.target_week_starts_on}
     }
     case 'get_schedule_builder_options': return {employees:people,posts:[post,armedPost,restrictedPost]}
-    case 'get_maintenance_status': return {active:[],recentlyCompleted:[],upcoming:[],serverTime:'2030-01-07T17:00:00Z'}
+    case 'get_maintenance_status': return {active:[],recentlyCompleted:[],upcoming:[],serverTime:sessionStorage.getItem('server-time')??'2030-01-07T17:00:00Z'}
     case 'get_availability_workspace': return {role:'scheduler',hasMfa:true,employees:[],availability:[]}
     case 'sygilant_schedule_publish_warnings_v1': return {checkedAt:'2030-01-07T17:00:00Z',total:0,warnings:[]}
-    case 'get_scheduler_roster_v1': return {siteId:args.target_site_id,mode:restricted?'restricted':'standard',canManage:true,review:[],
+    case 'get_scheduler_roster_v1': {
+      if(args.target_shift_id && sessionStorage.getItem('roster-error')) throw new Error('Synthetic roster interruption')
+      return {siteId:args.target_site_id,mode:restricted?'restricted':'standard',canManage:true,review:[],
       employees:people.map((p,i)=>({
         employeeId:p.id,fieldStaff:true,trained:i===0,hasWorkedHere:i===0,expired:false,
         status:i===2?'restricted':saved===p.id?'approved':'default',expiresOn:null,available:true,
@@ -64,6 +77,7 @@ function lookup(name: string, args: Record<string,any> = {}) {
         blockers:i===2?['Site restriction']:(restricted || args.target_post_id===restrictedPost.id) && saved!==p.id?['Approval needed']:[],
         warnings:args.target_requires_armed&&!p.has_armed_guard_credential?['No current armed credential for this shift.']:[],
       }))}
+    }
     case 'save_scheduler_coverage_v1':
       if(args.target_mode) restricted = args.target_mode==='restricted'
       else saved = args.target_employee_id
@@ -77,7 +91,7 @@ function lookup(name: string, args: Record<string,any> = {}) {
       targetAssignmentType:'standard',targetLocation:site.name,overlappingShiftId:null,overlappingAssignmentType:null,
       overlappingLocation:null,overlappingDate:null,overlappingStartsAt:null,overlappingEndsAt:null,overlappingTimeZone:null}
     case 'get_shift_work_type_map': case 'get_shift_assignment_type_map': case 'get_shift_payroll_category_map':
-    case 'get_shift_coverage_status_map': case 'get_schedule_staffing_suggestions': return []
+    case 'get_shift_coverage_status_map': return []
     default: throw new Error('No fixture for '+name)
   }
 }

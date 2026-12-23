@@ -9,12 +9,26 @@ vi.mock('../data/operations', async (original) => ({ ...await original<typeof im
 vi.mock('../data/notifications', async (original) => ({ ...await original<typeof import('../data/notifications')>(), getMyNotifications: mocks.inbox }))
 vi.mock('../components/NotificationPreferences', () => ({ NotificationPreferences: () => null }))
 import { NotificationsPage } from './NotificationsPage'
+import { HeaderNotificationButton } from '../components/HeaderNotificationButton'
 const id = '10000000-0000-4000-8000-000000000001'
 beforeEach(() => {
   mocks.inbox.mockResolvedValue({ permissions: { canSend: true, canManageDelivery: true }, summary: { unread: 0, requiresAction: 0, urgent: 0 }, notifications: [], page: { total: 0, totalPages: 1 } })
   mocks.center.mockResolvedValue({ summary: { pending: 1, delivered: 0, failed: 0 }, batches: [], page: { total: 0, totalPages: 1 } })
   mocks.process.mockReset()
 })
+it('names the SygShift inbox without changing the bell count, accessible name, or destination', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryData(['my-notifications', 'badge'], { unread: 11, requiresAction: 1, urgent: 0 })
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/notifications']}>
+    <HeaderNotificationButton enabled={false} /><NotificationsPage />
+  </MemoryRouter></QueryClientProvider>)
+  const link = screen.getByRole('link', { name: 'Open notifications: 11 unread, action required' })
+  expect(link).toHaveAttribute('href', '/notifications')
+  expect(link).toHaveAttribute('title', 'SygShift employee notifications: 11 unread, action required')
+  expect(link).toHaveTextContent('11')
+  expect(await screen.findByText(/Sygilant counts alerts and required notices separately/)).toBeVisible()
+})
+
 describe('manual notification delivery outcomes', () => {
   it.each([
     { label: 'held', delivered: [], held: [id], suppressed: [], failed: [], processed: 1, expected: '1 held for review (not automatically resent)' },

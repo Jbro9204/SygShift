@@ -29,7 +29,6 @@ import {
   getScheduledOvertimeCreatePreview,
   getScheduledOvertimePreview,
   getScheduledOvertimeUpdatePreview,
-  getScheduleStaffingSuggestions,
   getWeeklySchedule,
   publishEmployeeScheduleSlice,
   publishScheduleDraft,
@@ -47,7 +46,6 @@ import {
   type ScheduleBuilderPost,
   type ScheduledOvertimeCreatePreview,
   type ScheduleShift,
-  type StaffingSuggestion,
   type WeeklySchedule,
 } from '../data/schedule'
 import { notificationProcessSummary, processNotificationBatch } from '../data/operations'
@@ -80,7 +78,7 @@ import { downloadScheduleCalendar } from '../schedule/calendar'
 import { copyWeekFailureMessage } from '../schedule/copyWeekFeedback'
 import { usePersonalScheduleDateBasis } from '../schedule/personalScheduleDate'
 import { useSchedulerWorkspace } from '../schedule/schedulerWorkspace'
-import { initialGuardView, useSchedulerViewHandoff, type GuardView } from '../schedule/schedulerView'
+import { initialGuardView, useSchedulerViewHandoff, useSchedulerViewRecovery, type GridView, type GuardView } from '../schedule/schedulerView'
 import '../schedule/schedulerWorkspace.css'
 import {
   runAfterScheduleWallClockPreflight,
@@ -136,6 +134,7 @@ interface SchedulerCoverageGroup {
   code: string | null
   name: string
   openSlots: number
+  weekOpenSlots: number
   reviewCount: number
   shiftCount: number
   status: 'covered' | 'has-open' | 'needs-review' | 'empty'
@@ -308,21 +307,22 @@ function selectedBuilderEmployee(employees: ScheduleBuilderEmployee[], employeeI
   return employees.find((employee) => employee.id === employeeId) ?? null
 }
 
-function verifiedSuggestions(suggestions: StaffingSuggestion | undefined, roster: RosterQuery) {
-  return suggestions?.suggestions.filter(({employeeId}) => {
-    const row = roster.byId.get(employeeId)
-    return row?.available && row.qualified && !row.blockers.length && !row.warnings.length
-      && (row.fieldStaff || (!row.expired && ['approved','preferred'].includes(row.status)))
-      && row.projection && !row.projection.requiresOverride
-  }).sort((a,b) => roster.byId.get(a.employeeId)!.currentMinutes - roster.byId.get(b.employeeId)!.currentMinutes) ?? []
-}
-
-function staffingCandidateName(
-  employees: ScheduleBuilderEmployee[],
-  candidate: StaffingSuggestion['suggestions'][number],
-): string {
-  const employee = employees.find((item) => item.id === candidate.employeeId)
-  return employee ? builderEmployeeName(employee) : candidate.name
+// Both editors already request the server-verified roster for the exact opening
+// (including unsaved timing changes). Never rank a whole draft or stale results.
+function verifiedSuggestions(shift: ScheduleShift, employees: ScheduleBuilderEmployee[], roster: RosterQuery) {
+  if (!roster.data || roster.isFetching || !roster.hasShift || !operationalOpenSlots(shift)) return []
+  return employees.flatMap(employee => {
+    const row = roster.byId.get(employee.id)
+    if (!row?.available || !row.qualified || row.blockers.length || row.warnings.length
+      || row.projection?.shiftId !== shift.id || row.projection.requiresOverride || employeeOwnsShift(shift, employee.id)
+      || row.status === 'restricted') return []
+    const approved = !row.expired && (row.status === 'approved' || row.status === 'preferred')
+    if (!approved && (!row.fieldStaff || roster.data?.mode === 'restricted')) return []
+    return [{
+      employeeId: employee.id, name: builderEmployeeName(employee), minutes: row.currentMinutes,
+      reason: hourLabel(row.currentMinutes) + ' scheduled · ' + hourLabel(row.projection.resultingMinutes) + ' projected',
+    }]
+  }).sort((a, b) => a.minutes - b.minutes || a.name.localeCompare(b.name))
 }
 
 function sessionHasAnyPermission(session: SessionContext | null | undefined, permissions: readonly string[]): boolean {
@@ -532,6 +532,14 @@ function operationalAssignmentCount(shift: ScheduleShift): number {
 
 function operationalOpenSlots(shift: ScheduleShift): number {
   return Math.max(shift.headcount_required - operationalAssignmentCount(shift), 0)
+}
+
+function weekOpenSlots(shifts: ScheduleShift[]) {
+  return shifts.reduce((total, shift) => total + operationalOpenSlots(shift), 0)
+}
+
+function openingLabel(week: number, remaining: number) {
+  return `${week} open this week · ${remaining} today onward`
 }
 
 function vacancyPatrolRecoveryEligible(
@@ -968,25 +976,25 @@ function EmployeePersonalSchedulePanel({
 }
 
 function EditShiftDialog({
+  draftServerTime,
   weekKey, ownerId,
   availabilityRecords,
   employees,
   focusEmployeeId,
   posts,
   shift,
-  suggestions,
   mutation,
   onClose,
   onRequestRemove,
 }: {
   weekKey: string
   ownerId: string | null
+  draftServerTime: number | null
   availabilityRecords: AvailabilityRecord[]
   employees: ScheduleBuilderEmployee[]
   focusEmployeeId?: string | null
   posts: ScheduleBuilderPost[]
   shift: ScheduleShift
-  suggestions: StaffingSuggestion | undefined
   mutation: ReturnType<typeof useMutation<unknown, Error, {
     shiftId: string
     expectedVersionToken: string
@@ -1069,6 +1077,8 @@ function EditShiftDialog({
   const preservesStoredRange = editTimePreview.range
     && Date.parse(editTimePreview.range.startsAt) === Date.parse(shift.starts_at)
     && Date.parse(editTimePreview.range.endsAt) === Date.parse(shift.ends_at)
+  const suggestions = draftServerTime !== null && editTimePreview.range && Date.parse(editTimePreview.range.endsAt) > draftServerTime
+    ? verifiedSuggestions(shift, employees, roster).slice(0, 3) : []
   const editRepeatedTimeKey = !preservesStoredRange && editTimePreview.range
     ? scheduleRepeatedTimeConfirmationKey([editTimePreview.range], shift.time_zone)
     : null
@@ -1329,12 +1339,12 @@ function EditShiftDialog({
           <label className="check-field"><input checked={isOvertime} name="isOvertime" onChange={(event) => setIsOvertime(event.target.checked)} type="checkbox" /> Mark as overtime (schedule label only)</label>
         </div>
         {shift.requires_armed ? <p className="form-note">This shift requires an active armed credential. If the credential is not on file yet, SygShift requires a double-confirmed override reason before saving.</p> : null}
-        {verifiedSuggestions(suggestions, roster).length ? (
+        {suggestions.length ? (
           <div className="staffing-suggestion-card">
             <Sparkles aria-hidden="true" size={18} />
             <div>
               <strong>Suggested staffing</strong>
-              <p>{verifiedSuggestions(suggestions, roster).slice(0, 3).map((candidate) => `${staffingCandidateName(employees, candidate)} (${candidate.reason})`).join('; ')}</p>
+              <p>{suggestions.map((candidate) => `${candidate.name} (${candidate.reason})`).join('; ')}</p>
             </div>
           </div>
         ) : null}
@@ -1559,6 +1569,7 @@ function RemoveShiftDialog({
 }
 
 function SchedulerShiftModal({
+  draftServerTime,
   weekKey, ownerId, suggestedId,
   availabilityRecords,
   canResolveVacancy,
@@ -1573,10 +1584,10 @@ function SchedulerShiftModal({
   onResolveVacancy,
   saveError,
   shift,
-  suggestion,
 }: {
   weekKey: string
   ownerId: string | null
+  draftServerTime: number | null
   suggestedId?: string
   availabilityRecords: AvailabilityRecord[]
   canResolveVacancy: boolean
@@ -1591,7 +1602,6 @@ function SchedulerShiftModal({
   onResolveVacancy: () => void
   saveError?: string | null
   shift: ScheduleShift
-  suggestion: StaffingSuggestion | undefined
 }) {
   const source = parseImportedScheduleNote(shift.notes)
   const openSlots = operationalOpenSlots(shift)
@@ -1602,6 +1612,8 @@ function SchedulerShiftModal({
     ownerId, weekKey, siteId: shift.post?.site.id ?? shift.event?.site?.id ?? null,
     shiftId: shift.id, enabled: openSlots > 0,
   })
+  const suggestions = draftServerTime !== null && Date.parse(shift.ends_at) > draftServerTime
+    ? verifiedSuggestions(shift, employees, roster).slice(0, 5) : []
   const [manualEmployeeSearch, setManualEmployeeSearch] = useState('')
   const [overrideNote, setOverrideNote] = useState('')
   const [credentialOverrideNote, setCredentialOverrideNote] = useState('')
@@ -1765,12 +1777,12 @@ function SchedulerShiftModal({
 
           <section className="scheduler-shift-panel__section">
           <span className="scheduler-shift-panel__label">Suggested staffing</span>
-          {verifiedSuggestions(suggestion, roster).length ? (
+          {suggestions.length ? (
             <div className="scheduler-panel-suggestions">
-              {verifiedSuggestions(suggestion, roster).slice(0, 5).map((candidate) => (
+              {suggestions.map((candidate) => (
                 <article key={candidate.employeeId}>
                   <div>
-                    <strong>{staffingCandidateName(employees, candidate)}</strong>
+                    <strong>{candidate.name}</strong>
                     <span>{candidate.reason}</span>
                   </div>
                   <button
@@ -1797,6 +1809,8 @@ function SchedulerShiftModal({
             <p className="scheduler-muted">
               {openSlots === 0
                 ? 'This position block is fully staffed.'
+                : roster.isFetching ? 'Checking eligibility for this opening…'
+                : !roster.data ? 'Suggestions unavailable. Check the roster below.'
                 : 'No automatic suggestion is available. Choose an eligible employee below.'}
             </p>
           )}
@@ -2389,7 +2403,20 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const requestedEmployeeRange: EmployeeScheduleRange | null = requestedRange === '1w' || requestedRange === '2w' || requestedRange === 'month'
     ? requestedRange
     : null
-  const today = useMemo(() => operationalToday(), [])
+  const scheduleServerTimeQuery = useQuery({
+    enabled: isSupabaseConfigured,
+    queryFn: getMaintenanceStatus,
+    queryKey: ['maintenance-status'],
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+  })
+  const serverMillis = Date.parse(scheduleServerTimeQuery.isSuccess ? scheduleServerTimeQuery.data.serverTime : '')
+  // Keep week navigation independent of an asynchronous time check. The live
+  // Scheduler cut-off follows the server's Denver day without moving the week.
+  const navigationDay = format(operationalToday(), 'yyyy-MM-dd')
+  const today = useMemo(() => dateKeyToLocalDate(navigationDay), [navigationDay])
+  const currentOperationalDateKey = isSchedulerHome && Number.isFinite(serverMillis)
+    ? format(operationalToday(new Date(serverMillis)), 'yyyy-MM-dd') : navigationDay
   const [weekStart, setWeekStart] = useState(() => validViewDateKey(requestedWeekKey)
     ? startOfWeek(dateKeyToLocalDate(requestedWeekKey), { weekStartsOn: 0 })
     : startOfWeek(today, { weekStartsOn: 0 }))
@@ -2397,6 +2424,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [employeeScheduleRange, setEmployeeScheduleRange] = useState<EmployeeScheduleRange>(requestedEmployeeRange ?? '2w')
   const [selectionOwnerId, setSelectionOwnerId] = useState<string | null>(null)
   const [siteFilter, setSiteFilter] = useState('all')
+  const [expandedDraft, setExpandedDraft] = useState<string | null>(null)
   const [findShift, setFindShift] = useState('')
   const [guardSelection, setGuardSelection] = useState<{ key: string, view: GuardView } | null>(null)
   const [rosterChoice, setRosterChoice] = useState<{ shiftId: string, employeeId: string } | null>(null)
@@ -2423,7 +2451,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const weekEnd = days[6]
   const weekKey = format(weekStart, 'yyyy-MM-dd')
   const weekEndKey = format(weekEnd, 'yyyy-MM-dd')
-  const currentOperationalDateKey = format(today, 'yyyy-MM-dd')
   const isHistoricalSchedulerWeek = isSchedulerHome && weekEndKey < currentOperationalDateKey
   const schedulerWorkDays = days
   const [openShiftEmployeeSearch, setOpenShiftEmployeeSearch] = useState('')
@@ -2449,6 +2476,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const selectionReady = Boolean(activeSelectionOwnerId && selectionOwnerId === activeSelectionOwnerId)
   const canViewTeamSchedule = sessionHasAnyPermission(sessionQuery.data, scheduleTeamViewPermissions)
   const readScope = scheduleReadScope(sessionQuery.data)
+  const rosterScope = selectionReady ? JSON.stringify(readScope) : null
   function schedulerWeekKey(week: string) {
     return ['weekly-schedule', week, 'scheduler', readScope] as const
   }
@@ -2459,6 +2487,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     queryFn: () => isSchedulerHome ? getSchedulerWeek(weekKey) : getWeeklySchedule(weekKey),
     enabled: isSupabaseConfigured && selectionReady,
   })
+  const draftServerTime = scheduleQuery.data?.status === 'draft' && Number.isFinite(serverMillis) ? serverMillis : null
   useEffect(() => {
     if (!isSupabaseConfigured || !selectionReady) return
     const client = getSupabaseClient()
@@ -2475,13 +2504,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       .subscribe()
     return () => { void client.removeChannel(channel) }
   }, [queryClient, selectionReady, weekKey])
-  const scheduleServerTimeQuery = useQuery({
-    enabled: isSupabaseConfigured,
-    queryFn: getMaintenanceStatus,
-    queryKey: ['maintenance-status'],
-    refetchInterval: 30_000,
-    refetchOnWindowFocus: true,
-  })
   const canBuildSchedule = sessionHasAnyPermission(sessionQuery.data, [
       'scheduler.view',
       'scheduler.manage',
@@ -2631,11 +2653,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     queryFn: getScheduleBuilderOptions,
     enabled: isSupabaseConfigured && canBuildSchedule && (canUseScheduler || scheduleView === 'employee'),
   })
-  const staffingSuggestionsQuery = useQuery({
-    queryKey: ['schedule-staffing-suggestions', scheduleQuery.data?.id, readScope],
-    queryFn: () => getScheduleStaffingSuggestions(scheduleQuery.data!.id),
-    enabled: isSupabaseConfigured && canEditScheduler && scheduleQuery.data?.status === 'draft',
-  })
   const availabilityQuery = useQuery({
     queryKey: ['availability-workspace', weekKey, format(weekEnd, 'yyyy-MM-dd')],
     queryFn: () => getAvailabilityWorkspace(weekKey, format(weekEnd, 'yyyy-MM-dd')),
@@ -2653,11 +2670,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     }
     return [...sites.values()].sort((left, right) => left.name.localeCompare(right.name))
   }, [builderOptionsQuery.data?.posts])
-  const suggestionsByShift = useMemo(() => {
-    const map = new Map<string, StaffingSuggestion>()
-    for (const suggestion of staffingSuggestionsQuery.data ?? []) map.set(suggestion.shiftId, suggestion)
-    return map
-  }, [staffingSuggestionsQuery.data])
   const selectedPost = builderOptionsQuery.data?.posts.find((post) => post.id === openShiftForm.postId)
   const selectedEventSite = availableSites.find((site) => site.id === openShiftForm.eventSiteId)
   const selectedSiteSupportsPayrollCategories = openShiftForm.mode === 'post'
@@ -2769,7 +2781,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       openShiftForm.startTime, openShiftForm.endTime, openShiftTimeBasisZone)
   const previewDates = openShiftDateKeys.filter(d => !skippedPreviewDates.includes(d))
   const openRoster = useSchedulerRoster({
-    ownerId: activeSelectionOwnerId, weekKey, enabled: builderOpen && canEditScheduler && !missingCoverage,
+    ownerId: rosterScope, weekKey, enabled: builderOpen && canEditScheduler && !missingCoverage,
     siteId: openShiftForm.mode === 'post' ? selectedPost?.site.id ?? null : selectedEventSite?.id ?? null,
     postId: openShiftForm.mode === 'post' ? openShiftForm.postId : null,
     eventTimeZone: openShiftForm.mode === 'event' ? openShiftSiteTimeZone : null,
@@ -2985,12 +2997,11 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   })
   const ensureDraftMutation = useMutation({
     mutationFn: () => ensureScheduleDraft(weekKey).then((draft) => ({ draft })),
-    onSuccess: async ({ draft }) => {
+    onSuccess: ({ draft }) => {
       if (draft) {
         queryClient.setQueryData(schedulerWeekKey(draft.week_starts_on), draft)
         setBuilderMessage(`Working draft opened for revision ${draft.revision}. Publish when ready.`)
       }
-      await queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] })
     },
     onError: (error) => {
       setBuilderMessage(error instanceof Error ? error.message : 'The schedule draft could not be opened.')
@@ -3002,10 +3013,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       queryClient.setQueryData(schedulerWeekKey(updatedSchedule.week_starts_on), updatedSchedule)
       syncOpenScheduleWindows(updatedSchedule)
       setBuilderMessage('Draft shift saved. Publish the draft when the week is ready.')
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions', updatedSchedule.id] }),
-        queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
-      ])
+      await queryClient.invalidateQueries({ queryKey: ['open-opportunities'] })
     },
     onError: (error) => {
       setBuilderMessage(error instanceof Error ? error.message : 'The draft shift could not be saved.')
@@ -3020,7 +3028,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       setBuilderMessage('Guard added to the open position. Everyone already assigned remains on the draft.')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions', updatedSchedule.id] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['request-center'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
@@ -3042,7 +3049,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       setSelectedPlannerShiftId(null)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions', updatedSchedule.id] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       ])
@@ -3108,7 +3114,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] }),
         queryClient.invalidateQueries({ queryKey: ['personal-schedule-range'] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       ])
@@ -3137,7 +3142,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', destinationKey] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       ])
@@ -3166,7 +3170,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       )
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
         queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       ])
@@ -3228,7 +3231,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const visibleRows = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
     return rows
-      .filter((row) => siteFilter === 'all' || row.id === siteFilter)
+      .filter((row) => scheduleView !== 'site' || siteFilter === 'all' || row.id === siteFilter)
       .map((row) => ({
         ...row,
         shifts: row.shifts.filter((shift) => {
@@ -3251,7 +3254,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         }),
       }))
       .filter((row) => row.shifts.length > 0)
-  }, [currentOperationalDateKey, rows, reviewOnly, search, siteFilter])
+  }, [currentOperationalDateKey, rows, reviewOnly, scheduleView, search, siteFilter])
   const visibleEmployeeRows = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
     const selectedEmployee = employeeFilter === 'all'
@@ -3305,6 +3308,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       assigned,
       employees: employeeRows.length,
       open,
+      remaining: weekOpenSlots(shifts.filter(shift => shiftOperationalDate(shift) >= currentOperationalDateKey)),
       review: shifts.filter((shift) => parseImportedScheduleNote(shift.notes).reviewNeeded && shiftOperationalDate(shift) >= currentOperationalDateKey).length,
       shifts: shifts.length,
       sites: rows.length,
@@ -3315,7 +3319,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     const shifts = activeRows.flatMap((row) => row.shifts)
     const actionableShifts = shifts.filter((shift) => shiftOperationalDate(shift) >= currentOperationalDateKey)
     return {
-      open: actionableShifts.reduce((total, shift) => total + operationalOpenSlots(shift), 0),
+      open: weekOpenSlots(actionableShifts),
+      weekOpen: weekOpenSlots(shifts),
       review: actionableShifts.filter((shift) => parseImportedScheduleNote(shift.notes).reviewNeeded).length,
       shifts: shifts.length,
     }
@@ -3325,12 +3330,10 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     return scheduleQuery.data.shifts
       .filter((shift) => shiftOperationalDate(shift) >= currentOperationalDateKey)
       .map((shift) => {
-        const suggestion = suggestionsByShift.get(shift.id)
         const openSlots = operationalOpenSlots(shift)
         return {
           openSlots,
           shift,
-          suggestion,
           title: shift.post?.site.name
             ? `${shift.post.site.name} / ${shiftPostLabel(shift)}`
             : shiftPostLabel(shift),
@@ -3338,7 +3341,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       })
       .filter((item) => item.openSlots > 0)
       .sort((left, right) => left.shift.starts_at.localeCompare(right.shift.starts_at))
-  }, [currentOperationalDateKey, scheduleQuery.data, suggestionsByShift])
+  }, [currentOperationalDateKey, scheduleQuery.data])
+  const showAllOpenings = expandedDraft === scheduleQuery.data?.id
   const reviewNeededCount = useMemo(
     () => rows.reduce((total, row) => total + row.shifts.filter((shift) =>
       parseImportedScheduleNote(shift.notes).reviewNeeded && shiftOperationalDate(shift) >= currentOperationalDateKey,
@@ -3408,6 +3412,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         .sort((left, right) => left.name.localeCompare(right.name)),
       name: row.name,
       openSlots,
+      weekOpenSlots: weekOpenSlots(shifts),
       reviewCount,
       shiftCount: shifts.length,
       status,
@@ -3430,6 +3435,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       id: row.id,
       name: row.name,
       openSlots,
+      weekOpenSlots: weekOpenSlots(shifts),
       reviewCount,
       shiftCount: shifts.length,
       status,
@@ -3443,7 +3449,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const chosenOpening = openings.find(s => s.id === findShift)
   const showCoverage = selectionReady && maySeeCoverage && canEditScheduler && scheduleView === 'site' && !isHistoricalSchedulerWeek && Boolean(rosterSite)
   const coverageRoster = useSchedulerRoster({
-    ownerId: activeSelectionOwnerId, weekKey, siteId: rosterSite?.id ?? null,
+    ownerId: rosterScope, weekKey, siteId: rosterSite?.id ?? null,
     shiftId: chosenOpening?.id, enabled: showCoverage,
   })
   const handoffScope = selectionReady && canUseScheduler && canViewTeamSchedule ? JSON.stringify(readScope) : null
@@ -3451,26 +3457,36 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const currentGuardKey = guardKey(weekKey, siteFilter, findShift)
   const guardView = guardSelection?.key === currentGuardKey ? guardSelection.view : initialGuardView
   const setGuardView = (view: GuardView) => setGuardSelection({ key: currentGuardKey, view })
+  const gridView = { week: weekKey, site: siteFilter, opening: findShift, employee: employeeFilter,
+    mode: scheduleView, search, reviewOnly, guards: guardView }
+  function restoreGridView(next: GridView) {
+    if (next.week !== weekKey) jumpToWeek(dateKeyToLocalDate(next.week))
+    setScheduleView(next.mode)
+    setEmployeeFilter(next.employee)
+    setSearch(next.search)
+    setReviewOnly(next.reviewOnly)
+    setSiteFilter(next.site)
+    setFindShift(next.opening)
+    setGuardSelection({ key: guardKey(next.week, next.site, next.opening), view: next.guards })
+  }
+  useSchedulerViewRecovery(
+    Boolean(handoffScope && !detachedGrid && requestedWeekKey === weekKey && scheduleQuery.isSuccess
+      && scheduleQuery.data?.week_starts_on === weekKey && builderOptionsQuery.isSuccess),
+    gridView, restoreGridView,
+    next => (next.employee === 'all' || employeeFilterOptions.some(employee => employee.id === next.employee))
+      && (next.site === 'all' || rows.some(row => row.id === next.site) || availableSites.some(site => site.id === next.site))
+      && (!next.opening || rows.some(row => row.id === next.site && row.shifts.some(shift =>
+        shift.id === next.opening && operationalOpenSlots(shift) > 0 && shiftOperationalDate(shift) >= currentOperationalDateKey))),
+  )
   const beginViewHandoff = useSchedulerViewHandoff(
     handoffScope, detachedGrid ? searchParams.get('view') : null,
-    { week: weekKey, site: siteFilter, opening: findShift, employee: employeeFilter,
-      mode: scheduleView, search, reviewOnly, guards: guardView },
-    next => {
-      if (next.week !== weekKey) jumpToWeek(dateKeyToLocalDate(next.week))
-      setScheduleView(next.mode)
-      setEmployeeFilter(next.employee)
-      setSearch(next.search)
-      setReviewOnly(next.reviewOnly)
-      setSiteFilter(next.site)
-      setFindShift(next.opening)
-      setGuardSelection({ key: guardKey(next.week, next.site, next.opening), view: next.guards })
-    },
+    gridView, restoreGridView,
     workspace.editor.state === 'editing',
     workspace.returnToHost,
     workspace.editor.resume,
   )
   const weeklyRoster = useSchedulerRoster({
-    ownerId: activeSelectionOwnerId, weekKey, siteId: null, enabled: selectionReady && isSchedulerHome && maySeeCoverage && !!scheduleQuery.data,
+    ownerId: rosterScope, weekKey, siteId: null, enabled: selectionReady && isSchedulerHome && maySeeCoverage && !!scheduleQuery.data,
   })
   const weeklyTeam = weeklyRoster.data?.employees ?? []
   const hoursByEmployee = new Map(weeklyTeam.map(row => [row.employeeId, row]))
@@ -3683,6 +3699,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     if (!canEditScheduler || isHistoricalSchedulerWeek) return
     setScheduleView('site')
     setSiteFilter(shift.post?.site.id ?? shift.event?.site?.id ?? 'all')
+    setFindShift(shift.id)
     setSearch('')
     setReviewOnly(false)
     setRosterChoice(null)
@@ -4092,35 +4109,30 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           <div className="panel-heading">
             <div>
               <p className="eyebrow">Suggested staffing</p>
-              <h2 id="scheduler-suggestions-title">Open draft slots SygShift can help fill</h2>
+              <h2 id="scheduler-suggestions-title">Open draft shifts · today onward</h2>
             </div>
             <span className={staffingWorkItems.length ? 'status-pill status-pill--attention' : 'status-pill'}>
-              {staffingWorkItems.length ? `${staffingWorkItems.length} need attention` : 'Covered'}
+              {scheduleSummary.remaining} open {scheduleSummary.remaining === 1 ? 'slot' : 'slots'} across {staffingWorkItems.length} {staffingWorkItems.length === 1 ? 'shift' : 'shifts'}
             </span>
           </div>
-          {staffingSuggestionsQuery.isPending ? (
-            <div className="scheduler-suggestion-empty">
-              <Sparkles aria-hidden="true" size={24} />
-              <p>Checking active employees, credentials, and conflicts for this draft.</p>
-            </div>
-          ) : staffingWorkItems.length === 0 ? (
+          {staffingWorkItems.length === 0 ? (
             <div className="scheduler-suggestion-empty">
               <Sparkles aria-hidden="true" size={24} />
               <p>No open draft slots need suggested staffing right now.</p>
             </div>
           ) : (
-            <div className="scheduler-suggestion-list">
-              {staffingWorkItems.slice(0, 6).map((item) => (
+            <div className="scheduler-suggestion-list" id="scheduler-openings">
+              {(showAllOpenings ? staffingWorkItems : staffingWorkItems.slice(0, 6)).map((item) => (
                 <article className="scheduler-suggestion-item" key={item.shift.id}>
                   <div>
                     <div className="schedule-review-item__meta">
-                      <span>{shiftOperationalDate(item.shift)}</span>
+                      <span>{dateKeyDisplay(shiftOperationalDate(item.shift))}</span>
                       <span>{shiftTimeRange(item.shift)}</span>
                       {item.shift.requires_armed ? <span>Armed</span> : <span>Unarmed</span>}
                       <span>{item.openSlots} open</span>
                     </div>
                     <h3>{item.title}</h3>
-                    <p>Compare cleared guards, available hours and overtime for this opening.</p>
+                    <p>Find coverage to see suggested guards and projected hours.</p>
                   </div>
                   <div className="scheduler-suggestion-actions">
                     <button className="primary-action" disabled={addDraftShiftAssignmentMutation.isPending || ensureDraftMutation.isPending}
@@ -4135,6 +4147,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               ))}
             </div>
           )}
+          {staffingWorkItems.length > 6 ? (
+            <button type="button" className="secondary-button" aria-controls="scheduler-openings"
+              aria-expanded={showAllOpenings} onClick={() => setExpandedDraft(showAllOpenings ? null : scheduleQuery.data!.id)}>
+              {showAllOpenings ? 'Show first 6 shifts' : `Show all ${staffingWorkItems.length} shifts`}
+            </button>
+          ) : null}
         </section>
       ) : null}
 
@@ -4690,7 +4708,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
       {canEditScheduler && shiftEditor?.status === 'ready' && shiftEditor.editableShift ? (
         <EditShiftDialog
-          ownerId={activeSelectionOwnerId} weekKey={weekKey}
+          draftServerTime={draftServerTime}
+          ownerId={rosterScope} weekKey={weekKey}
           availabilityRecords={availabilityQuery.data?.availability ?? []}
           employees={builderOptionsQuery.data?.employees ?? []}
           focusEmployeeId={focusedEmployeeId}
@@ -4711,7 +4730,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           onRequestRemove={requestShiftRemoval}
           posts={builderOptionsQuery.data?.posts ?? []}
           shift={shiftEditor.editableShift}
-          suggestions={staffingSuggestionsQuery.data?.find((item) => item.shiftId === shiftEditor.editableShift?.id)}
         />
       ) : null}
 
@@ -4949,7 +4967,11 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         <section className="schedule-admin-summary" aria-label={scheduleQuery.data.status === 'draft' ? 'Draft schedule summary' : 'Published schedule summary'}>
           <article><span>{scheduleQuery.data.status === 'draft' ? 'Draft shifts' : 'Published shifts'}</span><strong>{scheduleSummary.shifts}</strong><small>Revision {scheduleQuery.data.revision}</small></article>
           <article><span>Assigned slots</span><strong>{scheduleSummary.assigned}</strong><small>{scheduleSummary.employees} employees on schedule</small></article>
-          <article className={scheduleSummary.open ? 'import-metric--attention' : ''}><span>Open slots</span><strong>{scheduleSummary.open}</strong><small>{scheduleQuery.data.status === 'draft' ? 'Draft changes are not live' : 'Unfilled positions on the published schedule'}</small></article>
+          <article className={scheduleSummary.open ? 'import-metric--attention' : ''}>
+            <span>{isSchedulerHome ? 'Open slots · full week' : 'Open slots'}</span><strong>{scheduleSummary.open}</strong>
+            <small>{isSchedulerHome ? `${scheduleSummary.remaining} today onward · ${scheduleSummary.open - scheduleSummary.remaining} on earlier days` : 'Unfilled positions on the published schedule'}</small>
+            {scheduleQuery.data.status === 'draft' ? <small>Draft changes are not live</small> : null}
+          </article>
           <article className={scheduleSummary.review ? 'import-metric--attention' : ''}><span>Review needed</span><strong>{scheduleSummary.review}</strong><small>Schedule items needing supervisor cleanup</small></article>
         </section>
       ) : null}
@@ -5067,14 +5089,14 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             </div>
             <div className="scheduler-planner__totals" aria-label="Planner totals">
               <article><span>{scheduleView === 'employee' && employeeFilter !== 'all' ? 'Person shifts' : 'Visible shifts'}</span><strong>{visibleScheduleSummary.shifts}</strong></article>
-              <article><span>Open</span><strong>{visibleScheduleSummary.open}</strong></article>
-              <article><span>Review</span><strong>{visibleScheduleSummary.review}</strong></article>
+              <article><span>Open · today onward</span><strong>{visibleScheduleSummary.open}</strong><small>{visibleScheduleSummary.weekOpen} full week</small></article>
+              <article><span>Review · today onward</span><strong>{visibleScheduleSummary.review}</strong></article>
             </div>
           </div>
 
           {maySeeCoverage && selectionReady && scheduleQuery.data ? (
             <div className="scheduler-readiness">
-              {weeklyRoster.isError ? (
+              {weeklyRoster.isPaused ? <p role="status">Offline. Reconnect to check coverage.</p> : weeklyRoster.isError ? (
                 <p role="alert">Coverage review unavailable. <button type="button" className="secondary-button" onClick={() => void weeklyRoster.refetch()}>Retry review</button></p>
               ) : weeklyRoster.data ? (
                 <details>
@@ -5082,7 +5104,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     <strong>Week review · all sites</strong>
                     <span>{hourLabel(weeklyOvertime.reduce((sum, row) => sum + row.overtimeMinutes, 0))} OT · {weeklyOvertime.length} employees</span>
                     <span>{weeklyNear.length} approaching or at 40h</span>
-                    <span>{scheduleQuery.data.shifts.reduce((sum, s) => sum + operationalOpenSlots(s), 0)} open positions</span>
+                    <span>{openingLabel(scheduleSummary.open, scheduleSummary.remaining)}</span>
                     <span>{weeklyIssues.length} coverage flags</span>
                   </summary>
                   <div className="scheduler-readiness__list">
@@ -5098,6 +5120,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     </p>)}
                     {scheduleQuery.data.shifts.filter(s => operationalOpenSlots(s) > 0).map(s => (
                       <p key={s.id}>{shiftSiteLabel(s)} · {shiftPostLabel(s)} · {dateKeyDisplay(shiftOperationalDate(s))} · {shiftTimeRange(s)} · {operationalOpenSlots(s)} open
+                        {shiftOperationalDate(s) < currentOperationalDateKey ? ' · Earlier day' : ''}
                         {canEditScheduler && shiftOperationalDate(s) >= currentOperationalDateKey && (s.post?.site.id || s.event?.site?.id) ? (
                           <button type="button" className="secondary-button secondary-button--small" onClick={() => {
                             setScheduleView('site'); setSiteFilter(s.post?.site.id ?? s.event?.site?.id ?? 'all')
@@ -5169,7 +5192,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   type="button"
                 >
                   <span>All sites</span>
-                  <small>{visibleScheduleSummary.shifts} shifts this week</small>
+                  <small>{scheduleSummary.shifts} shifts this week</small>
+                  <small>{openingLabel(scheduleSummary.open, scheduleSummary.remaining)}</small>
                 </button>
                 <div className="scheduler-location-list">
                   {schedulerLocationSummaries.map((site) => (
@@ -5183,7 +5207,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                         <i className={`scheduler-status-dot scheduler-status-dot--${site.status}`} aria-hidden="true" />
                         {site.name}
                       </span>
-                      <small>{site.openSlots ? `${site.openSlots} open` : site.reviewCount ? `${site.reviewCount} review` : `${site.shiftCount} shifts`}</small>
+                      <small>{site.weekOpenSlots ? openingLabel(site.weekOpenSlots, site.openSlots) : site.reviewCount ? `${site.reviewCount} review` : `${site.shiftCount} shifts`}</small>
                     </button>
                   ))}
                 </div>
@@ -5202,9 +5226,9 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                           </div>
                         </div>
                         <div className="scheduler-location-badges">
-                          {group.openSlots ? <span className="status-pill status-pill--attention">{group.openSlots} open</span> : null}
+                          {group.weekOpenSlots ? <span className={group.openSlots ? 'status-pill status-pill--attention' : 'status-pill'}>{openingLabel(group.weekOpenSlots, group.openSlots)}</span> : null}
                           {group.reviewCount ? <span className="status-pill status-pill--warning">{group.reviewCount} review</span> : null}
-                          {!group.openSlots && !group.reviewCount ? (
+                          {!group.weekOpenSlots && !group.reviewCount ? (
                             <span className="status-pill">{isHistoricalSchedulerWeek ? 'Historical' : 'Covered'}</span>
                           ) : null}
                         </div>
@@ -5270,7 +5294,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
               {canEditScheduler && !isHistoricalSchedulerWeek && selectedPlannerShift ? (
                 <SchedulerShiftModal
-                  ownerId={activeSelectionOwnerId} weekKey={weekKey}
+                  draftServerTime={draftServerTime}
+                  ownerId={rosterScope} weekKey={weekKey}
                   suggestedId={rosterChoice?.shiftId === selectedPlannerShift.id ? rosterChoice.employeeId : undefined}
                   availabilityRecords={availabilityQuery.data?.availability ?? []}
                   canResolveVacancy={canInitiateVacancyPatrolRecovery
@@ -5292,7 +5317,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   onResolveVacancy={() => openVacancyPatrolRecovery(selectedPlannerShift)}
                   saveError={addDraftShiftAssignmentMutation.error instanceof Error ? addDraftShiftAssignmentMutation.error.message : null}
                   shift={selectedPlannerShift}
-                  suggestion={staffingSuggestionsQuery.data?.find((item) => item.shiftId === selectedPlannerShift.id)}
                 />
               ) : null}
             </div>

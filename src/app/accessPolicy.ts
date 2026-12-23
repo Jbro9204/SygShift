@@ -25,13 +25,14 @@ export const scheduleRoutePermissions = [
   ...scheduleTeamViewPermissions,
 ] as const
 
+export const patrolActivityReportPermissions = ['patrol.reports.view', 'patrol.manage'] as const
+
 export const reportRoutePermissions = [
   'reports.view',
   'time.reports.view',
   'licensing.view',
-  'patrol.reports.view',
+  ...patrolActivityReportPermissions,
   'patrol.recovery.finance.view',
-  'patrol.manage',
   'clients.activity.view',
   'clients.manage',
   'hr.reporting.view',

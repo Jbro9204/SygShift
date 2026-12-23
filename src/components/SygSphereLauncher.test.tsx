@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SphereInbox } from '../data/sygsphere'
-import { SygSphereLauncher } from './SygSphereLauncher'
+import { SygSphereLauncher, SygSphereMobileLauncher } from './SygSphereLauncher'
 
 const mocks = vi.hoisted(() => ({
   channel: vi.fn(),
@@ -71,7 +71,10 @@ function inbox(messageId: string, unread = 0): SphereInbox {
 function renderLauncher(initial: SphereInbox, initialEntry = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(['sygsphere', employeeId, 'inbox'], initial)
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[initialEntry]}><SygSphereLauncher employeeId={employeeId} /></MemoryRouter></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[initialEntry]}>
+    <SygSphereLauncher employeeId={employeeId} />
+    <header><SygSphereMobileLauncher employeeId={employeeId} /></header>
+  </MemoryRouter></QueryClientProvider>)
   return client
 }
 
@@ -104,6 +107,10 @@ describe('SygSphere launcher sounds', () => {
     const launcher = screen.getByRole('link', { name: 'Open SygSphere messages, 1 unread conversations' })
     expect(launcher).toHaveClass('syg-launcher', 'syg-launcher--sphere')
     expect(launcher.querySelector('.syg-launcher__badge')).toHaveTextContent('1')
+    const mobile = screen.getByRole('link', { name: 'Open SygSphere, 1 unread conversations' })
+    expect(mobile).toHaveAttribute('href', '/sygsphere')
+    expect(screen.getByRole('banner')).toContainElement(mobile)
+    expect(mocks.sphereInbox).not.toHaveBeenCalled()
   })
 
   it('offers explicit recovery after blocked playback and plays once on recovery', async () => {

@@ -7991,6 +7991,7 @@
 /* Home */
 .home-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   width: min(1420px, 100%);
 }
@@ -8192,6 +8193,7 @@
 
 .home-quick-actions {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   padding: 20px 22px;
 }
@@ -8235,6 +8237,8 @@
   flex: 1;
   gap: 3px;
   min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .home-quick-action small {
@@ -8406,6 +8410,7 @@
 }
 
 .home-announcement-list article {
+  overflow-wrap: anywhere;
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -8766,7 +8771,7 @@ a.home-metric-card:focus-visible {
   .home-time-strip__actions,
   .home-quick-actions__buttons,
   .home-coverage-summary {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .home-card--announcements {

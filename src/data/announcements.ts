@@ -398,18 +398,21 @@ export async function reviseTemplatedAnnouncement(
   }).parse(data)
 }
 
+function displayBanner(banner: AnnouncementBanner): AnnouncementBanner {
+  return { ...banner, title: announcementDisplayText(banner.title), message: announcementDisplayText(banner.message) }
+}
+
 export async function getActiveAnnouncementBanner(): Promise<AnnouncementBanner | null> {
   const { data, error } = await getSupabaseClient().rpc('get_active_announcement_banner')
   if (error) throw new Error(error.message || 'Announcement banner could not be loaded.')
   const banner = announcementBannerSchema.nullable().parse(data)
-  return banner && { ...banner, message: announcementDisplayText(banner.message) }
+  return banner && displayBanner(banner)
 }
 
 export async function getActiveAnnouncementBanners(): Promise<AnnouncementBanner[]> {
   const { data, error } = await getSupabaseClient().rpc('get_active_announcement_banners')
   if (error) throw new Error(error.message || 'Announcement banners could not be loaded.')
-  return z.array(announcementBannerSchema).parse(data)
-    .map((banner) => ({ ...banner, message: announcementDisplayText(banner.message) }))
+  return z.array(announcementBannerSchema).parse(data).map(displayBanner)
 }
 
 export async function getAnnouncementBannerManager(): Promise<AnnouncementBannerManager> {

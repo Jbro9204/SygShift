@@ -92,7 +92,7 @@ export function AvailabilityPage() {
     onSuccess: async () => {
       setMessage(privileged ? 'Availability saved and approved.' : 'Availability submitted for review.')
       await queryClient.invalidateQueries({ queryKey: ['availability-workspace'] })
-      await queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] })
+      await queryClient.invalidateQueries({ queryKey: ['scheduler-roster'] })
     },
   })
   const decisionMutation = useMutation({
@@ -101,7 +101,7 @@ export function AvailabilityPage() {
     onSuccess: async (_result, input) => {
       setMessage(`Availability ${input.decision}.`)
       await queryClient.invalidateQueries({ queryKey: ['availability-workspace'] })
-      await queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] })
+      await queryClient.invalidateQueries({ queryKey: ['scheduler-roster'] })
     },
   })
 

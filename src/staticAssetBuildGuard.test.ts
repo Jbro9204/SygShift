@@ -45,6 +45,15 @@ describe('static asset build guard', () => {
     expect(result.output).toContain('Static asset contract passed')
   })
 
+  it.each(['woff', 'woff2'])('rejects inline %s fonts but accepts same-origin URLs in lazy document CSS', format => {
+    const root = fixture()
+    const css = join(root, 'dist', 'client', 'assets', 'document.css')
+    writeFileSync(css, '@font-face{src:url("data:font/' + format + ';base64,AA==")}')
+    expect(runGuard(root)).toEqual({ status: 1, output: expect.stringContaining('Inline WOFF font in document.css') })
+    writeFileSync(css, '@font-face{src:url("/assets/signature.' + format + '")}')
+    expect(runGuard(root).status).toBe(0)
+  })
+
   it('fails before deploy when Wrangler serves a directory other than Vite client output', () => {
     const result = runGuard(fixture({ assetsDirectory: './dist/wrong/' }))
     expect(result.status).toBe(1)

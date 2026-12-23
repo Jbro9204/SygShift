@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { format } from 'date-fns'
+import { operationalToday } from './lib/time'
 
 const schedulePage = readFileSync('src/pages/SchedulePage.tsx', 'utf8')
 const scheduleData = readFileSync('src/data/schedule.ts', 'utf8')
@@ -41,6 +43,16 @@ describe('scheduler time-basis guardrails', () => {
     expect(personalScheduleDate).toContain('setAnchoredBasisKey(basisKey)')
     expect(personalScheduleDate).not.toContain('new Date()')
     expect(schedulePage).toContain('onJumpToWeek(startOfWeek(today, { weekStartsOn: 0 }))')
-    expect(schedulePage).toContain('const today = useMemo(() => operationalToday(), [])')
+    expect(schedulePage).toContain("const navigationDay = format(operationalToday(), 'yyyy-MM-dd')")
+    expect(schedulePage).toContain('const today = useMemo(() => dateKeyToLocalDate(navigationDay), [navigationDay])')
+    expect(schedulePage).toContain('isSchedulerHome && Number.isFinite(serverMillis)')
+    expect(schedulePage).toContain("format(operationalToday(new Date(serverMillis)), 'yyyy-MM-dd')")
+  })
+
+  it('moves the operational date only at Denver midnight across winter and summer weeks', () => {
+    for (const [now, date] of [
+      ['2026-12-27T06:59:59Z', '2026-12-26'], ['2026-12-27T07:00:00Z', '2026-12-27'],
+      ['2026-07-05T05:59:59Z', '2026-07-04'], ['2026-07-05T06:00:00Z', '2026-07-05'],
+    ]) expect(format(operationalToday(new Date(now)), 'yyyy-MM-dd')).toBe(date)
   })
 })

@@ -23,10 +23,12 @@ function timeFromAnchor(anchor: ClockAnchor): Date {
 
 export function OperationalTimeHeader({
   accountControls,
+  mobileAction,
   fallbackTimeZone,
   serverTimestamp,
 }: {
   accountControls: ReactNode
+  mobileAction?: ReactNode
   fallbackTimeZone?: string | null
   serverTimestamp?: string | null
 }) {
@@ -72,6 +74,7 @@ export function OperationalTimeHeader({
         className="user-system-time"
       >
         <strong className="user-system-time__time">{display.civilianTime} {display.abbreviation}</strong>
+        {mobileAction}
       </section>
       {accountControls}
     </header>

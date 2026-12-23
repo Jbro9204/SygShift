@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronLeft, ChevronRight, DatabaseZap, FileBarChart, Search, ShieldAlert } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { hasAnyEffectivePermission, patrolActivityReportPermissions } from '../app/accessPolicy'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { getSessionContext } from '../data/auth'
@@ -117,7 +118,7 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
   const canViewOperationalSummary = permissions.includes('reports.view')
   const canViewTimeReports = permissions.includes('time.reports.view')
   const canViewLicensingReport = permissions.includes('licensing.view')
-  const canViewPatrolReport = permissions.includes('patrol.reports.view') || permissions.includes('patrol.manage')
+  const canViewPatrolReport = hasAnyEffectivePermission({ permissions }, patrolActivityReportPermissions)
   const canViewVacancyPatrolFinanceReport = permissions.includes('patrol.recovery.finance.view')
   const canViewClientReport = permissions.includes('clients.activity.view') || permissions.includes('clients.manage')
   const canViewHrReports = permissions.includes('hr.reporting.view')
@@ -256,7 +257,7 @@ export function ReportsPage() {
   const permissions = sessionQuery.data?.permissions ?? []
   const canViewLicensingStatusReport = permissions.includes('licensing.view')
   const canExportLicensingStatusReport = permissions.includes('reports.export')
-  const canViewPatrolActivityReport = permissions.includes('patrol.reports.view') || permissions.includes('patrol.manage')
+  const canViewPatrolActivityReport = hasAnyEffectivePermission({ permissions }, patrolActivityReportPermissions)
   const canViewScheduledOvertimeForecast = permissions.includes('time.reports.view')
   const canExportScheduledOvertimeForecast = permissions.includes('reports.export')
   const canViewTimeReport = permissions.includes('time.reports.view')

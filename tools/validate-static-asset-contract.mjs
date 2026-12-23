@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { relative, resolve, sep } from 'node:path'
 
@@ -63,6 +63,14 @@ export function validateStaticAssetContract(root = process.cwd()) {
   if (!isDirectory(expectedAssetsDirectory)) {
     failures.push(`Vite client output directory ${viteClientOutputDirectory} is missing. Run pnpm build before deploy.`)
   } else {
+    const assets = resolve(expectedAssetsDirectory, 'assets')
+    if (isDirectory(assets)) {
+      for (const file of readdirSync(assets).filter(name => name.endsWith('.css'))) {
+        if (/url\(\s*["']?data:font\/woff2?\b/i.test(readFileSync(resolve(assets, file), 'utf8'))) {
+          failures.push('Inline WOFF font in ' + file + ' would be blocked by the font-src policy.')
+        }
+      }
+    }
     const builtIndexPath = resolve(expectedAssetsDirectory, 'index.html')
     if (!isFile(builtIndexPath)) {
       failures.push(`Vite client entrypoint ${viteClientOutputDirectory}/index.html is missing.`)

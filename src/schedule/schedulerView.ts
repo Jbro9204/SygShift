@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { z } from 'zod'
+import { useScopedRecovery } from '../hooks/useScopedRecovery'
 
 export const rosterFilters = ['Available', 'No OT', 'Previous here', 'Site trained', 'Armed', 'Qualified'] as const
 export type GuardFilter = typeof rosterFilters[number]
@@ -15,7 +16,7 @@ export const initialGuardView: GuardView = { search: '', filters: [], limit: 5, 
 const selection = z.union([z.uuid(), z.literal('all')])
 const gridView = z.object({
   week: z.iso.date().refine(date => new Date(date).getUTCDay() === 0),
-  site: selection,
+  site: z.union([selection, z.templateLiteral(['event:', z.uuid()])]),
   opening: z.union([z.uuid(), z.literal('')]),
   employee: selection,
   mode: z.enum(['site', 'employee']),
@@ -25,6 +26,36 @@ const gridView = z.object({
 })
 export type GridView = z.infer<typeof gridView>
 export type ReturnToHost = (reply: (closeChild?: () => void) => void) => void
+
+// The app's tab-scoped recovery binding checks identity, session, access
+// generation, permissions and route. Never persist a form or an assignment.
+export function useSchedulerViewRecovery(
+  ready: boolean,
+  view: GridView,
+  restore: (next: GridView) => void,
+  valid: (next: GridView) => boolean,
+) {
+  const recovery = useScopedRecovery()
+  const [initialized, setInitialized] = useState('')
+  const previous = useRef('')
+  useEffect(() => {
+    if (!ready || !recovery.scopeKey) return
+    const key = 'scheduler-grid'
+    if (initialized !== recovery.scopeKey) {
+      const saved = gridView.safeParse(recovery.read(key))
+      if (saved.success && saved.data.week === view.week && valid(saved.data)) restore(saved.data)
+      previous.current = ''
+      setInitialized(recovery.scopeKey)
+      return
+    }
+    const snapshot = JSON.stringify(view)
+    if (snapshot === previous.current) return
+    previous.current = snapshot
+    const parsed = gridView.safeParse(view)
+    if (parsed.success && valid(parsed.data)) recovery.write(key, parsed.data)
+    else recovery.remove(key)
+  }, [initialized, ready, recovery, restore, valid, view])
+}
 
 // Separate from the schedule invalidation channel. Only the paired tabs, with
 // the same authenticated read scope, exchange view choices. No row data,

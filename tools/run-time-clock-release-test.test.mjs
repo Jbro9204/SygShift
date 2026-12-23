@@ -73,6 +73,7 @@ test('launches the resolved Playwright CLI through process.execPath with shell d
     '--config',
     'playwright.time-clock.config.ts',
     'tests/e2e/time-clock-workflow.spec.ts',
+    'tests/e2e/guard-mobile.spec.ts',
     '--list',
   ])
   assert.equal(launch.options.shell, false)

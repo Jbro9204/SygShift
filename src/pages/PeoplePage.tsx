@@ -202,7 +202,7 @@ function DirectoryAvailabilityManager({
       setMessage('Availability saved for scheduling.')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['availability-workspace'] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
+        queryClient.invalidateQueries({ queryKey: ['scheduler-roster'] }),
       ])
     },
   })
@@ -212,7 +212,7 @@ function DirectoryAvailabilityManager({
       setMessage('Availability rule removed.')
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['availability-workspace'] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
+        queryClient.invalidateQueries({ queryKey: ['scheduler-roster'] }),
       ])
     },
   })

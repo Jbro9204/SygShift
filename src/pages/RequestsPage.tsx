@@ -109,7 +109,7 @@ function useRequestAction() {
         queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] }),
         queryClient.invalidateQueries({ queryKey: ['personal-schedule-range'] }),
         queryClient.invalidateQueries({ queryKey: ['availability-workspace'] }),
-        queryClient.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
+        queryClient.invalidateQueries({ queryKey: ['scheduler-roster'] }),
         queryClient.invalidateQueries({ queryKey: ['time-off-request-context'] }),
         queryClient.invalidateQueries({ queryKey: ['attendance-report'] }),
         queryClient.invalidateQueries({ queryKey: ['accountability-workspace'] }),

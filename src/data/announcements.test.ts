@@ -16,6 +16,13 @@ const template: AnnouncementTemplate = {
 }
 
 describe('announcement template helpers', () => {
+  it('removes duplicate month prefixes only before dates with matching month names', () => {
+    expect(announcementDisplayText('Dec December 10 and Sept. September 9')).toBe('December 10 and September 9')
+    for (const text of ['Nov December 10', 'Dec December event', 'Dec 10', 'Dec\nDecember 10', 'December 10', 'Dec December 101']) {
+      expect(announcementDisplayText(text)).toBe(text)
+    }
+  })
+
   it('shows the current app address without rewriting lookalike hosts or embedded credentials', () => {
     const old = 'https://sygshift.sygilant.workers.dev'
     expect(announcementDisplayText(`Site link: ${old}\n(${old}/time?week=1).`))

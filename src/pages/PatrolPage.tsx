@@ -7,6 +7,8 @@ import {
   Shield, ShieldAlert, UploadCloud, Video,
 } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { hasAnyEffectivePermission, patrolActivityReportPermissions } from '../app/accessPolicy'
+import { getSessionContext } from '../data/auth'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
@@ -515,6 +517,7 @@ function PatrolMakeupPanel({ recent, older, workspace, onAssign }: {
 
 export function PatrolPage() {
   const queryClient = useQueryClient()
+  const session = useQuery({ queryKey: ['session-context'], queryFn: getSessionContext, enabled: false })
   const navigate = useNavigate()
   const { patrolTab } = useParams<{ patrolTab?: string }>()
   const requestedTab: PatrolTab = patrolTab === 'my-patrol' || patrolTab === 'operations' || patrolTab === 'recovery' || patrolTab === 'routes' ? patrolTab : 'overview'
@@ -659,7 +662,13 @@ export function PatrolPage() {
           <p className="patrol-makeup-history__note">Older missed hits: {makeupQueue.older.length} unresolved</p>
         </article> : null}
       </section>
-      <section className="operations-panel patrol-report-callout"><FileBarChart aria-hidden="true" size={26} /><div><p className="eyebrow">Reporting</p><h2>Patrol Activity report</h2><p>Filter required, completed, missed, extra, incident, location, and evidence records. Export uses a separately audited permission.</p></div><Link className="primary-action" to="/reports/patrolActivity">Open report</Link></section>
+      {session.data?.employeeId === workspace.actor.employeeId && hasAnyEffectivePermission(session.data, patrolActivityReportPermissions) ? (
+        <section className="operations-panel patrol-report-callout">
+          <FileBarChart aria-hidden="true" size={26} />
+          <div><p className="eyebrow">Reporting</p><h2>Patrol Activity report</h2><p>Filter required, completed, missed, extra, incident, location, and evidence records. Export uses a separately audited permission.</p></div>
+          <Link className="primary-action" to="/reports/patrolActivity">Open report</Link>
+        </section>
+      ) : null}
     </> : null}
 
     {tab !== 'overview' && tab !== 'recovery' ? <section className="workforce-toolbar patrol-toolbar" aria-label="Patrol list controls">

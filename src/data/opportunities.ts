@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { eventDateDisplayText } from '../lib/announcementDisplay'
 import { shiftDisplayTitle } from '../lib/shiftDisplay'
 import { getSupabaseClient } from '../lib/supabase'
 import { visibleShiftNotes } from './sourceNotes'
@@ -113,20 +114,20 @@ export function opportunityLocation(opportunity: Opportunity): string {
     ?? 'Location pending'
 }
 
-export function opportunityTitle(opportunity: Opportunity): string {
+function opportunityLabel(opportunity: Opportunity, fallback: string): string {
   return shiftDisplayTitle({
-    eventName: opportunity.event?.name,
+    eventName: opportunity.event ? eventDateDisplayText(opportunity.event.name) : null,
     postName: opportunity.post?.name,
     requiresArmed: opportunity.requires_armed,
-  }, 'Open shift')
+  }, fallback)
+}
+
+export function opportunityTitle(opportunity: Opportunity): string {
+  return opportunityLabel(opportunity, 'Open shift')
 }
 
 export function opportunityCoverageLabel(opportunity: Opportunity): string {
-  return shiftDisplayTitle({
-    eventName: opportunity.event?.name,
-    postName: opportunity.post?.name,
-    requiresArmed: opportunity.requires_armed,
-  }, 'Open coverage')
+  return opportunityLabel(opportunity, 'Open coverage')
 }
 
 export function opportunityDescription(opportunity: Opportunity): string | null {

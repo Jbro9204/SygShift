@@ -50,7 +50,7 @@ import { getMyAccount, getMyAccountPhoto, type MyAccount } from '../data/myAccou
 import { applyTheme, getCurrentTheme, type SygShiftTheme } from '../lib/theme'
 import { SystemStatusIndicator } from './SystemStatusIndicator'
 import { SupportHelpButton } from './SupportHelpButton'
-import { SygSphereLauncher } from './SygSphereLauncher'
+import { SygSphereLauncher, SygSphereMobileLauncher } from './SygSphereLauncher'
 import { SygilantLauncher } from './SygilantLauncher'
 import { SygTasksLauncher } from './SygTasksLauncher'
 import { SygTasksAlarmHost } from './SygTasksAlarmHost'
@@ -1535,6 +1535,8 @@ export function AppShell() {
 
       <div className="workspace">
         <OperationalTimeHeader
+          mobileAction={sessionContext && !needsSecurityCheckpoint && !requiredActionCheckpointActive && !isSygSpherePath(location.pathname)
+            ? <SygSphereMobileLauncher employeeId={sessionContext.employeeId} /> : null}
           accountControls={sessionContext ? (
             <div className="user-menu">
               <div aria-label="Appearance" className="theme-switcher" role="group">

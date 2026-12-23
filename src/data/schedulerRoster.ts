@@ -147,10 +147,7 @@ export function useSaveClearance() {
     networkMode: 'always',
     onSettled: async () => {
       // A timed-out write may have committed. Refresh all weeks, editors and publication reviews.
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['scheduler-roster'] }),
-        client.invalidateQueries({ queryKey: ['schedule-staffing-suggestions'] }),
-      ])
+      await client.invalidateQueries({ queryKey: ['scheduler-roster'] })
     },
   })
 }

@@ -30,6 +30,18 @@ class SphereBoundary extends Component<{ children: ReactNode }, { failed: boolea
 }
 export function SygSphereLauncher({ employeeId }: { employeeId: string }) { return <SphereBoundary><SphereLauncherContent key={employeeId} employeeId={employeeId} /></SphereBoundary> }
 
+export function SygSphereMobileLauncher({ employeeId }: { employeeId: string }) {
+  // The sidebar owns polling, realtime and sound; the header only observes its inbox.
+  const inbox = useQuery({ queryKey: ['sygsphere', employeeId, 'inbox'], queryFn: sphereInbox, enabled: false })
+  const unread = sphereUnread(inbox.data)
+  return (
+    <Link className="sphere-mobile-launcher" to="/sygsphere" aria-label={`Open SygSphere${unread ? `, ${unread} unread conversations` : ''}`}>
+      <img src="/branding/sygsphere-emblem.png" alt="" />SygSphere
+      {unread > 0 ? <span className="sphere-badge">{unread > 99 ? '99+' : unread}</span> : null}
+    </Link>
+  )
+}
+
 async function claimSphereAlert(employeeId: string, messageId: string) {
   const claim = () => {
     try {
@@ -132,7 +144,6 @@ function SphereLauncherContent({ employeeId }: { employeeId: string }) {
       <span aria-hidden="true" className="syg-launcher__brand sphere-launcher__brand"><img src="/branding/sygsphere-logo.png" alt="" /><small>MESSAGES</small></span>
       {unread > 0 ? <span className="syg-launcher__badge sphere-badge">{unread > 99 ? '99+' : unread}</span> : null}
     </Link>
-    {createPortal(<Link className="sphere-mobile-launcher" to="/sygsphere" aria-label={`Open SygSphere${unread ? `, ${unread} unread conversations` : ''}`}><img src="/branding/sygsphere-emblem.png" alt="" />SygSphere{unread > 0 ? <span className="sphere-badge">{unread > 99 ? '99+' : unread}</span> : null}</Link>, document.body)}
     {toast ? createPortal(<aside className={`sphere-toast ${toast.mentioned ? 'sphere-toast--mention' : ''}`} role="status"><Link onClick={() => setToast(null)} to={toast.path}><strong>SygSphere · {toast.title}</strong><span>{toast.mentioned ? 'You were mentioned. Open the message.' : 'You have a new message. Open conversation.'}</span></Link>{audioBlocked ? <button type="button" onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()} onClick={() => { void playAlertSound().then((played) => setAudioBlocked(!played)) }}>Enable SygSphere sounds</button> : null}<button type="button" aria-label="Dismiss message notification" onClick={() => setToast(null)}><X size={18} /></button></aside>, document.body) : null}
   </>
 }

@@ -199,6 +199,7 @@ export function createTimeClockPlaywrightRunner(injected = {}) {
       '--config',
       'playwright.time-clock.config.ts',
       'tests/e2e/time-clock-workflow.spec.ts',
+      'tests/e2e/guard-mobile.spec.ts',
       ...forwardedArguments,
     ]
 

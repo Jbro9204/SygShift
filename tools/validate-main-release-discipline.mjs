@@ -154,7 +154,7 @@ for (const expectedTest of [
 )
 
 for (const expected of [
-  "testMatch: 'time-clock-workflow.spec.ts'",
+  "testMatch: ['time-clock-workflow.spec.ts', 'guard-mobile.spec.ts']",
   "name: 'desktop-chromium'",
   "name: 'mobile-chromium'",
   'workers: 1',
@@ -175,6 +175,7 @@ for (const expected of [
   'process.execPath',
   "'playwright.time-clock.config.ts'",
   "'tests/e2e/time-clock-workflow.spec.ts'",
+  "'tests/e2e/guard-mobile.spec.ts'",
   'shell: false',
   "['SIGINT', 'SIGTERM']",
   'terminateTimeClockProcessTree',

@@ -1,0 +1,14 @@
+# SygShift · Scheduler and Guard reliability · 12/22/2026
+
+Release candidate: no SygShift schema or data change. The paired Sygilant database update was applied ahead of the application release. The reviewed 566-entry inventory in docs/reliability/migration-ownership-2026-12-22-guard-recovery.json adds only Sygilant incident routing (20261223022458) and Fire Watch recovery (20261223031951); both source and ordered live statement digests matched. No new historical exceptions. Worker predecessor c484db72-551f-4e91-ab19-4173a9b2227c.
+
+- Scheduler: list every open draft shift from today onward (expand beyond six); distinguish whole-week open slots from remaining open slots and shift count. Use server Denver dates when available. Navigation stays independent of the next server refresh. Restore scoped scheduler selections on reload and show All sites instead of zero.
+- Use Find coverage on one opening. The editor uses the authorized roster, projected hours and eligibility for that shift instead of fetching the slow week-wide suggestions query. Preserve manual editing and surface retry when verification fails. Refresh eligibility after availability and clearance changes. No staffing selection, schedule write or publication as part of loading.
+- Guard: keep the mobile clock and account controls accessible, move the floating SygSphere launcher into the header, and avoid a Patrol Activity link when the signed-in employee lacks the report permission. Fix Sunday week display and duplicate month labeling; clarify which inbox the bell counts. No notices marked read, deleted or merged between apps.
+- Emit the HR document WOFF assets at same-origin URLs and check built assets for inline fonts. No change to CSP, forms or signatures.
+
+## Evidence and release limits
+
+Pinned Node 24.19.0, pnpm 11.25.0: pnpm check passed (2,899 unit tests passed, one skipped; 30 scheduler browser tests; native database and release checks; production build and static validation). The expanded pnpm test:e2e:time-clock passed 90 Chromium cases using local synthetic fixtures. The runner's 16 checks passed. This includes 320–412px light/dark layouts, rapid repeat clock attempts and blocked-start acknowledgment. Phone viewports are not a physical handset. In an isolated build, all 15 HR signature faces loaded under the existing CSP. No live sessions, punches, payroll, shifts or employees were used.
+
+Before production: rerun the exact candidate release gates, CI, build after browser tests, confirm Worker predecessor and verify delivery and authenticated views. Rollback: return traffic to the verified prior Worker release; operations data and schema do not require a rollback. Do not replace real shifts or punches. The previous bulk suggestions function is not removed from the database. No change to HR MFA rules or historic notification data.

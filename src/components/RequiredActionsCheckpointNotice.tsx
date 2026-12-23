@@ -54,7 +54,7 @@ export function RequiredActionsCheckpointNotice({ checkpoint }: { checkpoint: Re
         <div className="required-actions-checkpoint__current-icon"><Icon aria-hidden="true" size={22} /></div>
         <div className="required-actions-checkpoint__current-copy">
           <span>{actionTypeLabel(current)} · {current.authoritativeVersion}</span>
-          <h2>{current.title}</h2>
+          <h2>{current.actionType === 'announcement' ? announcementDisplayText(current.title) : current.title}</h2>
           <p>{current.actionType === 'announcement' ? announcementDisplayText(current.description) : current.description}</p>
           <small>{String(current.metadata.wording ?? 'Your response is saved to the permanent Action Center history.')}{dueLabel(current.dueAt) ? ` · Due ${dueLabel(current.dueAt)}` : ''}</small>
         </div>

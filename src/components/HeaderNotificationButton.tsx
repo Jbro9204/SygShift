@@ -20,7 +20,11 @@ export function HeaderNotificationButton({ enabled }: { enabled: boolean }) {
     ? `Open notifications: ${unread} unread${requiresAction ? ', action required' : ''}`
     : 'Open notifications'
 
-  return <Link aria-label={label} className={`header-notification${unread ? ' header-notification--unread' : ''}${urgent ? ' header-notification--urgent' : ''}`} title={label} to="/notifications">
+  const title = badgeQuery.data
+    ? `SygShift employee notifications: ${unread} unread${requiresAction ? ', action required' : ''}`
+    : 'SygShift employee notifications'
+
+  return <Link aria-label={label} className={`header-notification${unread ? ' header-notification--unread' : ''}${urgent ? ' header-notification--urgent' : ''}`} title={title} to="/notifications">
     <BellIcon aria-hidden="true" size={21} />
     {unread > 0 ? <span aria-hidden="true" className="header-notification__badge">{unread > 99 ? '99+' : unread}</span> : null}
   </Link>

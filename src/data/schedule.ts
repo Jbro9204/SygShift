@@ -204,19 +204,6 @@ const resolveReviewShiftResultSchema = z.object({
   retained_current_assignment: z.boolean().optional(),
 })
 
-const staffingSuggestionSchema = z.object({
-  shiftId: z.string().uuid(),
-  openSlots: z.number().int().nonnegative(),
-  suggestions: z.array(z.object({
-    employeeId: z.string().uuid(),
-    name: z.string(),
-    role: z.enum(['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin']),
-    employmentType: z.enum(['hourly', 'salary', 'flex']),
-    hasArmedCredential: z.boolean(),
-    reason: z.string(),
-  })),
-})
-
 const scheduleNotificationResultSchema = z.object({
   notificationId: z.string().uuid(),
   scheduleId: z.string().uuid(),
@@ -277,7 +264,6 @@ export type ScheduleBuilderEmployee = ScheduleBuilderOptions['employees'][number
 export type CreateOpenShiftResult = z.infer<typeof createOpenShiftResultSchema>
 export type CreateCoveragePlanResult = z.infer<typeof createCoveragePlanResultSchema>
 export type ResolveReviewShiftResult = z.infer<typeof resolveReviewShiftResultSchema>
-export type StaffingSuggestion = z.infer<typeof staffingSuggestionSchema>
 export type ScheduleNotificationResult = z.infer<typeof scheduleNotificationResultSchema>
 export type CopyScheduleWeekResult = z.infer<typeof copyScheduleWeekResultSchema>
 export type ScheduledOvertimePreview = z.infer<typeof scheduledOvertimePreviewSchema>
@@ -870,15 +856,6 @@ export async function cancelScheduleDraft(scheduleId: string): Promise<WeeklySch
   if (error) throw new Error(error.message || 'The schedule draft could not be canceled.')
   if (!data) return null
   return hydrateShiftPayrollCategories(scheduleSchema.parse(data))
-}
-
-export async function getScheduleStaffingSuggestions(scheduleId: string): Promise<StaffingSuggestion[]> {
-  const { data, error } = await getSupabaseClient().rpc('get_schedule_staffing_suggestions', {
-    target_schedule_id: scheduleId,
-  })
-
-  if (error) throw new Error(error.message || 'Staffing suggestions could not be loaded.')
-  return z.array(staffingSuggestionSchema).parse(data ?? [])
 }
 
 export async function resolveScheduleReviewShift(input: {

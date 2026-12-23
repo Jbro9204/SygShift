@@ -355,7 +355,7 @@ describe('Requests absence coverage workflow', () => {
     expect(screen.getByText('Original coverage approval.')).toBeVisible()
     expect(screen.getByText(cancellation.note)).toBeVisible()
     expect(screen.queryByRole('dialog', { name: 'Cancel approved time off?' })).not.toBeInTheDocument()
-    for (const key of ['request-center', 'weekly-schedule', 'personal-schedule-range', 'availability-workspace', 'schedule-staffing-suggestions']) {
+    for (const key of ['request-center', 'weekly-schedule', 'personal-schedule-range', 'availability-workspace', 'scheduler-roster']) {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] })
     }
   })
@@ -388,7 +388,7 @@ describe('Requests absence coverage workflow', () => {
     expect(screen.getByText('11/06/2026, 1:05 PM MST')).toBeVisible()
     expect(screen.getByText('Ended early', { selector: '.status-badge' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'End leave now' })).not.toBeInTheDocument()
-    for (const key of ['request-center', 'open-opportunities', 'weekly-schedule', 'personal-schedule-range', 'availability-workspace', 'schedule-staffing-suggestions']) {
+    for (const key of ['request-center', 'open-opportunities', 'weekly-schedule', 'personal-schedule-range', 'availability-workspace', 'scheduler-roster']) {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] })
     }
     await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'ended_early')

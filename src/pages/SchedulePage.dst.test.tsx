@@ -31,7 +31,6 @@ vi.mock('../data/schedule', async (original) => ({
   ...await original<typeof import('../data/schedule')>(),
   getSchedulerWeek: mocks.getSchedulerWeek,
   getScheduleBuilderOptions: async () => ({ employees: [], posts: [post] }),
-  getScheduleStaffingSuggestions: async () => [],
   createSupervisorCoveragePlanBatch: mocks.createBatch,
   updateScheduleDraftShift: mocks.updateShift,
 }))
