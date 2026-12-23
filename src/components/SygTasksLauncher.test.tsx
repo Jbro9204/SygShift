@@ -38,6 +38,8 @@ describe('SygTasks launcher', () => {
     expect(launcher).toHaveAttribute('aria-current', 'page')
     expect(launcher).toHaveClass('sygtasks-launcher--active')
     expect(await screen.findByLabelText('3 SygTasks updates need attention')).toHaveTextContent('3')
+    expect(launcher).toHaveAccessibleDescription('2 unread updates · 1 active alarm')
+    expect(launcher).toHaveTextContent('TASK ALERTS')
     expect(document.querySelector('.sphere-badge')).not.toBeInTheDocument()
   })
 })

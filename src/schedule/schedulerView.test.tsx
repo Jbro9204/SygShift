@@ -19,7 +19,7 @@ class Channel {
   close() { peers.delete(this) }
 }
 beforeEach(() => { vi.stubGlobal('BroadcastChannel', Channel) })
-afterEach(() => { peers.clear(); vi.unstubAllGlobals() })
+afterEach(() => { peers.clear(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('pairs only with the originating user and permissions, retires the channel on scope change', () => {
   const restore = vi.fn()
@@ -52,4 +52,30 @@ it('ignores malformed or stale choices and never transmits a form', () => {
   host.rerender(true)
   send({...view, search: 'stale'})
   expect(restore).toHaveBeenCalledTimes(1)
+})
+
+it('does not reclaim on child reload, stale close or permission change', () => {
+  vi.useFakeTimers()
+  const resume = vi.fn()
+  const host = renderHook((scope: string) => useSchedulerViewHandoff(scope, null, view, vi.fn(), false, undefined, resume),
+    { initialProps: 'scheduler-a' })
+  host.result.current()
+  const tab = new Channel([...peers][0].name)
+  tab.postMessage({ type: 'leaving' })
+  vi.advanceTimersByTime(700)
+  tab.postMessage('ready')
+  vi.advanceTimersByTime(3000)
+  expect(resume).not.toHaveBeenCalled()
+  tab.postMessage({ type: 'leaving', returning: true })
+  host.rerender('scheduler-b')
+  vi.advanceTimersByTime(3000)
+  expect(resume).not.toHaveBeenCalled()
+  host.result.current()
+  tab.postMessage({ type: 'leaving', returning: true })
+  vi.advanceTimersByTime(3000)
+  expect(resume).not.toHaveBeenCalled()
+  const active = new Channel([...peers].find(peer => peer !== tab)!.name)
+  active.postMessage({ type: 'leaving' })
+  vi.advanceTimersByTime(3000)
+  expect(resume).toHaveBeenCalledTimes(1)
 })

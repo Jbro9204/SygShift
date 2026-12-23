@@ -51,6 +51,7 @@ import {
 } from '../data/requests'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatDualTimeRange, OPERATIONAL_TIME_ZONE } from '../lib/time'
+import { formatPersonalShiftRange } from '../lib/shiftDisplay'
 import { isContinentalUsTimeZone } from '../lib/usTimeZones'
 import { buildCoverageCandidateDirectory } from './coverageCandidates'
 import { getSessionContextWithSignal } from '../data/auth'
@@ -119,15 +120,8 @@ function useRequestAction() {
   })
 }
 
-function formatShiftDate(shift: RequestShift): string {
-  const date = new Intl.DateTimeFormat('en-US', {
-    weekday: 'short',
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric',
-    timeZone: shift.time_zone,
-  }).format(new Date(shift.starts_at))
-  return `${date} · ${formatDualTimeRange(shift.starts_at, shift.ends_at, shift.time_zone)}`
+function formatShiftDate(shift: RequestShift, employeeTimeZone: string | null): string {
+  return formatPersonalShiftRange(shift.starts_at, shift.ends_at, shift.time_zone, employeeTimeZone)
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -211,9 +205,11 @@ interface PendingCallOff {
 
 function GuardCallOffForm({
   assignments,
+  employeeTimeZone,
   onConfirm,
 }: {
   assignments: UpcomingAssignment[]
+  employeeTimeZone: string | null
   onConfirm: (pending: PendingCallOff) => void
 }) {
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -240,7 +236,7 @@ function GuardCallOffForm({
             <option value="">Select a shift</option>
             {assignments.map((assignment) => (
               <option value={assignment.id} key={assignment.id}>
-                {requestShiftTitle(assignment.shift)} · {formatShiftDate(assignment.shift)}
+                {requestShiftTitle(assignment.shift)} · {formatShiftDate(assignment.shift, employeeTimeZone)}
               </option>
             ))}
           </select>
@@ -259,10 +255,12 @@ function GuardCallOffForm({
 }
 
 function CallOffConfirmation({
+  employeeTimeZone,
   pending,
   mutation,
   onClose,
 }: {
+  employeeTimeZone: string | null
   pending: PendingCallOff
   mutation: ReturnType<typeof useRequestAction>
   onClose: () => void
@@ -277,7 +275,7 @@ function CallOffConfirmation({
     >
       <div className="confirmation-summary">
         <strong>{requestShiftTitle(pending.assignment.shift)}</strong>
-        <span>{formatShiftDate(pending.assignment.shift)}</span>
+        <span>{formatShiftDate(pending.assignment.shift, employeeTimeZone)}</span>
         <span>{requestShiftLocation(pending.assignment.shift)}</span>
       </div>
       <p className="modal-warning">
@@ -881,11 +879,13 @@ export function CoverageWorkflowDialog({
 }
 
 function ShiftRequestsWorkspace({
+  employeeTimeZone,
   highlightedRequestId,
   manager,
   onDecision,
   requests,
 }: {
+  employeeTimeZone: string | null
   highlightedRequestId: string | null
   manager: boolean
   onDecision: (state: DecisionDialogState) => void
@@ -916,7 +916,7 @@ function ShiftRequestsWorkspace({
               <div className="request-queue-record__main">
                 {manager ? <span className="request-queue-record__person">{employeeName(request.employee)}</span> : null}
                 <h3>{requestShiftTitle(request.shift)}</h3>
-                <p>{formatShiftDate(request.shift)} · {requestShiftLocation(request.shift)}</p>
+                <p>{formatShiftDate(request.shift, employeeTimeZone)} · {requestShiftLocation(request.shift)}</p>
                 {request.employee_note ? <blockquote>{request.employee_note}</blockquote> : null}
                 {request.decision_note ? <small>Decision note: {request.decision_note}</small> : null}
               </div>
@@ -943,12 +943,14 @@ function callOffStatus(report: CallOffReport): string {
 function CallOffWorkspace({
   assignments,
   callOffs,
+  employeeTimeZone,
   manager,
   onConfirm,
   onReviewCoverage,
 }: {
   assignments: UpcomingAssignment[]
   callOffs: CallOffReport[]
+  employeeTimeZone: string | null
   manager: boolean
   onConfirm: (pending: PendingCallOff) => void
   onReviewCoverage: (report: CallOffReport) => void
@@ -968,7 +970,7 @@ function CallOffWorkspace({
         <ShieldAlert aria-hidden="true" size={23} />
         <div><strong>Call-offs are for urgent attendance changes.</strong><p>Use Time Off for planned leave. A call-off alerts operations and starts the coverage workflow for an assigned shift.</p></div>
       </section>
-      {!manager ? <GuardCallOffForm assignments={assignments} onConfirm={onConfirm} /> : null}
+      {!manager ? <GuardCallOffForm assignments={assignments} employeeTimeZone={employeeTimeZone} onConfirm={onConfirm} /> : null}
       {manager && callOffs.length > 0 ? <label className="request-list-search"><span>Search call-offs</span><div><Search aria-hidden="true" size={18} /><input onChange={(event) => setSearch(event.target.value)} placeholder="Employee, shift, location, or reason" type="search" value={search} /></div></label> : null}
       <section className="request-list-panel" aria-labelledby="call-off-list-title">
         <div className="request-list-panel__heading"><div><p className="eyebrow">{manager ? 'Urgent queue' : 'Tracking'}</p><h2 id="call-off-list-title">{manager ? 'Absences requiring coverage review' : 'My reported call-offs'}</h2><span>{manager ? 'The original assignment stays in history while you choose a coverage plan.' : 'Operations can see these reports and their current coverage status.'}</span></div><strong>{visible.length}</strong></div>
@@ -978,7 +980,7 @@ function CallOffWorkspace({
               <div className="request-queue-record__main">
                 {manager ? <span className="request-queue-record__person">{employeeName(report.employee)}</span> : null}
                 <h3>{requestShiftTitle(report.shift)}</h3>
-                <p>{formatShiftDate(report.shift)} · {requestShiftLocation(report.shift)}</p>
+                <p>{formatShiftDate(report.shift, employeeTimeZone)} · {requestShiftLocation(report.shift)}</p>
                 <blockquote>{report.reason || 'No reason was recorded.'}</blockquote>
               </div>
               <div className="request-queue-record__actions">
@@ -1028,6 +1030,8 @@ export function RequestsPage() {
     ? (session?.permissions.includes('requests.manage') ?? false)
     : (requestQuery.data?.permissions.canManage ?? false)
   const guardAssignments = useMemo(() => requestQuery.data?.upcomingAssignments ?? [], [requestQuery.data?.upcomingAssignments])
+  // A manager's profile is not the time basis of another employee's request.
+  const requestTimeZone = privileged ? null : requestQuery.data?.employeeTimeZone ?? session?.timeZone ?? null
   const viewerTimeZone = isContinentalUsTimeZone(session?.timeZone)
     ? session.timeZone
     : OPERATIONAL_TIME_ZONE
@@ -1269,6 +1273,7 @@ export function RequestsPage() {
             </>
           ) : activeTab === 'shift-requests' && requestQuery.data ? (
             <ShiftRequestsWorkspace
+              employeeTimeZone={requestTimeZone}
               highlightedRequestId={linkedRequestId}
               manager={privileged}
               onDecision={setDecision}
@@ -1276,6 +1281,7 @@ export function RequestsPage() {
             />
           ) : requestQuery.data ? (
             <CallOffWorkspace
+              employeeTimeZone={requestTimeZone}
               assignments={guardAssignments}
               callOffs={requestQuery.data.callOffs}
               manager={privileged}
@@ -1286,7 +1292,7 @@ export function RequestsPage() {
         </>
       )}
 
-      {pendingCallOff ? <CallOffConfirmation mutation={mutation} onClose={() => setPendingCallOff(null)} pending={pendingCallOff} /> : null}
+      {pendingCallOff ? <CallOffConfirmation employeeTimeZone={requestTimeZone} mutation={mutation} onClose={() => setPendingCallOff(null)} pending={pendingCallOff} /> : null}
       {timeOffOpen && (selectionAccount === accountScope || searchParams.get('new') === 'time-off') ? (
         <TimeOffRequestModal
           employeeTimeZone={viewerTimeZone}

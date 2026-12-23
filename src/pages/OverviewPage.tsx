@@ -49,7 +49,7 @@ import {
   formatOperationalDateTime,
   operationalToday,
 } from '../lib/time'
-import { shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
+import { formatPersonalShiftRange, shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
 import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { canUseOwnTimeClock, canViewOwnTime } from '../time/timePermissions'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from '../time/timeQuerySync'
@@ -476,7 +476,7 @@ function EmployeeHome({ announcementArchivePath, announcements, announcementsErr
         <div className="home-section__heading"><div><p className="eyebrow">Today</p><h2 id="today-heading">Your workday</h2></div></div>
         <div className="home-card-grid">
           <HomeCard icon={UserRoundCheck} title="Next shift" value={nextShift ? shiftTitle(nextShift) : 'No upcoming shift'}>
-            <p>{nextShift ? `${shiftLocation(nextShift)} · ${formatOperationalDateTime(nextShift.startsAt, { includeTimeZoneName: true, timeZone: displayTimeZone })} – ${formatDualTime(nextShift.endsAt, { timeZone: displayTimeZone })}` : 'Your next published assignment will appear here.'}</p>
+            <p>{nextShift ? `${shiftLocation(nextShift)} · ${formatPersonalShiftRange(nextShift.startsAt, nextShift.endsAt, nextShift.timeZone, displayTimeZone)}` : 'Your next published assignment will appear here.'}</p>
             {nextShift ? <span className="home-card__status"><CheckCircle2 aria-hidden="true" size={15} />Published {shiftRequirementLabel(nextShift.requiresArmed).toLocaleLowerCase()} assignment</span> : null}
             {scheduleAllowed ? <Link className="text-link" to="/schedule">Open Schedule <ArrowRight aria-hidden="true" size={16} /></Link> : null}
           </HomeCard>
@@ -485,7 +485,7 @@ function EmployeeHome({ announcementArchivePath, announcements, announcementsErr
             {requestsAllowed ? <Link className="text-link" to="/time-off">Open request workspace <ArrowRight aria-hidden="true" size={16} /></Link> : null}
           </HomeCard>
           {opportunity ? <HomeCard icon={CalendarClock} title="Available opportunity" value={opportunityTitle(opportunity)}>
-            <p>{`${opportunityLocation(opportunity)} · ${formatOperationalDateTime(opportunity.starts_at)} – ${formatDualTime(opportunity.ends_at, { timeZone: opportunity.time_zone })}`}</p>
+            <p>{`${opportunityLocation(opportunity)} · ${formatPersonalShiftRange(opportunity.starts_at, opportunity.ends_at, opportunity.time_zone, displayTimeZone)}`}</p>
             <span className="home-card__status">{shiftRequirementLabel(opportunity.requires_armed)} shift</span>
             <Link className="text-link" to="/events">View shift <ArrowRight aria-hidden="true" size={16} /></Link>
           </HomeCard> : opportunitiesError ? <HomeCard icon={CalendarClock} title="Available opportunity" value="Could not load opportunities"><ModuleRetry label="Shift Pool data is temporarily unavailable." onRetry={onRetryOpportunities} /></HomeCard> : null}

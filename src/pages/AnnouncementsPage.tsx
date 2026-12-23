@@ -32,6 +32,7 @@ import {
 } from '../data/announcements'
 import type { AppRole } from '../data/session'
 import { isSupabaseConfigured } from '../lib/supabase'
+import { announcementDisplayText } from '../lib/announcementDisplay'
 import { formatOperationalDateTime } from '../lib/time'
 
 type WorkspaceTab = 'overview' | 'banners' | 'history'
@@ -172,12 +173,12 @@ function BannerLifecycleModal({ banner, action, onClose }: { banner: Announcemen
 }
 
 function HistoryDetails({ item, onClose }: { item: AnnouncementHistoryItem, onClose: () => void }) {
-  return <ModalDialog className="communications-modal communications-modal--details" onClose={onClose} title="Announcement details"><div className="communications-detail-grid"><article><span>Title</span><strong>{item.title}</strong></article><article><span>Published</span><strong>{formatOperationalDateTime(item.publishedAt, { includeTimeZoneName: true })}</strong></article><article><span>Recipients</span><strong>{item.recipientCount}</strong></article><article><span>Acknowledged</span><strong>{item.acknowledgedCount}</strong></article></div><div className="communications-message-copy">{item.body}</div><div className="communications-modal__actions"><button className="secondary-button" onClick={onClose} type="button">Close</button></div></ModalDialog>
+  return <ModalDialog className="communications-modal communications-modal--details" onClose={onClose} title="Announcement details"><div className="communications-detail-grid"><article><span>Title</span><strong>{item.title}</strong></article><article><span>Published</span><strong>{formatOperationalDateTime(item.publishedAt, { includeTimeZoneName: true })}</strong></article><article><span>Recipients</span><strong>{item.recipientCount}</strong></article><article><span>Acknowledged</span><strong>{item.acknowledgedCount}</strong></article></div><div className="communications-message-copy">{announcementDisplayText(item.body)}</div><div className="communications-modal__actions"><button className="secondary-button" onClick={onClose} type="button">Close</button></div></ModalDialog>
 }
 
 function BannerAlertRow({ banner, archived = false, onEdit, onLifecycle }: { banner: AnnouncementBanner, archived?: boolean, onEdit: (banner: AnnouncementBanner) => void, onLifecycle: (banner: AnnouncementBanner, action: 'cancel' | 'delete') => void }) {
   return <article className="communications-list__row communications-list__row--banner">
-    <div className="communications-banner-row__message"><strong>{banner.title}</strong><span>{banner.message}</span></div>
+    <div className="communications-banner-row__message"><strong>{banner.title}</strong><span>{announcementDisplayText(banner.message)}</span></div>
     <span className={bannerStatusClass(banner.lifecycleStatus)}>{titleCase(banner.lifecycleStatus)}</span>
     <div className="communications-banner-row__timing"><span>{banner.lifecycleStatus === 'scheduled' ? 'Starts' : 'Expires'}</span><strong>{banner.lifecycleStatus === 'scheduled' ? formatOperationalDateTime(banner.startsAt) : banner.expiresAt ? formatOperationalDateTime(banner.expiresAt) : 'No expiration'}</strong></div>
     <div className="communications-banner-row__actions">
@@ -223,7 +224,7 @@ export function AnnouncementsPage() {
   const [pilotRecipients, setPilotRecipients] = useState<[string, string] | null>(null)
   const [status, setStatus] = useState<WorkStatus>('all'); const [workSearch, setWorkSearch] = useState(''); const [workPage, setWorkPage] = useState(1); const [workPageSize, setWorkPageSize] = useState<5 | 10 | 20>(5)
   const [historySearch, setHistorySearch] = useState(''); const [historyPage, setHistoryPage] = useState(1); const [historyPageSize, setHistoryPageSize] = useState<5 | 10 | 20>(10)
-  const workspaceQuery = useQuery({ queryKey: ['communications-workspace'], queryFn: getCommunicationWorkspace, enabled: isSupabaseConfigured })
+  const workspaceQuery = useQuery({ queryKey: ['communications-workspace'], queryFn: getCommunicationWorkspace, enabled: isSupabaseConfigured, refetchInterval: 60_000, refetchOnWindowFocus: 'always' })
   const workspace = workspaceQuery.data
   const pilotQuery = useQuery({
     queryKey: ['work-email-delivery-pilot'],

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
+import type { ReturnToHost } from './schedulerView'
 
 type Panel = 'planner' | 'summary'
 type EditorState = 'checking' | 'editing' | 'busy' | 'paused' | 'unavailable' | 'failed'
@@ -98,6 +99,7 @@ function useSchedulerEditor(owner: string | null, detached: boolean) {
   return {
     state,
     handoffWarning,
+    setHandoffWarning,
     resume() {
       setPaused(null)
       setAttempt((previous) => previous + 1)
@@ -118,7 +120,7 @@ function useSchedulerEditor(owner: string | null, detached: boolean) {
   }
 }
 
-export function useSchedulerWorkspace(owner: string | null, mayEdit: boolean, detached: boolean) {
+export function useSchedulerWorkspace(owner: string | null, mayEdit: boolean, detached: boolean, exitDetached: () => void) {
   const stored = useMemo(() => readLayout(owner), [owner])
   const [layout, setLayout] = useState(stored)
   const visible = layout.owner === owner ? layout : stored
@@ -126,12 +128,50 @@ export function useSchedulerWorkspace(owner: string | null, mayEdit: boolean, de
   const focused = Boolean(owner && (focus?.owner === owner ? focus.value : detached))
   const pending = useIsMutating() > 0
   const editor = useSchedulerEditor(mayEdit ? owner : null, detached)
+  const focusButton = useRef<HTMLButtonElement>(null)
+  const returnToHost = useRef<ReturnToHost | null>(null)
+  const client = useQueryClient()
+  const priorFocus = useRef(focused)
+  const { setHandoffWarning } = editor
+
+  const toggleFocus = useCallback(() => {
+    if (!owner || dialogOpen()) return
+    if (focused && detached) {
+      if (pending || editingClearance()) {
+        setHandoffWarning('Finish your changes and close site settings before returning to the scheduler.')
+        return
+      }
+      const finish = (closeChild?: () => void) => {
+        if (dialogOpen() || client.isMutating() || editingClearance()) return
+        closeChild?.()
+        if (window.closed) return
+        // A detached tab without Web Locks must never become a second editor.
+        if (navigator.locks) exitDetached()
+        setFocus({ owner, value: false })
+      }
+      if (returnToHost.current) returnToHost.current(finish)
+      else finish()
+      return
+    }
+    setFocus({ owner, value: !focused })
+  }, [client, detached, exitDetached, focused, owner, pending, setHandoffWarning])
+
+  useLayoutEffect(() => {
+    if (priorFocus.current === focused) return
+    priorFocus.current = focused
+    if (!owner) return
+    // The sticky header, intro and planner change height together. Don't let
+    // scroll anchoring pin the old grid row above the restored header.
+    const root = document.scrollingElement
+    if (root) root.scrollTop = 0
+    focusButton.current?.focus({ preventScroll: true })
+  }, [focused, owner])
 
   useEffect(() => {
     if (!owner) return
     function onEscape(event: KeyboardEvent) {
       if (!owner || !focused || event.key !== 'Escape' || event.defaultPrevented || event.repeat || dialogOpen()) return
-      setFocus({ owner, value: false })
+      toggleFocus()
     }
     function protectChanges(event: BeforeUnloadEvent) {
       if (!pending && !editingClearance() && !document.querySelector('.page--scheduler dialog[open]')) return
@@ -144,7 +184,7 @@ export function useSchedulerWorkspace(owner: string | null, mayEdit: boolean, de
       window.removeEventListener('keydown', onEscape)
       window.removeEventListener('beforeunload', protectChanges)
     }
-  }, [focused, owner, pending])
+  }, [focused, owner, pending, toggleFocus])
 
   return {
     editor,
@@ -152,9 +192,9 @@ export function useSchedulerWorkspace(owner: string | null, mayEdit: boolean, de
     focused,
     planner: !focused && visible.planner,
     summary: !focused && visible.summary,
-    toggleFocus() {
-      if (owner) setFocus({ owner, value: !focused })
-    },
+    toggleFocus,
+    focusButton,
+    returnToHost,
     togglePanel(panel: Panel) {
       if (!owner) return
       const next = { ...visible, [panel]: !visible[panel] }

@@ -6,6 +6,7 @@ import {
 } from './hrAutomation'
 
 vi.mock('./hrDocuments', () => ({
+  documentApiHeaders: async () => new Headers({ authorization: 'Bearer synthetic-session' }),
   documentApiRequest: vi.fn((path: string, init?: RequestInit) => fetch(path, { cache: 'no-store', ...init })),
   parseApiError: vi.fn(async (_response: Response, fallback: string) => new Error(fallback)),
 }))
@@ -19,6 +20,10 @@ describe('HR automation API client', () => {
   it('accepts the safely disabled personal action response', async () => {
     vi.mocked(fetch).mockResolvedValue(new Response(JSON.stringify({ enabled: false, total: 0, tasks: [] }), { status: 200 }))
     await expect(getMyHrAutomationTasks()).resolves.toEqual({ enabled: false, total: 0, tasks: [] })
+    expect(fetch).toHaveBeenCalledWith('/api/v1/hr/automation/mine', expect.objectContaining({
+      cache: 'no-store', signal: expect.any(AbortSignal),
+    }))
+    expect(new Headers(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer synthetic-session')
   })
 
   it('requests a bounded administrative workspace page', async () => {

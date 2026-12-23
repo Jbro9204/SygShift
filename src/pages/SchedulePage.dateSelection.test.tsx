@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OverviewPage } from './OverviewPage'
+import { EventsPage } from './EventsPage'
 import { SchedulePage } from './SchedulePage'
 
 const mocks = vi.hoisted(() => {
@@ -116,6 +117,26 @@ describe('Schedule date retention', () => {
     mocks.getWeeklySchedule.mockReset().mockImplementation(publishedWeek)
     mocks.getSchedulerWeek.mockReset().mockImplementation(publishedWeek)
     mocks.removeChannel.mockReset()
+  })
+
+  it('shows McTester’s published card in employee time with the recorded shift date alongside', async () => {
+    const assignment = {
+      id: '44444444-4444-4444-8444-444444444444',
+      starts_at: '2026-10-15T04:30:00Z', ends_at: '2026-10-15T12:30:00Z',
+      time_zone: 'America/Denver', headcount_required: 1, is_open: false, is_overtime: false,
+      requires_armed: false, payrollCategory: 'regular', notes: null, event: null,
+      post: { name: 'Gate', site: { code: 'T', name: 'Site T' } },
+      assignments: [{ employee: { id: mocks.sessionEmployeeId, first_name: 'Test', last_name: 'McTester' } }],
+    }
+    mocks.getWeeklySchedule.mockImplementation(async (week: string) => ({
+      week_starts_on: week, revision: 1, status: 'published',
+      shifts: week === '2026-10-11' ? [assignment] : [],
+    }))
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/schedule']}><SchedulePage /></MemoryRouter></QueryClientProvider>)
+    const times = await screen.findByText(/Your time: 12:30 AM/)
+    expect(times).toHaveTextContent('8:30 AM (08:30) EDT · Shift time: Wed, 10/14/2026 · 10:30 PM (22:30)')
+    expect(times.closest('.employee-schedule-day')).toHaveTextContent('10/15/2026')
+    expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
   })
 
   it('restores the exact personal-schedule week and range after navigation and background refresh', async () => {
@@ -354,6 +375,36 @@ describe('Schedule date retention', () => {
     queryClient.setQueryData(['session-context'], { ...sessionContext(), accessGeneration: 2 })
     await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledTimes(4))
     expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
+  })
+
+  it('shows the same employee and shift ranges on Home and Events without mixing time zones', async () => {
+    mocks.sessionPermissions = ['events.view']
+    const client = createQueryClient()
+    client.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } })
+    client.setQueryData(['session-context'], { ...sessionContext(), displayName: 'Test McTester' })
+    client.setQueryData(['active-announcement-banners', 'home'], [])
+    client.setQueryData(['my-document-action-count'], 0)
+    const openings = {
+      employeeId: mocks.sessionEmployeeId, role: 'guard', opportunities: [{
+        id: '44444444-4444-4444-8444-444444444444',
+        starts_at: '2026-10-21T17:00:00Z', ends_at: '2026-10-22T01:00:00Z', time_zone: 'America/Los_Angeles',
+        assignments: [], requests: [], headcount_required: 1, requires_armed: false, notes: null,
+        post: { name: 'Gate', site: { code: 'T', name: 'Site T' } }, event: null,
+      }],
+    }
+    client.setQueryData(['open-opportunities', 'home'], openings)
+    client.setQueryData(['open-opportunities'], openings)
+    render(<QueryClientProvider client={client}><MemoryRouter>
+      <Routes>
+        <Route path="/" element={<OverviewPage />} />
+        <Route path="/events" element={<EventsPage />} />
+      </Routes>
+    </MemoryRouter></QueryClientProvider>)
+    const range = 'Your time: Wed, 10/21/2026 · 1:00 PM (13:00) – 9:00 PM (21:00) EDT · Shift time: Wed, 10/21/2026 · 10:00 AM (10:00) – 6:00 PM (18:00) PDT'
+    expect(await screen.findByText(range, { exact: false })).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: 'View shift' }))
+    expect(await screen.findByText(range)).toBeVisible()
+    expect(mocks.getSessionContext).not.toHaveBeenCalled()
   })
 
   it('shows no publication on Operations Home instead of treating a draft-only week as fully covered', async () => {

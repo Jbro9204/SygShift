@@ -6799,9 +6799,10 @@ async function handleHrAutomationApi(
 
   if (url.pathname === '/api/v1/hr/automation/mine') {
     if (request.method !== 'GET') return errorJson('method_not_allowed', requestId, 405)
-    const session = await requireRecentHrSession(request, environment)
+    const session = await requireAuthenticatedSession(request, environment)
     requireSessionPermission(session.context, 'actions.self.view')
     if (!hrAutomationEnabled(environment)) return json({ enabled: false, total: 0, tasks: [], requestId })
+    await requireRecentHrMfa(request, session)
     const payload = await callRpc<Record<string, unknown>>(
       { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
       'service_get_my_hr_automation_tasks',
@@ -9715,7 +9716,8 @@ export function secureResponse(request: Request, response: Response, requestId: 
   }
 
   if (headers.get('content-type')?.includes('text/html')) {
-    headers.set('cache-control', 'no-store')
+    // Keep the shell uncacheable and prevent proxy-injected analytics from conflicting with script-src 'self'.
+    headers.set('cache-control', 'no-store, no-transform')
   }
 
   return new Response(response.body, {

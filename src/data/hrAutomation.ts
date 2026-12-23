@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { documentApiRequest, parseApiError } from './hrDocuments'
+import { documentApiHeaders, documentApiRequest, parseApiError } from './hrDocuments'
 
 const nullableText = z.string().nullable()
 
@@ -91,8 +91,15 @@ async function automationApi(path: string, init?: RequestInit): Promise<Response
   return documentApiRequest(path, init)
 }
 
-export async function getMyHrAutomationTasks() {
-  const response = await automationApi('/api/v1/hr/automation/mine')
+export async function getMyHrAutomationTasks(signal?: AbortSignal) {
+  // Background reads must not open a blocking identity dialog over unrelated actions.
+  // The Worker still checks recent verification before returning any protected record.
+  const timeout = AbortSignal.timeout(15_000)
+  const response = await fetch('/api/v1/hr/automation/mine', {
+    cache: 'no-store',
+    headers: await documentApiHeaders(),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
   if (!response.ok) throw await parseApiError(response, 'HR actions could not be loaded.')
   return myAutomationTasksSchema.parse(await response.json())
 }

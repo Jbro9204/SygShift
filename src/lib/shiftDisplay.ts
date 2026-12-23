@@ -1,4 +1,35 @@
 import type { ScheduleShift } from '../data/schedule'
+import { formatDualTime, formatTimeZoneClock } from './time'
+import { isContinentalUsTimeZone } from './usTimeZones'
+
+// Display only: use both stored instants, including the actual end date and
+// the offset on each side of a daylight-saving change.
+export function formatPersonalShiftRange(
+  startsAt: string,
+  endsAt: string,
+  shiftTimeZone: string,
+  employeeTimeZone: string | null | undefined,
+  { showStartDate = true } = {},
+): string {
+  if (!Number.isFinite(Date.parse(startsAt)) || !Number.isFinite(Date.parse(endsAt))) return 'Shift time unavailable'
+  const range = (timeZone: string, showDate: boolean) => {
+    const start = formatTimeZoneClock(startsAt, timeZone)
+    const end = formatTimeZoneClock(endsAt, timeZone)
+    const startDate = showDate ? `${start.date} · ` : ''
+    const endDate = start.date === end.date ? '' : `${end.date} · `
+    const startZone = start.abbreviation === end.abbreviation ? '' : ` ${start.abbreviation}`
+    return `${startDate}${formatDualTime(startsAt, { timeZone })}${startZone} – ${endDate}${formatDualTime(endsAt, { timeZone })} ${end.abbreviation}`
+  }
+  const personal = isContinentalUsTimeZone(employeeTimeZone) ? range(employeeTimeZone, showStartDate) : null
+  if (personal && employeeTimeZone === shiftTimeZone) return personal
+  const prefix = personal ? `Your time: ${personal} · ` : ''
+  try {
+    return `${prefix}Shift time: ${range(shiftTimeZone, true)}`
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    return `${prefix}Shift time zone unavailable`
+  }
+}
 
 export interface ShiftDisplayTitleInput {
   eventName?: string | null

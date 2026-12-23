@@ -17,8 +17,9 @@ import {
   type Opportunity,
 } from '../data/opportunities'
 import { parseImportedScheduleNote } from '../data/sourceNotes'
+import { getSessionContext } from '../data/auth'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatDualTimeRange } from '../lib/time'
+import { formatPersonalShiftRange } from '../lib/shiftDisplay'
 
 const requestLabels = {
   pending: 'Requested',
@@ -28,22 +29,13 @@ const requestLabels = {
   canceled: 'Canceled',
 } as const
 
-function opportunityTime(opportunity: Opportunity): string {
-  const day = new Intl.DateTimeFormat('en-US', {
-    weekday: 'short',
-    month: '2-digit',
-    day: '2-digit',
-    year: 'numeric',
-    timeZone: opportunity.time_zone,
-  }).format(new Date(opportunity.starts_at))
-  return `${day} · ${formatDualTimeRange(opportunity.starts_at, opportunity.ends_at, opportunity.time_zone)}`
-}
-
 function OpportunityCard({
+  employeeTimeZone,
   opportunity,
   canRequest,
   mutation,
 }: {
+  employeeTimeZone?: string
   opportunity: Opportunity
   canRequest: boolean
   mutation: ReturnType<typeof useOpportunityMutation>
@@ -67,7 +59,7 @@ function OpportunityCard({
         </div>
         {opportunity.requires_armed ? <span className="qualification qualification--armed">Armed</span> : null}
       </header>
-      <p className="opportunity-card__time">{opportunityTime(opportunity)}</p>
+      <p className="opportunity-card__time">{formatPersonalShiftRange(opportunity.starts_at, opportunity.ends_at, opportunity.time_zone, employeeTimeZone)}</p>
       <p className="opportunity-card__location">
         <MapPin aria-hidden="true" size={18} />
         {opportunityLocation(opportunity)}
@@ -156,6 +148,8 @@ function useOpportunityMutation() {
 
 export function EventsPage() {
   const [search, setSearch] = useRecoveredSearch('EventsPage')
+  // Observe the shell's session without introducing a second profile request.
+  const session = useQuery({ queryKey: ['session-context'], queryFn: getSessionContext, enabled: false })
   const opportunitiesQuery = useQuery({
     queryKey: ['open-opportunities'],
     queryFn: getOpenOpportunities,
@@ -233,6 +227,7 @@ export function EventsPage() {
             <section className="opportunity-grid" aria-label="Available events and open shifts">
               {opportunities.map((opportunity) => (
                 <OpportunityCard
+                  employeeTimeZone={session.data && session.data.employeeId === opportunitiesQuery.data?.employeeId ? session.data.timeZone : undefined}
                   canRequest={opportunitiesQuery.data?.role === 'guard'}
                   mutation={mutation}
                   opportunity={opportunity}

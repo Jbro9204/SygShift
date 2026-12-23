@@ -23,7 +23,7 @@ function hrWindowRequest(ageMinutes: number, aal: 'aal1' | 'aal2' = 'aal2') {
   })
 }
 
-function installTransport(verification: Record<string, unknown> | null = null) {
+function installTransport(verification: Record<string, unknown> | null = null, permissions: string[] = []) {
   const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     if (String(url).endsWith('/get_session_context_emergency')) return Response.json({
       accessGeneration: 1,
@@ -33,8 +33,8 @@ function installTransport(verification: Record<string, unknown> | null = null) {
       emergencyAccessEnforced: true,
       emergencyAccessState: 'active',
       has_mfa: false,
-      permissions: [],
-      role: 'admin',
+      permissions,
+      role: permissions.includes('actions.self.view') ? 'guard' : 'admin',
     })
     if (String(url).endsWith('/service_verify_recent_hr_mfa')) {
       if (verification) return Response.json(verification)
@@ -52,6 +52,36 @@ function installTransport(verification: Record<string, unknown> | null = null) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('unified HR MFA window', () => {
+  const personalActions = () => new Request('https://app.sygshift.example/api/v1/hr/automation/mine', {
+    headers: hrWindowRequest(31, 'aal1').headers,
+  })
+
+  it('allows McTester to see disabled status without a protected lookup, never querying HR records', async () => {
+    const transport = installTransport(null, ['actions.self.view'])
+    const response = await worker.fetch(personalActions(), { ...env, SYGSHIFT_HR_AUTOMATION_ENABLED: 'false' })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ enabled: false, tasks: [], total: 0 })
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('still denies disabled status without self-view permission', async () => {
+    const transport = installTransport()
+    const response = await worker.fetch(personalActions(), env)
+    expect(response.status).toBe(403)
+    expect(await responseRequiresIdentityVerification(response)).toBe(false)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires fresh HR verification before any enabled personal task lookup', async () => {
+    const transport = installTransport(null, ['actions.self.view'])
+    // Generated Worker bindings narrow the release flag to the current disabled literal.
+    const enabled = { ...env, SYGSHIFT_HR_AUTOMATION_ENABLED: 'true' } as unknown as typeof env
+    const response = await worker.fetch(personalActions(), enabled)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ error: 'recent_hr_mfa_required' })
+    expect(transport).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the legacy protected-document window at 15 minutes while HR accepts 30 minutes', () => {
     const nowSeconds = 2_000_000_000
     const claims = {

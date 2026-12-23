@@ -48,9 +48,11 @@ import {
 } from '../data/hrAutomation'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
-import { alignPostNameWithShiftRequirement, shiftRequirementLabel } from '../lib/shiftDisplay'
+import { alignPostNameWithShiftRequirement, formatPersonalShiftRange, shiftRequirementLabel } from '../lib/shiftDisplay'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { getAssignedTrainingDocument } from '../data/hrSystemImport'
+import { ProtectedApiError } from '../data/hrDocuments'
+import { requestIdentityVerification } from '../lib/identityVerificationCoordinator'
 import {
   getMyGuidedCorrectiveActions,
   respondToMyGuidedCorrectiveAction,
@@ -58,6 +60,7 @@ import {
   type EmployeeCorrectiveAction,
 } from '../data/correctiveActions'
 import { workforceRoleOptions } from '../lib/workforceRoleAssignment'
+import { announcementDisplayText } from '../lib/announcementDisplay'
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return 'No due date'
@@ -162,8 +165,9 @@ function ProtectedTrainingMaterial({documentId}:{documentId:string}){
   return <div className="training-material-action"><button className="secondary-button secondary-button--small" disabled={mutation.isPending} onClick={()=>{setError('');mutation.mutate()}} type="button"><ExternalLink aria-hidden="true" size={16}/>{mutation.isPending?'Opening PDF…':'Open training PDF'}</button>{error?<small className="form-error">{error}</small>:null}</div>
 }
 
-function EmployeeActions({ data, busyId, emptyCopy, onOpen, onComplete, showEmpty = true }: {
+function EmployeeActions({ data, employeeTimeZone, busyId, emptyCopy, onOpen, onComplete, showEmpty = true }: {
   data: EmployeeActionCenter
+  employeeTimeZone: string
   busyId: string | null
   emptyCopy: { title: string; body: string }
   onOpen: (type: 'announcement' | 'training' | 'schedule', id: string) => void
@@ -193,7 +197,7 @@ function EmployeeActions({ data, busyId, emptyCopy, onOpen, onComplete, showEmpt
                 <div className="action-item__icon"><Megaphone aria-hidden="true" size={22} /></div>
                 <div className="action-item__body">
                   <div className="action-item__title"><h3>{item.title}</h3><ActionStatus status={item.status} /></div>
-                  <p>{item.body}</p>
+                  <p>{announcementDisplayText(item.body)}</p>
                   <small>Version {item.version} · Due {formatDate(item.dueAt)} · Viewed {formatDateTime(item.viewedAt)}</small>
                 </div>
                 <button className="primary-action" disabled={busyId === item.id} onClick={(event) => {
@@ -258,7 +262,7 @@ function EmployeeActions({ data, busyId, emptyCopy, onOpen, onComplete, showEmpt
                   <div className="schedule-ack-shifts">
                     {item.shifts.map((shift) => (
                       <div key={shift.shiftId}>
-                        <strong>{formatDateTime(shift.startsAt)} – {formatDateTime(shift.endsAt)}</strong>
+                        <strong>{formatPersonalShiftRange(shift.startsAt, shift.endsAt, shift.timeZone, employeeTimeZone)}</strong>
                         <span>{shift.siteName ?? shift.eventName ?? 'Assigned location'}{shift.postName ? ` · ${alignPostNameWithShiftRequirement(shift.postName, shift.requiresArmed)}` : ''} · {shiftRequirementLabel(shift.requiresArmed)}</span>
                       </div>
                     ))}
@@ -320,7 +324,7 @@ function ActionHistoryDetails({ item, onClose }: { item: EmployeeActionHistoryIt
           {item.dueAt ? <div><dt>Due</dt><dd>{formatDateTime(item.dueAt)}</dd></div> : null}
           {item.contextLabel ? <div><dt>Record context</dt><dd>{item.contextLabel}</dd></div> : null}
         </dl>
-        {item.description ? <section><p className="eyebrow">Original details</p><p>{item.description}</p></section> : null}
+        {item.description ? <section><p className="eyebrow">Original details</p><p>{item.actionType === 'announcement' ? announcementDisplayText(item.description) : item.description}</p></section> : null}
         {locations.length ? <section><p className="eyebrow">Site / post</p><ul>{locations.map((location) => <li key={location}>{location}</li>)}</ul></section> : null}
         <section><p className="eyebrow">Resolution record</p><p>{item.resolutionNote ?? historyResolutionLabel(item)}</p></section>
       </div>
@@ -476,8 +480,21 @@ export function ActionCenterPage() {
     // A second tab may have completed a course even inside our normal 30-second cache window.
     refetchOnWindowFocus: query => query.state.data?.training.some(opensInMyLearning) ? 'always' : false,
   })
-  const hrTasksQuery = useQuery({ queryKey: ['hr-automation-actions'], queryFn: getMyHrAutomationTasks, enabled: isSupabaseConfigured && sessionQuery.isSuccess })
-  const correctiveQuery = useQuery({ queryKey: ['my-guided-corrective-actions'], queryFn: getMyGuidedCorrectiveActions, enabled: isSupabaseConfigured && sessionQuery.isSuccess })
+  const hrTasksQuery = useQuery({
+    queryKey: ['hr-automation-actions', sessionQuery.data?.employeeId],
+    queryFn: ({ signal }) => getMyHrAutomationTasks(signal),
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess,
+    retry: false,
+    refetchOnWindowFocus: 'always',
+  })
+  const needsHrVerification = hrTasksQuery.error instanceof ProtectedApiError && hrTasksQuery.error.code === 'recent_hr_mfa_required'
+  const verification = useMutation({
+    mutationFn: () => requestIdentityVerification('hr'),
+    onSuccess: async () => { await hrTasksQuery.refetch() },
+    retry: false,
+  })
+  const correctiveQuery = useQuery({ queryKey: ['my-guided-corrective-actions', sessionQuery.data?.employeeId], queryFn: getMyGuidedCorrectiveActions, enabled: isSupabaseConfigured && sessionQuery.isSuccess, retry: false })
+  const allSourcesReady = hrTasksQuery.isSuccess && correctiveQuery.isSuccess
   const canManage = Boolean(sessionQuery.data?.permissions.includes('training.manage'))
   const canReport = Boolean(sessionQuery.data?.permissions.some((permission) => ['training.export', 'schedule.acknowledgments.manage', 'announcements.acknowledgments.manage'].includes(permission)))
   const canViewTeamHistory = Boolean(sessionQuery.data?.hasMfa && sessionQuery.data.permissions.some((permission) => ['announcements.acknowledgments.manage', 'training.manage', 'schedule.acknowledgments.manage', 'hr.automation.manage'].includes(permission)))
@@ -557,16 +574,18 @@ export function ActionCenterPage() {
   const summary = useMemo(() => actionQuery.data?.summary, [actionQuery.data])
   const attentionActions = useMemo(() => actionQuery.data ? filteredEmployeeActions(actionQuery.data, 'attention') : null, [actionQuery.data])
   const inProgressActions = useMemo(() => actionQuery.data ? filteredEmployeeActions(actionQuery.data, 'in_progress') : null, [actionQuery.data])
-  const attentionHrTasks = useMemo(() => (hrTasksQuery.data?.tasks ?? []).filter((task) => task.status === 'open'), [hrTasksQuery.data])
-  const inProgressHrTasks = useMemo(() => (hrTasksQuery.data?.tasks ?? []).filter((task) => task.status === 'viewed'), [hrTasksQuery.data])
-  const attentionCorrectiveActions = useMemo(() => (correctiveQuery.data?.items ?? []).filter((item) => item.status === 'delivered'), [correctiveQuery.data])
-  const inProgressCorrectiveActions = useMemo(() => (correctiveQuery.data?.items ?? []).filter((item) => item.status === 'employee_responded'), [correctiveQuery.data])
+  const hrTasks = hrTasksQuery.isSuccess ? hrTasksQuery.data.tasks : []
+  const correctiveActions = correctiveQuery.isSuccess ? correctiveQuery.data.items : []
+  const attentionHrTasks = hrTasks.filter((task) => task.status === 'open')
+  const inProgressHrTasks = hrTasks.filter((task) => task.status === 'viewed')
+  const attentionCorrectiveActions = correctiveActions.filter((item) => item.status === 'delivered')
+  const inProgressCorrectiveActions = correctiveActions.filter((item) => item.status === 'employee_responded')
   const attentionCount = (attentionActions?.summary.announcementCount ?? 0) + (attentionActions?.summary.trainingCount ?? 0) + (attentionActions?.summary.scheduleCount ?? 0) + attentionHrTasks.length + attentionCorrectiveActions.length
   const inProgressCount = (inProgressActions?.summary.announcementCount ?? 0) + (inProgressActions?.summary.trainingCount ?? 0) + (inProgressActions?.summary.scheduleCount ?? 0) + inProgressHrTasks.length + inProgressCorrectiveActions.length
 
   if (!isSupabaseConfigured) return <DataStatePanel icon={AlertTriangle} title="Action Center needs the secure connection" tone="setup"><p>Connect Supabase to load employee actions.</p></DataStatePanel>
-  if (sessionQuery.isPending || actionQuery.isPending || hrTasksQuery.isPending || correctiveQuery.isPending) return <DataStatePanel icon={FileCheck2} title="Loading Action Center"><p>Checking required employee actions.</p></DataStatePanel>
-  if (sessionQuery.isError || actionQuery.isError || hrTasksQuery.isError || correctiveQuery.isError) return <DataStatePanel icon={AlertTriangle} title="Action Center unavailable" tone="error"><p>{sessionQuery.error?.message ?? actionQuery.error?.message ?? hrTasksQuery.error?.message ?? correctiveQuery.error?.message}</p></DataStatePanel>
+  if (sessionQuery.isError || actionQuery.isError) return <DataStatePanel icon={AlertTriangle} title="Action Center unavailable" tone="error"><p>{sessionQuery.error?.message ?? actionQuery.error?.message}</p><button type="button" className="secondary-button" onClick={() => void (sessionQuery.isError ? sessionQuery.refetch() : actionQuery.refetch())}>Try again</button></DataStatePanel>
+  if (sessionQuery.isPending || actionQuery.isPending) return <DataStatePanel icon={FileCheck2} title="Loading Action Center"><p>Checking required employee actions.</p></DataStatePanel>
 
   return (
     <div className="page page--action-center">
@@ -578,13 +597,30 @@ export function ActionCenterPage() {
         <button aria-current={tab === 'history' ? 'page' : undefined} className={tab === 'history' ? 'is-active' : ''} onClick={() => setTab('history')} type="button"><HistoryIcon aria-hidden="true" size={17} />History</button>
       </nav>
       {tab !== 'history' && mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}
-      {tab === 'attention' && attentionActions ? <><CorrectiveActionItems items={attentionCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={attentionHrTasks} /><EmployeeActions data={attentionActions} busyId={busyId} emptyCopy={{ title: 'Nothing needs your attention', body: 'New required announcements, training, schedules, HR actions, and private employment records will appear here.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={!attentionHrTasks.length && !attentionCorrectiveActions.length} /></> : null}
-      {tab === 'in_progress' && inProgressActions ? <><CorrectiveActionItems items={inProgressCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={inProgressHrTasks} /><EmployeeActions data={inProgressActions} busyId={busyId} emptyCopy={{ title: 'Nothing is in progress', body: 'Opening an assigned action moves it here until it is completed.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={!inProgressHrTasks.length && !inProgressCorrectiveActions.length} /></> : null}
+      {tab !== 'history' && !allSourcesReady ? (
+        <section className="panel" aria-label="Additional actions">
+          <p role="status">Counts include loaded actions only. You can continue reviewing the items below.</p>
+          {hrTasksQuery.isPending ? <p>Checking HR actions…</p> : null}
+          {hrTasksQuery.isError ? <div className="inline-alert">
+            {needsHrVerification ? 'Verify your identity to see private HR actions.' : 'HR actions could not be loaded.'}
+            <button className="secondary-button" type="button" disabled={verification.isPending || hrTasksQuery.isFetching}
+              onClick={() => needsHrVerification ? verification.mutate() : void hrTasksQuery.refetch()}>
+              {verification.isPending || hrTasksQuery.isFetching ? 'Checking…' : needsHrVerification ? 'Verify for HR actions' : 'Retry HR actions'}
+            </button>
+          </div> : null}
+          {correctiveQuery.isPending ? <p>Checking private employment records…</p> : null}
+          {correctiveQuery.isError ? <div className="inline-alert">Private employment records could not be loaded.
+            <button className="secondary-button" type="button" disabled={correctiveQuery.isFetching} onClick={() => void correctiveQuery.refetch()}>{correctiveQuery.isFetching ? 'Checking…' : 'Retry private records'}</button>
+          </div> : null}
+        </section>
+      ) : null}
+      {tab === 'attention' && attentionActions ? <><CorrectiveActionItems items={attentionCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={attentionHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={attentionActions} busyId={busyId} emptyCopy={{ title: 'Nothing needs your attention', body: 'New required announcements, training, schedules, HR actions, and private employment records will appear here.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={allSourcesReady && !attentionHrTasks.length && !attentionCorrectiveActions.length} /></> : null}
+      {tab === 'in_progress' && inProgressActions ? <><CorrectiveActionItems items={inProgressCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={inProgressHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={inProgressActions} busyId={busyId} emptyCopy={{ title: 'Nothing is in progress', body: 'Opening an assigned action moves it here until it is completed.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={allSourcesReady && !inProgressHrTasks.length && !inProgressCorrectiveActions.length} /></> : null}
       {tab === 'history' ? <ActionHistoryWorkspace canViewTeam={canViewTeamHistory} /> : null}
       {tab === 'history' && canViewTeamHistory ? <RequiredActionsTeamQueue /> : null}
       {tab === 'history' && canReport ? <section className="panel action-report"><div className="section-heading"><div><p className="eyebrow">Compliance</p><h2>Completion reporting</h2></div><button className="secondary-button" disabled={!reportQuery.data} onClick={() => reportQuery.data && downloadText(trainingComplianceCsv(reportQuery.data), `sygshift-training-completion-${new Date().toISOString().slice(0, 10)}.csv`)} type="button"><Download aria-hidden="true" size={17} />Export training</button></div><div className="action-report-grid"><article><span>Announcement records</span><strong>{reportQuery.data?.announcements.length ?? 0}</strong></article><article><span>Training records</span><strong>{reportQuery.data?.training.length ?? 0}</strong></article><article><span>Schedule records</span><strong>{reportQuery.data?.schedules.length ?? 0}</strong></article></div></section> : null}
       {trainingOpen ? <TrainingEditor onClose={() => setTrainingOpen(false)} onPublished={async () => { setTrainingOpen(false); await Promise.all([queryClient.invalidateQueries({ queryKey: ['training-catalog'] }), queryClient.invalidateQueries({ queryKey: ['employee-action-center'] }), queryClient.invalidateQueries({ queryKey: ['employee-action-report'] })]) }} /> : null}
-      {selectedHrTask ? (
+      {selectedHrTask && hrTasksQuery.isSuccess ? (
         <ModalDialog busy={hrTaskMutation.isPending} busyLabel="Completing HR action…" className="modal-dialog--hr-action" description="Review the instructions and record a clear completion note. The original workflow and audit history are preserved." onClose={() => { setSelectedHrTask(null); setHrCompletionNote(''); setHrTaskError(null) }} title={selectedHrTask.title}>
           <form className="hr-action-completion" onSubmit={(event) => {
             event.preventDefault()
@@ -602,7 +638,7 @@ export function ActionCenterPage() {
           </form>
         </ModalDialog>
       ) : null}
-      {selectedCorrectiveAction ? (
+      {selectedCorrectiveAction && correctiveQuery.isSuccess ? (
         <ModalDialog busy={correctiveMutation.isPending} busyLabel="Saving your protected response…" className="modal-dialog--corrective-response" description="Read the complete record, then choose the response that accurately reflects your position." onClose={() => { setSelectedCorrectiveAction(null); setCorrectiveError(null) }} title={selectedCorrectiveAction.title}>
           <form className="corrective-response" onSubmit={(event) => {
             event.preventDefault()

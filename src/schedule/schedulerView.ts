@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import { z } from 'zod'
 
 export const rosterFilters = ['Available', 'No OT', 'Previous here', 'Site trained', 'Armed', 'Qualified'] as const
@@ -24,6 +24,7 @@ const gridView = z.object({
   guards: guardView,
 })
 export type GridView = z.infer<typeof gridView>
+export type ReturnToHost = (reply: (closeChild?: () => void) => void) => void
 
 // Separate from the schedule invalidation channel. Only the paired tabs, with
 // the same authenticated read scope, exchange view choices. No row data,
@@ -38,13 +39,21 @@ export function useSchedulerViewHandoff(
   view: GridView,
   restore: (next: GridView) => void,
   editing: boolean,
+  returnToHost?: RefObject<ReturnToHost | null>,
+  resume?: () => void,
 ) {
   const host = useRef<BroadcastChannel | null>(null)
   const child = useRef<BroadcastChannel | null>(null)
   const receive = useRef(restore)
+  const reclaim = useRef(resume)
+  const resumeTimer = useRef<number | undefined>(undefined)
   const lastSent = useRef('')
-  useLayoutEffect(() => { receive.current = restore })
+  useLayoutEffect(() => {
+    receive.current = restore
+    reclaim.current = resume
+  })
   useLayoutEffect(() => () => {
+    window.clearTimeout(resumeTimer.current)
     host.current?.close()
     host.current = null
   }, [scope])
@@ -53,6 +62,7 @@ export function useSchedulerViewHandoff(
   // overwrite a fresh selection, even when it is later reloaded.
   useEffect(() => {
     if (editing) {
+      window.clearTimeout(resumeTimer.current)
       host.current?.close()
       host.current = null
     }
@@ -62,21 +72,53 @@ export function useSchedulerViewHandoff(
     if (!scope || !incoming || !z.uuid().safeParse(incoming).success) return
     let channel: BroadcastChannel
     try { channel = connect(scope, incoming) } catch { return }
+    let pending: { nonce: string, reply: Parameters<ReturnToHost>[0], timer: number } | null = null
+    const onLeave = () => {
+      if (child.current === channel) channel.postMessage({ type: 'leaving' })
+    }
+    window.addEventListener('pagehide', onLeave)
     channel.onmessage = event => {
+      if (pending && event.data?.type === 'return-ready' && event.data.nonce === pending.nonce) {
+        const { timer, reply } = pending
+        window.clearTimeout(timer)
+        pending = null
+        reply(() => {
+          // A script-closed popup may be destroyed before pagehide is delivered.
+          window.removeEventListener('pagehide', onLeave)
+          channel.postMessage({ type: 'leaving', returning: true })
+          window.close()
+        })
+        return
+      }
       if (child.current || event.data?.type !== 'initial') return
       const parsed = gridView.safeParse(event.data.view)
       if (!parsed.success) return
       lastSent.current = JSON.stringify(parsed.data)
       child.current = channel
+      if (returnToHost) returnToHost.current = reply => {
+        // The original tab could have closed or switched accounts. Without
+        // a fresh acknowledgement, restore the scheduler in this window.
+        if (pending) return
+        const nonce = crypto.randomUUID()
+        const timer = window.setTimeout(() => {
+          pending = null
+          reply()
+        }, 750)
+        pending = { nonce, reply, timer }
+        channel.postMessage({ type: 'return-request', nonce })
+      }
       receive.current(parsed.data)
     }
     channel.postMessage('ready')
     return () => {
+      if (pending) window.clearTimeout(pending.timer)
+      window.removeEventListener('pagehide', onLeave)
+      if (returnToHost) returnToHost.current = null
       channel.close()
       child.current = null
       channel.onmessage = null
     }
-  }, [scope, incoming])
+  }, [scope, incoming, returnToHost])
 
   // Mirror changes as they happen, including an updated search just before
   // the tab closes. Do not rely on unload or transmit initial empty defaults.
@@ -91,6 +133,7 @@ export function useSchedulerViewHandoff(
 
   return function begin() {
     if (!scope) return
+    window.clearTimeout(resumeTimer.current)
     host.current?.close()
     host.current = null
     try {
@@ -101,7 +144,18 @@ export function useSchedulerViewHandoff(
       channel.onmessage = event => {
         if (host.current !== channel) return
         if (event.data === 'ready') {
+          window.clearTimeout(resumeTimer.current)
           channel.postMessage({ type: 'initial', view: latest })
+        } else if (event.data?.type === 'return-request' && z.uuid().safeParse(event.data.nonce).success) {
+          channel.postMessage({ type: 'return-ready', nonce: event.data.nonce })
+        } else if (event.data?.type === 'leaving') {
+          // Pagehide also fires on reload. Give a rejoining grid time to
+          // cancel the return. A message can only trigger a fresh lock and
+          // protected refetch, never grant edit rights directly.
+          window.clearTimeout(resumeTimer.current)
+          resumeTimer.current = window.setTimeout(() => {
+            if (host.current === channel) reclaim.current?.()
+          }, event.data.returning === true ? 250 : 2000)
         } else if (event.data?.type === 'changed') {
           const parsed = gridView.safeParse(event.data.view)
           if (!parsed.success) return

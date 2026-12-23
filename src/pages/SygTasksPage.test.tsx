@@ -216,6 +216,7 @@ describe('SygTasksPage', () => {
 
     expect(await screen.findByRole('heading', { name: 'SygTasks', level: 1 })).toBeInTheDocument()
     expect(screen.getByText('SYGSHIFT WORK MANAGEMENT')).toBeInTheDocument()
+    expect(screen.getByText(/The sidebar badge counts unread updates and active alarms/)).toBeVisible()
     expect(screen.getByText('Organize · Own · Progress · Complete')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Refresh SygTasks' })).toBeInTheDocument()
     expect(document.querySelector('.sygtasks-header__logo')).toHaveAttribute('src', '/branding/sygtasks-logo.png')

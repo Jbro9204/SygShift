@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { getSupabaseClient } from '../lib/supabase'
+import { announcementDisplayText } from '../lib/announcementDisplay'
 import type { AppRole } from './session'
 
 const appRoleSchema = z.enum(['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin'])
@@ -400,13 +401,15 @@ export async function reviseTemplatedAnnouncement(
 export async function getActiveAnnouncementBanner(): Promise<AnnouncementBanner | null> {
   const { data, error } = await getSupabaseClient().rpc('get_active_announcement_banner')
   if (error) throw new Error(error.message || 'Announcement banner could not be loaded.')
-  return announcementBannerSchema.nullable().parse(data)
+  const banner = announcementBannerSchema.nullable().parse(data)
+  return banner && { ...banner, message: announcementDisplayText(banner.message) }
 }
 
 export async function getActiveAnnouncementBanners(): Promise<AnnouncementBanner[]> {
   const { data, error } = await getSupabaseClient().rpc('get_active_announcement_banners')
   if (error) throw new Error(error.message || 'Announcement banners could not be loaded.')
   return z.array(announcementBannerSchema).parse(data)
+    .map((banner) => ({ ...banner, message: announcementDisplayText(banner.message) }))
 }
 
 export async function getAnnouncementBannerManager(): Promise<AnnouncementBannerManager> {

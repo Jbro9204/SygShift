@@ -9,9 +9,11 @@ const id = (n: number) => 'bb88e823-ecf5-4ac1-b33e-' + String(n).padStart(12,'0'
 const time_zone = 'America/Denver'
 const site = { id:id(80), code:'TEST', name:'Site T', time_zone }
 const post = { id:id(81), name:'Front Gate', site, requires_armed:false }
+const armedPost = { ...post, id:id(82), name:'Armed Gate', requires_armed:true }
+const restrictedPost = { ...post, id:id(83), name:'Restricted Gate', site:{ ...site, id:id(84), name:'Site R' } }
 const people = ['McTester', 'Relief', 'Blocked', 'Full'].map((last_name, i) => ({
   id:id(i), first_name:'Test', last_name, preferred_name:null, employee_number:'TEST-'+i,
-  role:'guard', employment_type:'hourly', has_armed_guard_credential:false, time_zone,
+  role:'guard', employment_type:'hourly', has_armed_guard_credential:i===1, time_zone,
 }))
 const week = '2030-01-06'
 const shift = { id:id(30), post, event:null, versionToken:'synthetic', notes:null, starts_at:'2030-01-08T15:00:00Z', ends_at:'2030-01-08T23:00:00Z',
@@ -49,16 +51,18 @@ function lookup(name: string, args: Record<string,any> = {}) {
       }
       return {...draft,week_starts_on:args.target_week_starts_on}
     }
-    case 'get_schedule_builder_options': return {employees:people,posts:[post]}
+    case 'get_schedule_builder_options': return {employees:people,posts:[post,armedPost,restrictedPost]}
     case 'get_maintenance_status': return {active:[],recentlyCompleted:[],upcoming:[],serverTime:'2030-01-07T17:00:00Z'}
     case 'get_availability_workspace': return {role:'scheduler',hasMfa:true,employees:[],availability:[]}
     case 'sygilant_schedule_publish_warnings_v1': return {checkedAt:'2030-01-07T17:00:00Z',total:0,warnings:[]}
     case 'get_scheduler_roster_v1': return {siteId:args.target_site_id,mode:restricted?'restricted':'standard',canManage:true,review:[],
       employees:people.map((p,i)=>({
         employeeId:p.id,fieldStaff:true,trained:i===0,hasWorkedHere:i===0,expired:false,
-        status:i===2?'restricted':saved===p.id?'approved':'default',expiresOn:null,available:true,qualified:true,
+        status:i===2?'restricted':saved===p.id?'approved':'default',expiresOn:null,available:true,
+        qualified:!args.target_requires_armed||p.has_armed_guard_credential,
         currentMinutes:preview(p.id).currentMinutes,overtimeMinutes:0,projection:args.target_shift_id||args.shift_operational_dates?preview(p.id):null,
-        blockers:i===2?['Site restriction']:restricted && saved!==p.id?['Approval needed']:[],warnings:[],
+        blockers:i===2?['Site restriction']:(restricted || args.target_post_id===restrictedPost.id) && saved!==p.id?['Approval needed']:[],
+        warnings:args.target_requires_armed&&!p.has_armed_guard_credential?['No current armed credential for this shift.']:[],
       }))}
     case 'save_scheduler_coverage_v1':
       if(args.target_mode) restricted = args.target_mode==='restricted'

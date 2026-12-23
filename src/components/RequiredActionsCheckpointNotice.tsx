@@ -1,6 +1,7 @@
 import { AlertTriangle, ArrowRight, CalendarClock, CheckCircle2, FileSignature, GraduationCap, Megaphone, ShieldAlert } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { RequiredActionCheckpoint, RequiredActionCheckpointItem } from '../data/actionCenter'
+import { announcementDisplayText } from '../lib/announcementDisplay'
 
 const actionIcons = {
   announcement: Megaphone,
@@ -54,7 +55,7 @@ export function RequiredActionsCheckpointNotice({ checkpoint }: { checkpoint: Re
         <div className="required-actions-checkpoint__current-copy">
           <span>{actionTypeLabel(current)} · {current.authoritativeVersion}</span>
           <h2>{current.title}</h2>
-          <p>{current.description}</p>
+          <p>{current.actionType === 'announcement' ? announcementDisplayText(current.description) : current.description}</p>
           <small>{String(current.metadata.wording ?? 'Your response is saved to the permanent Action Center history.')}{dueLabel(current.dueAt) ? ` · Due ${dueLabel(current.dueAt)}` : ''}</small>
         </div>
         <Link className="primary-action" to={current.route}>{current.actionLabel}<ArrowRight aria-hidden="true" size={17} /></Link>

@@ -243,6 +243,28 @@ describe('Requests absence coverage workflow', () => {
     dataMocks.endApprovedTimeOffNow.mockReset().mockResolvedValue(undefined)
   })
 
+  it('shows McTester both dates for the same assignment through call-off review without submitting', async () => {
+    const user = userEvent.setup()
+    const center = requestCenter()
+    const shift = { ...center.callOffs[0].shift, starts_at: '2026-09-15T04:30:00Z' }
+    dataMocks.getRequestCenter.mockResolvedValue({
+      ...center, role: 'guard', employeeId: absentEmployeeId, employeeTimeZone: 'America/New_York',
+      permissions: { canManage: false }, callOffs: [], upcomingAssignments: [{ id: 'assignment-mctester', shift }],
+    })
+    renderPage()
+    const selector = await screen.findByLabelText('Assigned shift')
+    const option = within(selector).getByRole('option', { name: /Night security/ })
+    expect(option).toHaveTextContent('Your time: Tue, 09/15/2026 · 12:30 AM (00:30) – 4:00 AM (04:00) EDT')
+    expect(option).toHaveTextContent('Shift time: Mon, 09/14/2026 · 10:30 PM (22:30) – Tue, 09/15/2026 · 2:00 AM (02:00) MDT')
+    await user.selectOptions(selector, 'assignment-mctester')
+    await user.type(screen.getByLabelText('Reason'), 'Synthetic review only')
+    await user.click(screen.getByRole('button', { name: 'Review call-off' }))
+    const summary = await screen.findByRole('dialog', { name: 'Confirm this call-off' })
+    expect(summary).toHaveTextContent(/Your time: Tue, 09\/15\/2026.*Shift time: Mon, 09\/14\/2026/)
+    await user.click(within(summary).getByRole('button', { name: 'Go back' }))
+    expect(selector).toHaveValue('assignment-mctester')
+  })
+
   it('keeps manager time-off work in a dedicated review and decision-history view', async () => {
     dataMocks.getRequestCenter.mockResolvedValue({
       ...requestCenter(),

@@ -128,6 +128,10 @@ if (packageJson.scripts?.['release:verify']
   !== 'pnpm check && pnpm test:e2e:time-clock && pnpm build') {
   failures.push('release:verify must run check, the mandatory Time Clock browser workflow, and a fresh build.')
 }
+if (packageJson.scripts?.['test:e2e:scheduler'] !== 'playwright test --config playwright.scheduler.config.ts'
+    || !packageJson.scripts?.check?.includes('&& node tools/scheduler-notice-postgres-regression.mjs && pnpm test:e2e:scheduler &&')) {
+  failures.push('Schedule continuity and vacancy notice tests are mandatory on every release.')
+}
 if (packageJson.scripts?.['test:e2e:time-clock'] !== 'node tools/run-time-clock-release-test.mjs') {
   failures.push('test:e2e:time-clock must use the focused repository-controlled Time Clock runner.')
 }

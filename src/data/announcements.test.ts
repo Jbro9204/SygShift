@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { announcementDisplayText } from '../lib/announcementDisplay'
 import { bannerAudienceLabel, emptyFields, recipientSummary, type AnnouncementTemplate } from './announcements'
 
 const template: AnnouncementTemplate = {
@@ -15,6 +16,15 @@ const template: AnnouncementTemplate = {
 }
 
 describe('announcement template helpers', () => {
+  it('shows the current app address without rewriting lookalike hosts or embedded credentials', () => {
+    const old = 'https://sygshift.sygilant.workers.dev'
+    expect(announcementDisplayText(`Site link: ${old}\n(${old}/time?week=1).`))
+      .toBe('Site link: https://app.sygilant.us\n(https://app.sygilant.us/time?week=1).')
+    for (const link of [`${old}.example.org`, `${old}@example.org`, `${old}:8443`, `https://example.org/?url=${old}`]) {
+      expect(announcementDisplayText(link)).toBe(link)
+    }
+  })
+
   it('creates an empty field map from approved template fields', () => {
     expect(emptyFields(template)).toEqual({ notes: '', site: '' })
   })

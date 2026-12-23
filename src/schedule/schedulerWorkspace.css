@@ -10,6 +10,15 @@
   flex: 1 1 300px;
 }
 
+.page--scheduler {
+  overflow-anchor: none;
+}
+
+.scheduler-display-tools > * {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 /* Scope the chrome change to a mounted, authorized Scheduler. Security,
    inactivity, maintenance, required actions and urgent alerts stay visible. */
 .app-shell:has(.page--scheduler[data-grid-focus]) > :is(.sidebar, .navigation-scrim, .mobile-menu-button),

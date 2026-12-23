@@ -1,0 +1,11 @@
+# SygShift | 12/22/2026 | Guard and Scheduler continuity (TKT-000041 follow-up)
+
+## What changed
+- Keep an employee's display time clearly labeled alongside the assigned zone where different. Home, personal schedule, Events, Requests, and acknowledgment views share formatting. No changes to shift instants, overtime calculations, publication or time entry.
+- Clearing an invalid proposed selection requires an explicit replacement or open shift choice. Preserve the authorized exception route with fresh checks. Suppress partial/invalid/out-of-week date lookups. Restore scroll after focus exit. A paired grid can return editing only after release of the editor lock; preserve manual recovery and isolated tabs.
+- Keep ordinary actions available when protected HR data needs verification. Enforce session and permission checks even when the HR module is disabled and preserve MFA for protected results. Distinguish alert and alarm badges from open task counts. Display the current app address on legacy messages. Keep HTML uncacheable and request no proxy transformation without broadening CSP.
+- Active vacancy notices check current publication, valid dates and available seats including audited mixed plans. Do not modify messages, acknowledgment requirements, assignments, history, actual schedules or payroll.
+## Checks and release
+- Isolated McTester / Site T: 22 desktop and mobile grid tests, 42 scheduling and 74 time-display tests; Guard Action Center and Worker checks; synthetic PostgreSQL notice scenarios and rollback. Make Scheduler browser and vacancy regression mandatory alongside clock-in checks.
+- Applied only 20261223000500_active_coverage_notices. Checked 561 migration versions and original source/ledger history, unchanged grants on three active readers, no new historical exceptions. Before/after content checks matched: 670 schedules, 89,593 shifts, 81,521 assignments. No production test writes to schedules.
+- Packaging precedes release gates. Record exact SHA, Worker and final production evidence in the Desktop receipt. Rollback Worker c015d130-c276-4f54-b2c2-bfbf72d9c1fd (1842996); active filters are compatible with prior clients. Forward-correct notice reads separately if necessary; never replay old migrations.

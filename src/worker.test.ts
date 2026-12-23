@@ -747,7 +747,9 @@ describe('Cloudflare Worker boundary', () => {
     const response = await worker.fetch(request, assets)
 
     expect(assets.ASSETS.fetch).toHaveBeenCalledWith(request)
-    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('cache-control')).toBe('no-store, no-transform')
+    expect(response.headers.get('content-security-policy')).toContain("script-src 'self'")
+    expect(response.headers.get('content-security-policy')).not.toContain('cloudflareinsights')
     expect(response.headers.get('x-frame-options')).toBe('SAMEORIGIN')
     expect(response.headers.get('x-robots-tag')).toContain('noindex')
   })
