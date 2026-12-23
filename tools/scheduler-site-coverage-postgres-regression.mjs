@@ -62,6 +62,12 @@ const rehearsal = [
   ...fixture,
   body(migration('20261222220916_scheduler_site_coverage'), 'commit;'),
   body(read('supabase/tests/scheduler_site_coverage_regression.sql'), 'rollback;'),
+  read('supabase/tests/hr_manager_schedule_fixture.sql'),
+  extract('20260921153502_sygsphere_communications_checkpoint_inbound_access', 'private.employee_effective_permissions'),
+  extract('20261109154616_password_change_requirements_and_verified_completion', 'public.get_effective_permissions'),
+  extract('20260727203000_access_control_center', 'public.has_effective_permission'),
+  ...Array(2).fill(body(migration('20261223164055_hr_manager_schedule_access'), 'commit;')),
+  body(read('supabase/tests/hr_manager_schedule_regression.sql'), 'rollback;'),
   'rollback;',
 ].join('\n')
 assert.deepEqual(rehearsal.match(/^\s*(?:begin|commit|rollback);/gimu)?.map(s => s.trim()), ['begin;', 'rollback;'])
@@ -74,5 +80,5 @@ try {
   sql('create database sygshift_scheduler_fixture;', 'postgres')
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.shift_assignments') is null and to_regclass('private.scheduler_site_clearances') is null;"), 't')
-  console.log('Site clearance, assignment protections, Denver hours, conflicts and draft review passed in isolated PostgreSQL. All fixture data rolled back.')
+  console.log('Site clearance, assignment protections, Denver hours, conflicts, draft review and HR Manager permissions passed in isolated PostgreSQL. All fixture data rolled back.')
 } catch (error) { priorError = error; throw error } finally { stopIsolatedPostgres({ data, run, started, priorError }) }

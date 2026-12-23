@@ -71,7 +71,9 @@ import { canAccessRoute, scheduleTeamViewPermissions } from '../app/accessPolicy
 import { scheduledOvertimePreviewBlocksSave } from '../scheduleDraftEdit'
 import { hourLabel, schedulerCheck } from '../lib/schedulerCheck'
 import { ShiftHours } from './SchedulerHours'
-import { SchedulerRoster, RosterOptions, RosterStatus } from './SchedulerRoster'
+import { SchedulerRoster, RosterOptions, RosterStatus, ManageTimeOff } from './SchedulerRoster'
+import { SchedulerTimeOffDialog } from '../components/SchedulerTimeOffDialog'
+import { LeaveReviewContext, coverageSummary, hasLeaveConflict, shiftWindow, type LeaveTarget } from '../schedule/leaveReview'
 import { useSchedulerRoster, type RosterQuery } from '../data/schedulerRoster'
 import './schedulerHours.css'
 import { downloadScheduleCalendar } from '../schedule/calendar'
@@ -84,6 +86,7 @@ import {
   runAfterScheduleWallClockPreflight,
   inspectScheduleWallClockRange,
   inspectScheduleWallClockRangesForDates,
+  scheduleWallClockToInstant,
   requireScheduleRepeatedTimeConfirmation,
   scheduleRepeatedTimeConfirmationKey,
   scheduleTimeBasisLabel,
@@ -1276,7 +1279,8 @@ function EditShiftDialog({
               <RosterOptions roster={roster} employees={employees} selectedId={selectedEmployeeId} label={builderEmployeeOptionLabel} />
             </select>
           </label>
-          <RosterStatus roster={roster} selectedId={selectedEmployeeId} />
+          <RosterStatus roster={roster} selectedId={selectedEmployeeId} employees={employees} saving={mutation.isPending}
+            leaveTarget={employee => editTimePreview.range ? { employee, shift, windows: [editTimePreview.range] } : null} />
           <label className="field-stack">
             <span>Notes</span>
             <textarea name="notes" onChange={(event) => setNotes(event.target.value)} rows={3} value={notes} />
@@ -1849,7 +1853,8 @@ function SchedulerShiftModal({
               <RosterOptions roster={roster} employees={visibleManualEmployees} selectedId={manualEmployeeId} label={builderEmployeeOptionLabel} />
             </select>
           </label>
-          <RosterStatus roster={roster} selectedId={manualEmployeeId} />
+          <RosterStatus roster={roster} selectedId={manualEmployeeId} employees={visibleManualEmployees} saving={isSaving}
+            leaveTarget={employee => ({ employee, shift, windows: [shiftWindow(shift)] })} />
           {visibleManualEmployees.length === 0 ? (
             <p className="scheduler-select-empty">No active guards match that search.</p>
           ) : null}
@@ -3299,6 +3304,18 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     return null
   }, [employeeFilter, employeeFilterOptions, employeeRows, visibleEmployeeRows])
   const focusedEmployeeId = scheduleView === 'employee' && employeeFilter !== 'all' ? employeeFilter : null
+  const leaveEmployee = builderOptionsQuery.data?.employees.find(e => e.id === focusedEmployeeId)
+  const leaveScope = canEditScheduler && selectionReady && !isHistoricalSchedulerWeek
+    && sessionHasAnyPermission(sessionQuery.data, ['requests.manage']) && activeSelectionOwnerId
+    ? JSON.stringify([activeSelectionOwnerId, weekKey]) : null
+  const [review, setReview] = useState<{ scope: string; target: LeaveTarget } | null>(null)
+  const leave = review?.scope === leaveScope ? review?.target : null
+  useEffect(() => { setReview(null) }, [leaveScope])
+  async function refreshAfterLeave() {
+    await Promise.all(['scheduler-roster', 'availability-workspace', 'weekly-schedule',
+      'scheduled-overtime-preview', 'scheduled-overtime-update-preview', 'scheduled-overtime-create-preview',
+      'concurrent-dispatch-overlap-preview'].map(key => queryClient.invalidateQueries({ queryKey: [key] }, { throwOnError: true })))
+  }
   const scheduleSummary = useMemo(() => {
     const shifts = rows.flatMap((row) => row.shifts)
     const assigned = shifts.reduce((total, shift) => total + operationalAssignmentCount(shift), 0)
@@ -3808,6 +3825,9 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   ) : null
 
   return (
+    <LeaveReviewContext.Provider value={leaveScope && activeSelectionOwnerId ? {
+      viewerId: activeSelectionOwnerId, open: target => setReview({ scope: leaveScope, target }),
+    } : null}>
     <div className={isSchedulerHome ? 'page page--schedule page--scheduler' : 'page page--schedule'}
       data-grid-focus={workspace.focused || undefined}>
       <section className="page-intro schedule-intro">
@@ -4441,7 +4461,16 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 </div>
               )}
               {!openShiftDateKeys.length && <p className="form-note" role="status">Choose a date and any repeat days within the selected week.</p>}
-              <RosterStatus roster={openRoster} selectedId={openShiftForm.employeeId} />
+              <RosterStatus roster={openRoster} selectedId={openShiftForm.employeeId} employees={visibleOpenShiftEmployees}
+                saving={createOpenShiftMutation.isPending} leaveTarget={employee => {
+                  const zone = openShiftHeadcount === 1 ? employee.time_zone : openShiftSiteTimeZone
+                  if (!zone) return null
+                  try {
+                    return { employee, siteId: openRoster.data?.siteId,
+                      windows: inspectScheduleWallClockRangesForDates(openShiftDateKeys,
+                        openShiftForm.startTime, openShiftForm.endTime, zone) }
+                  } catch { return null }
+                }} />
               {openShiftForm.employeeId && openShiftArmedHeadcount > 0 && openShiftUnarmedHeadcount > 0 ? (
                 <label>
                   Initial guard position
@@ -5082,6 +5111,11 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                         <Maximize2 aria-hidden="true" size={18} />
                         Open full week
                       </button>
+                      {leaveScope && leaveEmployee && <ManageTimeOff target={{ employee: leaveEmployee, weekOnly: true,
+                        windows: [{
+                          startsAt: scheduleWallClockToInstant(weekKey, '00:00', 'America/Denver'),
+                          endsAt: scheduleWallClockToInstant(format(addWeeks(weekStart, 1), 'yyyy-MM-dd'), '00:00', 'America/Denver'),
+                        }] }} />}
                     </div>
                   ) : null}
                 </div>
@@ -5111,9 +5145,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     <p>Sunday–Saturday · Denver time. Scheduled hours, not punches. Review the full week before publishing.</p>
                     {weeklyIssues.map(({ shiftId, employeeId, blockers, warnings }) => {
                       const s = scheduleQuery.data?.shifts.find(item => item.id === shiftId)
+                      const employee = builderOptionsQuery.data?.employees.find(item => item.id === employeeId)
                       return <p key={shiftId + employeeId}><strong>{staffingCandidateNameById(employeeId)}</strong>
                         {s && ' · ' + shiftSiteLabel(s) + ' · ' + dateKeyDisplay(shiftOperationalDate(s)) + ' · ' + shiftTimeRange(s)}
-                        {' — '}{[...blockers, ...warnings].join(' · ')}</p>
+                        {' — '}{[...blockers, ...warnings].join(' · ')}
+                        {s && employee && hasLeaveConflict(blockers) && <ManageTimeOff
+                          target={{ employee, shift: s, windows: [shiftWindow(s)] }} disabled={weeklyRoster.isFetching} />}</p>
                     })}
                     {[...weeklyOvertime, ...weeklyNear].map(row => <p key={row.employeeId}>
                       <strong>{staffingCandidateNameById(row.employeeId)}</strong>{employeeHoursLabel(row.employeeId)}
@@ -5155,6 +5192,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             <SchedulerRoster key={rosterSite.id} siteName={rosterSite.name}
               roster={{ ...coverageRoster, showAll: guardView.showAll, setShowAll: showAll => setGuardView({ ...guardView, showAll }) }}
               view={guardView} onViewChange={setGuardView}
+              opening={chosenOpening}
               employees={builderOptionsQuery.data?.employees ?? []}
               shiftLabel={chosenOpening ? shiftPostLabel(chosenOpening) + ' · ' + shiftTimeRange(chosenOpening) : undefined}
               onAssign={chosenOpening ? employeeId => {
@@ -5701,6 +5739,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         </section>
       ) : null}
     </div>
+    {leave && activeSelectionOwnerId && leave.windows.length > 0 && <SchedulerTimeOffDialog
+      viewerId={activeSelectionOwnerId} employeeId={leave.employee.id}
+      employeeNumber={leave.employee.employee_number} employeeName={builderEmployeeName(leave.employee)}
+      startsAt={leave.windows[0].startsAt} endsAt={leave.windows[0].endsAt} additionalWindows={leave.windows.slice(1)}
+      weekOnly={leave.weekOnly} coverageSummary={coverageSummary(leave, scheduleQuery.data?.shifts ?? [])}
+      onResolved={refreshAfterLeave} onClose={() => setReview(null)} />}
+    </LeaveReviewContext.Provider>
   )
 }
 

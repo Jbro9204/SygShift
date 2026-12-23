@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useContext, useState } from 'react'
+import { hasLeaveConflict, LeaveReviewContext, shiftWindow, type LeaveTarget } from '../schedule/leaveReview'
 import { rosterFilters, type GuardView, type GuardFilter } from '../schedule/schedulerView'
 import { Search, ShieldCheck } from 'lucide-react'
 import { compareScheduleBuilderEmployeesByFirstName, scheduleEmployeeName, type ScheduleBuilderEmployee } from '../data/schedule'
@@ -104,8 +105,31 @@ export function RosterOptions({ roster, employees, selectedId, label }: PickerPr
   )
 }
 
-export function RosterStatus({ roster, selectedId }: PickerProps) {
+export function ManageTimeOff({ target, disabled, showName }: {
+  target: LeaveTarget
+  disabled?: boolean
+  showName?: boolean
+}) {
+  const review = useContext(LeaveReviewContext)
+  if (!review || review.viewerId === target.employee.id || !target.windows.length) return null
+  const name = scheduleEmployeeName(target.employee)
+  return <button type="button" className={smallButton} disabled={disabled}
+    aria-label={'Manage time off for ' + name} onClick={() => review.open(target)}>
+    Manage time off{showName ? ' · ' + name : ''}
+  </button>
+}
+
+export function RosterStatus({ roster, selectedId, employees, leaveTarget, saving }: PickerProps & {
+  employees?: ScheduleBuilderEmployee[]
+  leaveTarget?: (employee: ScheduleBuilderEmployee) => LeaveTarget | null
+  saving?: boolean
+}) {
   const row = roster.byId.get(selectedId)
+  const review = useContext(LeaveReviewContext)
+  const blocked = review && leaveTarget && roster.hasShift && roster.data
+    ? (employees ?? []).filter(employee => employee.id !== review.viewerId &&
+        hasLeaveConflict(roster.byId.get(employee.id)?.blockers ?? []))
+    : []
   return (
     <div className="roster-picker">
       <RosterFeedback roster={roster} />
@@ -115,6 +139,17 @@ export function RosterStatus({ roster, selectedId }: PickerProps) {
           <span className="scheduler-muted">Fewest hours first · Sun–Sat, all sites</span>
         </div>
       ) : null}
+      {blocked.length > 0 && (
+        <div className="roster-line">
+          <span className="scheduler-muted">Approved time off · {blocked.length} blocked</span>
+          {blocked.map(employee => {
+            if (!roster.showAll && employee.id !== selectedId && blocked.length > 1) return null
+            const target = leaveTarget?.(employee)
+            return target ? <ManageTimeOff key={employee.id} target={target} showName disabled={saving || roster.isFetching} /> : null
+          })}
+          {!roster.showAll && blocked.length > 1 && <span className="scheduler-muted">Choose Show all to manage time off.</span>}
+        </div>
+      )}
       {row ? (
         <div aria-live="polite">
           <strong>{hourSummary(row, roster.weekKey)}</strong>
@@ -133,6 +168,7 @@ interface RosterPanelProps {
   employees: ScheduleBuilderEmployee[]
   siteName: string
   shiftLabel?: string
+  opening?: LeaveTarget['shift']
   onAssign?: (employeeId: string) => void
   disabled?: boolean
 }
@@ -236,7 +272,7 @@ function matches(filter: GuardFilter, row: RosterEmployee, employee: ScheduleBui
   }
 }
 
-function GuardList({ roster, employees, onAssign, disabled, view, onViewChange }: RosterPanelProps) {
+function GuardList({ roster, employees, onAssign, disabled, view, onViewChange, opening }: RosterPanelProps) {
   const { search, filters, limit } = view
   const active = roster.hasShift ? filters : filters.filter(filter => filter !== 'Available')
   const needle = search.trim().toLowerCase()
@@ -285,6 +321,8 @@ function GuardList({ roster, employees, onAssign, disabled, view, onViewChange }
                     row.qualified && 'Qualified', roster.hasShift && row.available && 'Available', siteDetails(row)].filter(Boolean).join(' · ')}
                 </p>
                 {blocked ? <p className="roster-blocked">{row.blockers.join(' · ')}</p> : null}
+                {opening && hasLeaveConflict(row.blockers) && <ManageTimeOff
+                  target={{ employee, shift: opening, windows: [shiftWindow(opening)] }} disabled={disabled || roster.isFetching} />}
                 {row.warnings.length ? <p className="roster-warning">{row.warnings.join(' · ')}</p> : null}
               </div>
               <strong className="roster-hours">

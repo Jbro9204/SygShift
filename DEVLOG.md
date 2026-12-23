@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/23/2026 - HR Manager scheduling and approved time off
+
+- Manage approved time off from the employee week, shift editors and coverage review. Keep the original approval and a required reason; assignment and publication stay separate. See [scope, checks and rollback](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_HR_SCHEDULER.md).
+
 ## 12/23/2026 - Floating Patrol default and override visibility
 
 - Show Operations the saved report hit count and source for eligible properties, preview changes and verify restored site defaults. No change to approval authority. See [scope and checks](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_FLOATING_PATROL_DEFAULTS.md).

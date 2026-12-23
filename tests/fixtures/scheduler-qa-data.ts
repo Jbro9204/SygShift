@@ -23,6 +23,41 @@ const history: string[] = []
 Object.assign(window, { fixtureCalls:history })
 let restricted = false
 let saved = ''
+// These cases exist only in the isolated Scheduler harness. All effects stay in
+// this module's memory and reset on reload. Deliberately model a non-scheduler
+// with time-off authority, not an admin or a holder of schedule overrides.
+const leaveScenario = sessionStorage.getItem('scheduler-leave')
+const hrPermissions = ['schedule.view','schedule.manage','schedule.publish','apps.sygshift.access','requests.view','requests.manage']
+const asOf = '2030-01-07T17:00:00Z'
+let leaveCleared = false
+let staffed = false
+const staffedDraft = () => ({ ...draft, shifts: [{ ...shift, is_open:false, assignments:[{id:id(42),status:'assigned',employee:people[0]}] }] })
+function timeOffPage(args:Record<string,any>) {
+  if (!leaveScenario || leaveScenario === 'denied') throw new Error('No time-off authority in this fixture')
+  const search = (args.target_search || '').toLowerCase()
+  if (!args.target_request_id && !['test-0','test mctester'].includes(search)) throw new Error('Expected an employee search')
+  if (args.target_request_id && (search || args.target_status !== 'all' || args.target_bucket !== 'all')) throw new Error('Unexpected filters on exact request')
+  const current = leaveScenario === 'current'
+  const locked = leaveScenario === 'locked' && args.target_request_id === id(50)
+  const request = (number:number, start:string, end:string, active:boolean) => ({
+    id:id(number), employeeId:people[0].id, employeeName:'Test McTester', employeeNumber:people[0].employee_number,
+    startsOn:start,endsOn:'2030-01-' + (number === 50 ? '08' : '10'),partialDayStart:null,partialDayEnd:null,
+    requestType:'unpaid_time_off',employmentType:'hourly',payTreatment:'unpaid',reason:null,
+    status:'approved',decisionNote:null,createdAt:'2029-12-01T12:00:00Z',returnOn:end,
+    cancellationContext:{phase:active?'in_progress':'future',canCancel:!active && !locked,canEndNow:active,
+      blockReason:locked?'A locked payroll export covers this employee and date range.':null,
+      startsAt:start+'T07:00:00Z', endsAt:end+'T07:00:00Z',timeZone:time_zone},
+  })
+  const items = [
+    request(51,'2030-01-10','2030-01-11',false),
+    ...(!leaveCleared ? [request(50,current?'2030-01-07':'2030-01-08','2030-01-09',current)] : []),
+  ].filter(row => !args.target_request_id || row.id === args.target_request_id)
+  return {employeeId:id(20),employeeTimeZone:time_zone,permissions:{canManage:true},items,
+    counts:{all:2,pending:0,approved:items.length,declined:0,withdrawn:0,canceled:0,endedEarly:0,closed:0,pastOrClosed:0,upcoming:items.length,history:2},
+    page:{limit:args.target_limit,total:items.length,currentCursor:{version:1,scope:'a'.repeat(64),asOf,createdAt:null,id:null},
+      nextCursor:null,hasMore:false,asOf},
+    filters:{search,status:args.target_status,bucket:args.target_bucket,requestId:args.target_request_id}}
+}
 function lookup(name: string, args: Record<string,any> = {}) {
   history.push(name)
   const preview = (employeeId:string) => {
@@ -36,12 +71,17 @@ function lookup(name: string, args: Record<string,any> = {}) {
   }
   switch(name) {
     case 'get_session_context_emergency': return {
-      employee_id:id(20),username:'test.scheduler',display_name:'Test Scheduler',role:'scheduler',time_zone,
-      permissions:['scheduler.view','schedule.view','scheduler.manage','schedule.manage','schedule.override_warnings','sites.manage'],
+      employee_id:id(20),username:'test.scheduler',display_name:'Test Scheduler',role:leaveScenario && leaveScenario !== 'denied' ? 'guard' : 'scheduler',time_zone,
+      permissions:leaveScenario && leaveScenario !== 'denied' ? hrPermissions :
+        ['scheduler.view','schedule.view','scheduler.manage','schedule.manage','schedule.override_warnings','sites.manage'],
       accessGeneration:1,active:true,authSessionActive:true,emergencyAccessEnforced:true,emergencyAccessState:'active',
       has_mfa:true,mfa_required:true,mfa_enrolled_at:null,must_change_password:false,password_changed_at:null,
     }
     case 'get_weekly_schedule_payload': {
+      if (staffed && args.target_week_starts_on === week) return staffedDraft()
+      if (leaveScenario === 'locked' && args.target_week_starts_on === week) {
+        return {...draft,shifts:[{...shift,headcount_required:2,assignments:[{id:id(42),status:'assigned',employee:people[1]}]}]}
+      }
       if (args.target_week_starts_on === week && sessionStorage.getItem('multi-seat')) {
         return {...draft,shifts:[{...shift,headcount_required:3,assignments:[{id:id(42),status:'assigned',employee:people[0]}]}]}
       }
@@ -68,16 +108,34 @@ function lookup(name: string, args: Record<string,any> = {}) {
     case 'sygilant_schedule_publish_warnings_v1': return {checkedAt:'2030-01-07T17:00:00Z',total:0,warnings:[]}
     case 'get_scheduler_roster_v1': {
       if(args.target_shift_id && sessionStorage.getItem('roster-error')) throw new Error('Synthetic roster interruption')
+      const onLeave = leaveScenario && !leaveCleared && (args.target_shift_id === shift.id || args.shift_operational_dates?.includes('2030-01-08'))
       return {siteId:args.target_site_id,mode:restricted?'restricted':'standard',canManage:true,review:[],
       employees:people.map((p,i)=>({
         employeeId:p.id,fieldStaff:true,trained:i===0,hasWorkedHere:i===0,expired:false,
         status:i===2?'restricted':saved===p.id?'approved':'default',expiresOn:null,available:true,
         qualified:!args.target_requires_armed||p.has_armed_guard_credential,
         currentMinutes:preview(p.id).currentMinutes,overtimeMinutes:0,projection:args.target_shift_id||args.shift_operational_dates?preview(p.id):null,
-        blockers:i===2?['Site restriction']:(restricted || args.target_post_id===restrictedPost.id) && saved!==p.id?['Approval needed']:[],
+        blockers:onLeave && i===0?['Approved time off overlaps this shift.']:i===2?['Site restriction']:(restricted || args.target_post_id===restrictedPost.id) && saved!==p.id?['Approval needed']:[],
         warnings:args.target_requires_armed&&!p.has_armed_guard_credential?['No current armed credential for this shift.']:[],
       }))}
     }
+    case 'get_time_off_request_page_v1': return timeOffPage(args)
+    case 'cancel_approved_time_off_request':
+    case 'end_approved_time_off_now':
+      if (!leaveScenario || leaveScenario === 'denied' || leaveCleared || args.target_request_id !== id(50)
+        || (name === 'end_approved_time_off_now') !== (leaveScenario === 'current')
+        || args.target_note !== 'Synthetic return to coverage') throw new Error('Incorrect time-off change')
+      leaveCleared = true
+      return true
+    case 'scheduler_add_draft_shift_assignment_v3':
+      if (!leaveCleared || staffed || args.target_shift_id !== shift.id || args.target_employee_id !== people[0].id)
+        throw new Error('Incorrect assignment')
+      staffed = true
+      return staffedDraft()
+    case 'publish_employee_schedule_slice':
+      if (!staffed || args.target_schedule_id !== draft.id || args.target_employee_id !== people[0].id)
+        throw new Error('Incorrect scoped publication')
+      return staffedDraft()
     case 'save_scheduler_coverage_v1':
       if(args.target_mode) restricted = args.target_mode==='restricted'
       else saved = args.target_employee_id
