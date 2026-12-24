@@ -798,22 +798,64 @@ export async function removeScheduleDraftShift(input: RemoveDraftShiftInput): Pr
   return hydrateShiftPayrollCategories(scheduleSchema.parse(data))
 }
 
-export async function publishScheduleDraft(scheduleId: string): Promise<WeeklySchedule> {
-  const { data, error } = await getSupabaseClient().rpc('publish_schedule_draft', {
+const count = z.number().int().nonnegative()
+const publicationImpact = z.object({
+  scheduleId: z.string().uuid(), employeeId: z.string().uuid().nullable(),
+  week: z.string(), revision: z.number().int().positive(), token: z.string().regex(/^[0-9a-f]{64}$/),
+  added: count, changed: count, removed: count, affected: count, unchanged: count, reviews: count, prepared: count,
+  people: z.array(z.object({ name: z.string(), before: count, after: count, review: z.boolean() })),
+})
+
+export interface PublicationScope {
+  scheduleId: string
+  week: string
+  revision: number
+  employeeId: string | null
+  employeeName: string | null
+}
+
+export async function getPublicationImpact(scope: PublicationScope) {
+  const { data, error } = await getSupabaseClient().rpc('get_schedule_publish_impact_v1', {
+    target_schedule_id: scope.scheduleId,
+    target_employee_id: scope.employeeId,
+  })
+  const parsed = publicationImpact.safeParse(data)
+  if (error || !parsed.success || parsed.data.scheduleId !== scope.scheduleId
+    || parsed.data.week !== scope.week || parsed.data.revision !== scope.revision
+    || parsed.data.employeeId !== scope.employeeId) {
+    throw new Error('Unable to verify the current draft. Check scheduling access and reload the week before publishing.')
+  }
+  return parsed.data
+}
+
+function publicationError(error: { code: string; message: string }, employeeOnly: boolean) {
+  if (error.code === '57014') {
+    return new Error(employeeOnly
+      ? 'The employee publication timed out and rolled back. Review the latest week before retrying. Do not publish the full week instead.'
+      : 'The week publication timed out and rolled back. Review the latest week before retrying.')
+  }
+  if (error.code === '23514' || error.code === '42501') return new Error(error.message)
+  return new Error('Publication could not be confirmed. Check the live schedule before trying again.')
+}
+
+export async function publishScheduleDraft(scheduleId: string, token: string): Promise<WeeklySchedule> {
+  const { data, error } = await getSupabaseClient().rpc('publish_schedule_draft_v2', {
     target_schedule_id: scheduleId,
+    review_token: token,
   })
 
-  if (error) throw new Error(error.message || 'The schedule draft could not be published.')
+  if (error) throw publicationError(error, false)
   return hydrateShiftPayrollCategories(scheduleSchema.parse(data))
 }
 
-export async function publishEmployeeScheduleSlice(scheduleId: string, employeeId: string): Promise<WeeklySchedule> {
-  const { data, error } = await getSupabaseClient().rpc('publish_employee_schedule_slice', {
+export async function publishEmployeeScheduleSlice(scheduleId: string, employeeId: string, token: string): Promise<WeeklySchedule> {
+  const { data, error } = await getSupabaseClient().rpc('publish_employee_schedule_slice_v2', {
     target_schedule_id: scheduleId,
     target_employee_id: employeeId,
+    review_token: token,
   })
 
-  if (error) throw new Error(error.message || 'The employee schedule could not be published.')
+  if (error) throw publicationError(error, true)
   return hydrateShiftPayrollCategories(scheduleSchema.parse(data))
 }
 

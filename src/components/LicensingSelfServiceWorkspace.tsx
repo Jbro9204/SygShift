@@ -370,7 +370,7 @@ function ReviewModal({ item, onClose }: { item: LicensingReviewItem; onClose: ()
 }
 
 export function LicensingSubmissionReviewQueue() {
-  const [deepLinkId] = useState(() => new URLSearchParams(window.location.search).get('submission'))
+  const [deepLinkId, setDeepLinkId] = useState(() => new URLSearchParams(window.location.search).get('submission'))
   const [status, setStatus] = useState<ReviewFilter>('pending_review')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
@@ -382,25 +382,28 @@ export function LicensingSubmissionReviewQueue() {
   useEffect(() => {
     if (!selected && deepLinkId) {
       const linked = query.data?.items.find((item) => item.id === deepLinkId)
-      if (linked) setSelected(linked)
+      if (linked) {
+        setSelected(linked)
+        setDeepLinkId(null)
+      }
     }
   }, [deepLinkId, query.data?.items, selected])
-  const summary = query.data?.summary
+  const summary = query.isError ? undefined : query.data?.summary
   const tabs = useMemo(() => ([
-    { count: summary?.pendingReview ?? 0, label: 'Awaiting review', value: 'pending_review' as const },
-    { count: summary?.correctionRequired ?? 0, label: 'Correction requested', value: 'correction_required' as const },
-    { count: summary?.approved ?? 0, label: 'Approved', value: 'approved' as const },
-    { count: summary?.rejected ?? 0, label: 'Rejected', value: 'rejected' as const },
+    { count: summary?.pendingReview ?? '—', label: 'Submitted for review', value: 'pending_review' as const },
+    { count: summary?.correctionRequired ?? '—', label: 'Correction requested', value: 'correction_required' as const },
+    { count: summary?.approved ?? '—', label: 'Approved', value: 'approved' as const },
+    { count: summary?.rejected ?? '—', label: 'Rejected', value: 'rejected' as const },
   ]), [summary])
 
   return (
     <section className="licensing-review-queue">
-      <div className="licensing-review-queue__heading"><div><p className="eyebrow">Employee submissions</p><h2>Licensing review queue</h2><p>Review employee uploads here. Approval updates the existing verified credential record and keeps the prior version.</p></div><span className="licensing-review-count">{summary?.pendingReview ?? 0} awaiting review</span></div>
-      <div className="licensing-review-toolbar"><div className="licensing-review-tabs" role="tablist" aria-label="Submission status">{tabs.map((tab) => <button aria-selected={status === tab.value} className={status === tab.value ? 'is-active' : ''} key={tab.value} onClick={() => { setStatus(tab.value); setPage(1) }} role="tab" type="button"><span>{tab.label}</span><strong>{tab.count}</strong></button>)}</div><label className="search-field"><Search aria-hidden="true" size={18} /><span className="visually-hidden">Search submissions</span><input onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder="Search employee, ID, username, or credential" type="search" value={search} /></label></div>
+      <div className="licensing-review-queue__heading"><div><p className="eyebrow">Employee submissions</p><h2>Licensing review queue</h2><p>Review employee uploads here. Approval updates the verified credential and keeps the prior version.</p></div><span className="licensing-review-count">{summary?.pendingReview ?? '—'} submitted for review</span></div>
+      <div className="licensing-review-toolbar"><div className="licensing-review-tabs" role="tablist" aria-label="Submission status">{tabs.map((tab) => <button aria-selected={status === tab.value} className={status === tab.value ? 'is-active' : ''} key={tab.value} onClick={() => { setDeepLinkId(null); setStatus(tab.value); setPage(1) }} role="tab" type="button"><span>{tab.label}</span><strong>{tab.count}</strong></button>)}</div><label className="search-field"><Search aria-hidden="true" size={18} /><span className="visually-hidden">Search submissions</span><input onChange={(event) => { setDeepLinkId(null); setSearch(event.target.value); setPage(1) }} placeholder="Search employee, ID, username, or credential" type="search" value={search} /></label></div>
       {query.isPending ? <div className="licensing-document-state">Loading employee submissions…</div> : null}
-      {query.isError ? <div className="inline-alert" role="alert">{query.error instanceof Error ? query.error.message : 'Employee submissions could not be loaded.'}</div> : null}
-      {query.data && !query.data.items.length ? <div className="licensing-empty"><CheckCircle2 aria-hidden="true" size={24} /><strong>No submissions in this view</strong><span>New employee submissions will appear here automatically.</span></div> : null}
-      {query.data?.items.length ? <div className="licensing-review-list">{query.data.items.map((item) => <article key={item.id}><div><strong>{item.employeeName}</strong><span>{item.employeeNumber || item.username} · {item.credentialName}</span></div><div><span>{kindLabels[item.submissionKind]}</span><small>{formatTimestamp(item.submittedAt)}</small></div><span className={`licensing-status licensing-status--${statusTone(item.status)}`}>{statusLabels[item.status]}</span><button className={item.status === 'pending_review' ? 'primary-action' : 'secondary-button'} onClick={() => setSelected(item)} type="button">{item.status === 'pending_review' ? 'Review' : 'View'}</button></article>)}</div> : null}
+      {query.isError ? <div className="inline-alert" role="alert">{query.error instanceof Error ? query.error.message : 'Employee submissions could not be loaded.'} <button className="secondary-button" type="button" onClick={() => void query.refetch()}>Retry submissions</button></div> : null}
+      {!query.isError && query.data && !query.data.items.length ? <div className="licensing-empty"><CheckCircle2 aria-hidden="true" size={24} /><strong>No submissions in this view</strong><span>New employee submissions will appear here automatically.</span></div> : null}
+      {!query.isError && query.data?.items.length ? <div className="licensing-review-list">{query.data.items.map((item) => <article key={item.id}><div><strong>{item.employeeName}</strong><span>{item.employeeNumber || item.username} · {item.credentialName}</span></div><div><span>{kindLabels[item.submissionKind]}</span><small>{formatTimestamp(item.submittedAt)}</small></div><span className={`licensing-status licensing-status--${statusTone(item.status)}`}>{statusLabels[item.status]}</span><button className={item.status === 'pending_review' ? 'primary-action' : 'secondary-button'} onClick={() => setSelected(item)} type="button">{item.status === 'pending_review' ? 'Review' : 'View'}</button></article>)}</div> : null}
       {query.data && query.data.pagination.totalPages > 1 ? <div className="licensing-document-pagination"><span>{query.data.pagination.totalCount} submissions</span><button className="secondary-button secondary-button--small" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} type="button">Previous</button><span>Page {page} of {query.data.pagination.totalPages}</span><button className="secondary-button secondary-button--small" disabled={page >= query.data.pagination.totalPages} onClick={() => setPage((value) => value + 1)} type="button">Next</button></div> : null}
       {selected ? <ReviewModal item={selected} onClose={() => setSelected(null)} /> : null}
     </section>

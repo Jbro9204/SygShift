@@ -402,7 +402,7 @@ function timeOffFromPayload(request: z.infer<typeof requestCenterPayloadSchema>[
   }
 }
 
-const timeOffPageStatusSchema = z.enum(['all', 'pending', 'approved', 'declined', 'withdrawn', 'canceled', 'ended_early'])
+export const timeOffPageStatusSchema = z.enum(['all', 'pending', 'approved', 'declined', 'withdrawn', 'canceled', 'ended_early'])
 const timeOffPageBucketSchema = z.enum(['all', 'pending', 'history', 'upcoming', 'past'])
 const timeOffPageCursorSchema = z.object({
   version: z.literal(1), scope: z.string().regex(/^[a-f0-9]{64}$/), asOf: z.string().datetime(),

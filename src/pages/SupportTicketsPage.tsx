@@ -18,19 +18,41 @@ const statusClass = (value: string) => value === 'closed' || value === 'resolved
 
 type ReplyInput = { ticketId: string; body: string; internal: boolean }
 
+function ResponseTarget({ target }: { target: SupportTicketDetail['responseTarget'] }) {
+  if (!target) return null
+  if (target.state === 'answered') return <small>First response recorded</small>
+  return <small>
+    <strong>{target.state === 'overdue' ? 'First response overdue' : 'First response due'}</strong>
+    {' · '}<time dateTime={target.dueAt}>{formatOperationalDateTime(target.dueAt, { includeTimeZoneName: true })}</time>
+  </small>
+}
+
 export function SupportTicketsPage() {
   const queryClient = useQueryClient()
   const { scopeKey } = useScopedRecovery()
   const [params, setParams] = useSearchParams()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<5 | 10 | 20>(10)
-  const [search, setSearch] = useRecoveredSearch('support-tickets')
-  const [status, setStatus] = useState('open')
+  const [draft, setSearch] = useRecoveredSearch('support-tickets')
+  const [search, setQuery] = useState(draft.trim())
+  const [statusFilter, setStatus] = useRecoveredSearch('support-status')
+  const status = ['new', 'assigned', 'reopened', 'in_progress', 'waiting_on_employee', 'resolved', 'all'].includes(statusFilter) ? statusFilter : 'open'
+  const typing = search !== draft.trim()
+  useEffect(() => {
+    if (!typing) return
+    const timer = window.setTimeout(() => setQuery(draft.trim()), 240)
+    return () => window.clearTimeout(timer)
+  }, [draft, typing])
   const selectedId = params.get('ticket')
   const queryInput = useMemo(() => ({ page, pageSize, search, status }), [page, pageSize, search, status])
-  const workspaceQuery = useQuery({ enabled: isSupabaseConfigured, queryFn: () => getSupportWorkspace(queryInput), queryKey: ['support', 'workspace', queryInput], refetchInterval: 30_000, refetchOnWindowFocus: true })
-  const detailQuery = useQuery({ enabled: isSupabaseConfigured && Boolean(selectedId), queryFn: () => getSupportTicket(selectedId!), queryKey: ['support', 'ticket', selectedId], refetchInterval: 30_000, refetchOnWindowFocus: true })
-  const ticket = detailQuery.data
+  const workspaceQuery = useQuery({
+    enabled: isSupabaseConfigured && !typing,
+    queryFn: () => getSupportWorkspace(queryInput),
+    queryKey: ['support', 'workspace', queryInput, scopeKey],
+    refetchInterval: 30_000, refetchOnWindowFocus: true,
+  })
+  const detailQuery = useQuery({ enabled: isSupabaseConfigured && Boolean(selectedId), queryFn: () => getSupportTicket(selectedId!), queryKey: ['support', 'ticket', selectedId, scopeKey], refetchInterval: 30_000, refetchOnWindowFocus: true })
+  const ticket = detailQuery.isError ? undefined : detailQuery.data
   const assigneesQuery = useQuery({ enabled: Boolean(ticket?.canManage && ticket.id), queryFn: () => getSupportTicketAssignees(ticket!.id), queryKey: ['support', 'assignees', ticket?.id] })
   const refresh = async () => Promise.all([queryClient.invalidateQueries({ queryKey: ['support', 'workspace'] }), queryClient.invalidateQueries({ queryKey: ['support', 'ticket', selectedId] }), queryClient.invalidateQueries({ queryKey: ['my-notifications'] })])
   const replyMutation = useMutation({ mutationFn: (input: ReplyInput) => addSupportTicketMessage(input.ticketId, input.body, input.internal), onSuccess: refresh })
@@ -45,31 +67,43 @@ export function SupportTicketsPage() {
   }, [selectedId, resetReply, resetUpdate])
   useEffect(() => {
     const markViewed = () => {
-      if (ticket?.readThrough && document.visibilityState === 'visible' && document.hasFocus()) {
-        void markSupportTicketRead(ticket.id, ticket.readThrough).then(() => queryClient.invalidateQueries({ queryKey: ['my-notifications'] })).catch(() => { /* Retry on the next visible refresh. */ })
+      if (ticket?.readThrough && selectedId === ticket.id && document.visibilityState === 'visible' && document.hasFocus()) {
+        void markSupportTicketRead(ticket.id, ticket.readThrough).then(() => Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['my-notifications'] }),
+          queryClient.invalidateQueries({ queryKey: ['support', 'workspace'] }),
+        ])).catch(() => { /* Retry on the next visible refresh. */ })
       }
     }
     markViewed()
     window.addEventListener('focus', markViewed)
     document.addEventListener('visibilitychange', markViewed)
     return () => { window.removeEventListener('focus', markViewed); document.removeEventListener('visibilitychange', markViewed) }
-  }, [ticket?.id, ticket?.readThrough, queryClient])
+  }, [ticket?.id, ticket?.readThrough, selectedId, queryClient])
 
-  useEffect(() => {
-    if (!selectedId && workspace?.tickets[0]) setParams({ ticket: workspace.tickets[0].id }, { replace: true })
-  }, [selectedId, setParams, workspace?.tickets])
   useEffect(() => {
     if (ticket?.id && selectedId && selectedId !== ticket.id) setParams({ ticket: ticket.id }, { replace: true })
   }, [selectedId, setParams, ticket?.id])
 
   return <div className="page page--support support-workspace">
     <section className="page-intro support-hero"><div><p className="eyebrow">Help &amp; Support</p><h1>{workspace?.permissions.staffAccess ? 'Support Tickets' : 'My Support Tickets'}</h1><p className="page-summary">{workspace?.permissions.staffAccess ? 'Work the requests routed to your authorized roles. Administrators can access every ticket.' : 'Review your requests, responses, and current status in one place.'}</p></div><div className="support-hero__actions"><button className="secondary-button" onClick={() => void refresh()} type="button"><RefreshCw size={18} />Refresh</button><SupportHelpButton entry="workspace" /></div></section>
-    {!isSupabaseConfigured ? <DataStatePanel icon={LifeBuoy} title="Support needs the secure connection" tone="setup"><p>Connect the protected data service before submitting or reviewing tickets.</p></DataStatePanel> : workspaceQuery.isPending ? <DataStatePanel icon={Inbox} title="Loading support tickets"><p>Checking your permitted ticket queues.</p></DataStatePanel> : workspaceQuery.isError ? <DataStatePanel icon={LifeBuoy} title="Support tickets unavailable" tone="error"><p>{workspaceQuery.error.message}</p></DataStatePanel> : workspace ? <>
-      {workspace.unreadNotifications > 0 ? <div className="inline-success"><MessageSquare size={18} />You have {workspace.unreadNotifications} unread ticket update{workspace.unreadNotifications === 1 ? '' : 's'}.</div> : null}
+    {!isSupabaseConfigured ? <DataStatePanel icon={LifeBuoy} title="Support needs the secure connection" tone="setup"><p>Connect the protected data service before submitting or reviewing tickets.</p></DataStatePanel> : <>
+      {workspace && !workspaceQuery.isError && workspace.unreadNotifications > 0 ? <div className="inline-success"><MessageSquare size={18} />You have {workspace.unreadNotifications} unread ticket update{workspace.unreadNotifications === 1 ? '' : 's'}.</div> : null}
       <section className="support-board">
-        <div className="support-list-panel"><div className="support-list-toolbar"><label className="support-search"><span>Search tickets</span><div><Search size={18} /><input onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder="Ticket number or subject" value={search} /></div></label><label><span>Status</span><select onChange={(event) => { setStatus(event.target.value); setPage(1) }} value={status}><option value="open">Open tickets</option><option value="new">New</option><option value="assigned">Assigned</option><option value="reopened">Reopened</option><option value="in_progress">In progress</option><option value="waiting_on_employee">Waiting on employee</option><option value="resolved">Resolved</option><option value="all">All tickets</option></select></label></div>
-          {workspace.tickets.length === 0 ? <DataStatePanel icon={Inbox} title="No support tickets match"><p>Change the filters or submit a new request.</p></DataStatePanel> : <div className="support-ticket-list">{workspace.tickets.map((item) => <button className={selectedId === item.id ? 'support-ticket-row selected' : 'support-ticket-row'} key={item.id} disabled={replyMutation.isPending || updateMutation.isPending} onClick={() => setParams({ ticket: item.id })} type="button"><div><span>{item.ticketNumber}</span>{item.confidential ? <LockKeyhole aria-label="Confidential" size={14} /> : null}<span className={`support-priority support-priority--${item.priority}`}>{item.priority}</span></div><strong>{item.subject}</strong><small>{categoryLabel(item.category)} · {item.submittedBy.name}</small><footer><span className={statusClass(item.status)}>{statusLabel(item.status)}</span><time>{formatOperationalDateTime(item.updatedAt)}</time></footer></button>)}</div>}
+        <div className="support-list-panel"><div className="support-list-toolbar"><label className="support-search"><span>Search tickets</span><div><Search size={18} /><input onChange={(event) => { setSearch(event.target.value); setPage(1) }} maxLength={120} placeholder="Ticket number or subject" type="search" value={draft} /></div></label><label><span>Status</span><select onChange={(event) => { setStatus(event.target.value); setPage(1) }} value={status}><option value="open">Open tickets</option><option value="new">New</option><option value="assigned">Assigned</option><option value="reopened">Reopened</option><option value="in_progress">In progress</option><option value="waiting_on_employee">Waiting on employee</option><option value="resolved">Resolved</option><option value="all">All tickets</option></select></label></div>
+          {draft || status !== 'open' ? (
+            <button type="button" className="secondary-button" onClick={() => { setSearch(''); setStatus('open'); setPage(1) }}>Reset filters</button>
+          ) : null}
+          {typing || workspaceQuery.isPending ? (
+            <p role="status">Finding tickets…</p>
+          ) : workspaceQuery.isError ? (
+            <DataStatePanel icon={LifeBuoy} title="Support tickets unavailable" tone="error">
+              <p>{workspaceQuery.error.message}</p>
+              <button className="secondary-button" type="button" onClick={() => void workspaceQuery.refetch()}>Try again</button>
+            </DataStatePanel>
+          ) : workspace ? <>
+          {workspace.tickets.length === 0 ? <DataStatePanel icon={Inbox} title="No support tickets match"><p>{status === 'all' ? 'Change your search or submit a new request.' : 'Check other statuses, including resolved tickets.'}</p>{status !== 'all' && <button type="button" className="secondary-button" onClick={() => { setStatus('all'); setPage(1) }}>Search all statuses</button>}</DataStatePanel> : <div className="support-ticket-list">{workspace.tickets.map((item) => <button className={selectedId === item.id ? 'support-ticket-row selected' : 'support-ticket-row'} key={item.id} disabled={replyMutation.isPending || updateMutation.isPending} onClick={() => setParams({ ticket: item.id })} type="button"><div><span>{item.ticketNumber}</span>{item.confidential ? <LockKeyhole aria-label="Confidential" size={14} /> : null}<span className={`support-priority support-priority--${item.priority}`}>{item.priority}</span></div><strong>{item.subject}</strong><small>{categoryLabel(item.category)} · {item.submittedBy.name}</small><ResponseTarget target={item.responseTarget} /><footer><span className={statusClass(item.status)}>{statusLabel(item.status)}</span><time>{formatOperationalDateTime(item.updatedAt)}</time></footer></button>)}</div>}
           <div className="communications-pagination communications-pagination--compact"><span>Page {workspace.page.number} of {workspace.page.totalPages} · {workspace.page.total} tickets</span><label><span>Rows</span><select onChange={(event) => { setPageSize(Number(event.target.value) as 5 | 10 | 20); setPage(1) }} value={pageSize}><option value={5}>5</option><option value={10}>10</option><option value={20}>20</option></select></label><button className="secondary-button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)} type="button">Previous</button><button className="secondary-button" disabled={page >= workspace.page.totalPages} onClick={() => setPage((value) => value + 1)} type="button">Next</button></div>
+          </> : null}
         </div>
         <div className="support-detail-panel">{!selectedId ? <DataStatePanel icon={MessageSquare} title="Choose a ticket"><p>Select a ticket to review its conversation and linked context.</p></DataStatePanel> : detailQuery.isPending ? <DataStatePanel icon={MessageSquare} title="Loading ticket"><p>Loading the complete conversation.</p></DataStatePanel> : detailQuery.isError ? <DataStatePanel icon={LifeBuoy} title="Ticket unavailable" tone="error"><p>{detailQuery.error.message}</p></DataStatePanel> : ticket ? <>
           <header className="support-detail-heading"><div><span>{ticket.ticketNumber}</span><h2>{ticket.subject}</h2><p>{categoryLabel(ticket.category)} · {ticket.subcategory}</p></div><span className={statusClass(ticket.status)}>{statusLabel(ticket.status)}</span></header>
@@ -84,7 +118,7 @@ export function SupportTicketsPage() {
           {ticket.canManage && ticket.events.length > 0 ? <details className="support-history"><summary><Clock3 size={17} />Ticket history</summary>{ticket.events.map((event) => <div key={event.id}><UserRoundCheck size={15} /><span><strong>{statusLabel(event.type)}</strong> by {event.actorName}</span><time>{formatOperationalDateTime(event.createdAt)}</time></div>)}</details> : null}
         </> : null}</div>
       </section>
-    </> : null}
+    </>}
   </div>
 }
 

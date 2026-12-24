@@ -37,6 +37,13 @@ const transaction = file => {
 const inbox = migration('20260906133034_employee_notification_center')
 const schema = inbox.slice(inbox.indexOf('create table public.employee_notification_campaigns'), inbox.indexOf('alter table public.employee_notification_campaigns'))
 const insertNotice = inbox.slice(inbox.indexOf('create or replace function private.create_employee_notification('), inbox.indexOf('create or replace function private.mirror_support_ticket_notification()'))
+const readProjection = (file, signature) => {
+  const source = migration(file)
+  const start = source.indexOf('create or replace function public.' + signature)
+  const end = source.indexOf('$$;', start)
+  assert(start >= 0 && end > start, 'Missing read projection: ' + signature)
+  return source.slice(start, end + 3)
+}
 const rehearsal = [
   'begin;',
   read('supabase/tests/announcement_sla_fixture.sql'),
@@ -44,6 +51,12 @@ const rehearsal = [
   transaction('20261223221000_announcement_expiration_validation'),
   transaction('20261223222000_support_first_response_overdue'),
   read('supabase/tests/announcement_sla_regression.sql'),
+  read('supabase/tests/operations_counts_fixture.sql'),
+  readProjection('20260704195500_actionable_schedule_review_counts', 'get_operations_report()'),
+  transaction('20260910090000_effective_role_operations_report_access'),
+  readProjection('20260906172200_support_ticket_lifecycle_and_delivery', 'get_support_workspace('),
+  transaction('20261224132955_operational_counts_and_ticket_deadlines'),
+  read('supabase/tests/operations_counts_regression.sql'),
   'rollback;',
 ].join('\n')
 assert.deepEqual(rehearsal.match(/^\s*(?:begin|commit|rollback);/gimu)?.map(s => s.trim()), ['begin;', 'rollback;'])
@@ -56,5 +69,5 @@ try {
   sql('create database announcement_sla_fixture;', 'postgres')
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.support_tickets') is null and to_regclass('private.support_first_response_overdue_receipts') is null;"), 't')
-  console.log('Announcement deadlines and bounded in-app first response notices passed in isolated PostgreSQL. All fixture data rolled back.')
+  console.log('Announcement deadlines, response notices, scoped ticket targets and active-only employee counts passed in isolated PostgreSQL. All fixture data rolled back.')
 } catch (error) { priorError = error; throw error } finally { stopIsolatedPostgres({ data, run, started, priorError }) }

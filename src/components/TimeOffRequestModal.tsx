@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, format, isValid, parseISO } from 'date-fns'
 import { CalendarDays, CheckCircle2, Clock3, ShieldAlert } from 'lucide-react'
@@ -10,6 +10,7 @@ import {
   submitTimeOffRequestV2,
   type AffectedTimeOffShift,
   type TimeOffRequestKind,
+  type TimeOffRequestV2Input,
 } from '../data/requests'
 import { dateKeyInTimeZone, formatDualTimeRange, OPERATIONAL_TIME_ZONE } from '../lib/time'
 import { continentalUsTimeZoneLabel, continentalUsTimeZoneShortLabel, isContinentalUsTimeZone } from '../lib/usTimeZones'
@@ -108,11 +109,13 @@ function AffectedShiftList({ shifts }: { shifts: AffectedTimeOffShift[] }) {
 }
 
 export function TimeOffRequestModal({
+  employeeId,
   employeeTimeZone,
   onClose,
   onSubmitted,
   requestHistoryPath,
 }: {
+  employeeId: string
   employeeTimeZone?: string | null
   onClose: () => void
   onSubmitted?: () => void
@@ -121,7 +124,9 @@ export function TimeOffRequestModal({
   const queryClient = useQueryClient()
   const requestTimeZone = isContinentalUsTimeZone(employeeTimeZone) ? employeeTimeZone : OPERATIONAL_TIME_ZONE
   const today = dateKeyInTimeZone(new Date(), requestTimeZone)
-  const [requestType, setRequestType] = useState<TimeOffRequestKind | null>(null)
+  const [choice, setChoice] = useState<TimeOffRequestKind | null>(null)
+  const [selectionError, setSelectionError] = useState<string | null>(null)
+  const submitting = useRef(false)
   const [startsOn, setStartsOn] = useState(today)
   const [endsOn, setEndsOn] = useState(today)
   const [returnOn, setReturnOn] = useState(format(addDays(parseISO(today), 1), 'yyyy-MM-dd'))
@@ -137,17 +142,19 @@ export function TimeOffRequestModal({
     estimate: number | null
   } | null>(null)
 
-  const validRange = startsOn.length === 10 && endsOn.length === 10 && endsOn >= startsOn
-  const validPartialWindow = !partialDay || partialEnd > partialStart
+  const lastDay = partialDay ? startsOn : endsOn
+  const validRange = startsOn.length === 10 && lastDay.length === 10 && lastDay >= startsOn && startsOn >= today
+  const validPartialWindow = !partialDay || Boolean(partialStart && partialEnd && partialEnd > partialStart)
   const contextQuery = useQuery({
     enabled: validRange && validPartialWindow,
-    queryKey: ['time-off-request-context', startsOn, partialDay ? startsOn : endsOn, partialDay ? partialStart : null, partialDay ? partialEnd : null],
-    queryFn: () => getTimeOffRequestContext(
-      startsOn,
-      partialDay ? startsOn : endsOn,
-      partialDay ? partialStart : null,
-      partialDay ? partialEnd : null,
-    ),
+    queryKey: ['time-off-request-context', employeeId, startsOn, lastDay, partialDay ? partialStart : null, partialDay ? partialEnd : null],
+    queryFn: async () => {
+      const result = await getTimeOffRequestContext(
+        startsOn, lastDay, partialDay ? partialStart : null, partialDay ? partialEnd : null,
+      )
+      if (result.employee.id !== employeeId) throw new Error('The requesting account has changed.')
+      return result
+    },
     placeholderData: (previous) => previous,
     retry: false,
   })
@@ -156,10 +163,15 @@ export function TimeOffRequestModal({
     ? continentalUsTimeZoneLabel(context.employee.timeZone)
     : 'the time zone shown on your schedule'
 
+  // Eligibility determines what can be selected, never which treatment the employee requested.
+  const requestType = choice && context?.allowedTypes.includes(choice) ? choice : null
+  const contextReady = contextQuery.isSuccess && !contextQuery.isPlaceholderData && contextQuery.fetchStatus === 'idle'
   useEffect(() => {
-    if (!context || (requestType && context.allowedTypes.includes(requestType))) return
-    setRequestType(context.allowedTypes[0] ?? null)
-  }, [context, requestType])
+    if (choice && contextReady && !requestType) {
+      setChoice(null)
+      setSelectionError('Your previous choice is no longer available. Select a time-off type to continue.')
+    }
+  }, [choice, contextReady, requestType])
 
   useEffect(() => {
     if (partialDay) setEndsOn(startsOn)
@@ -181,29 +193,27 @@ export function TimeOffRequestModal({
     ? context.affectedShifts.reduce((total, shift) => total + shift.estimatedMinutes, 0)
     : null
   const authoritativeRequestedMinutes = contextQuery.isPlaceholderData ? null : context?.requestedMinutes ?? null
-  const estimate = authoritativeRequestedMinutes ?? (partialDay ? fallbackRequestedMinutes : affectedMinutes)
+  const estimate = contextReady && validRange && validPartialWindow
+    ? authoritativeRequestedMinutes ?? (partialDay ? fallbackRequestedMinutes : affectedMinutes)
+    : null
   const urgentSickShift = requestType === 'sick_time'
     ? context?.affectedShifts.find((shift) => shift.workday === today && new Date(shift.endsAt).getTime() > Date.now()) ?? null
     : null
   const submitMutation = useMutation({
-    mutationFn: submitTimeOffRequestV2,
-    onSuccess: async (requestId) => {
-      if (requestType) {
-        setSubmittedSummary({
-          requestType,
-          startsOn,
-          endsOn: partialDay ? startsOn : endsOn,
-          estimate,
-        })
-      }
+    mutationFn: ({ input }: { input: TimeOffRequestV2Input; estimate: number | null }) => submitTimeOffRequestV2(input),
+    onSuccess: async (requestId, submitted) => {
+      const { requestType, startsOn, endsOn } = submitted.input
+      setSubmittedSummary({ requestType, startsOn, endsOn, estimate: submitted.estimate })
       setSubmittedId(requestId)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['request-center'] }),
         queryClient.invalidateQueries({ queryKey: ['time-off-request-context'] }),
+        queryClient.invalidateQueries({ queryKey: ['time-off-request-page', employeeId] }),
         queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       ])
       onSubmitted?.()
     },
+    onError: () => { submitting.current = false },
   })
   const submitErrorMessage = submitMutation.isError
     ? timeOffErrorMessage(
@@ -214,18 +224,26 @@ export function TimeOffRequestModal({
   const submitErrorNeedsCallOff = submitMutation.error instanceof Error
     && submitMutation.error.message.toLowerCase().includes('current or imminent shift')
 
+  const canSubmit = requestType && contextReady && validRange && validPartialWindow
+    && (!returnOn || returnOn >= lastDay) && !submitMutation.isPending
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!requestType || !validRange) return
-    submitMutation.mutate({
+    if (!canSubmit || !requestType || submitting.current) return
+    if (new FormData(event.currentTarget).get('requestType') !== requestType) {
+      setChoice(null)
+      setSelectionError('Confirm your time-off type again. Nothing was submitted.')
+      return
+    }
+    submitting.current = true
+    submitMutation.mutate({ estimate, input: {
       requestType,
       startsOn,
-      endsOn: partialDay ? startsOn : endsOn,
+      endsOn: lastDay,
       partialStart: partialDay ? partialStart : null,
       partialEnd: partialDay ? partialEnd : null,
       returnOn: returnOn || null,
       reason: reason.trim() || null,
-    })
+    } })
   }
 
   if (submittedId) {
@@ -281,12 +299,17 @@ export function TimeOffRequestModal({
             <div className="time-off-type-grid">
               {context.allowedTypes.map((type) => (
                 <label className={`time-off-type-card ${requestType === type ? 'time-off-type-card--selected' : ''}`} key={type}>
-                  <input checked={requestType === type} name="requestType" onChange={() => setRequestType(type)} type="radio" value={type} />
+                  <input checked={requestType === type} name="requestType" onChange={() => {
+                    setChoice(type)
+                    setSelectionError(null)
+                    submitMutation.reset()
+                  }} required type="radio" value={type} />
                   <span><strong>{requestTypeContent[type].label}</strong><small>{requestTypeContent[type].description}</small></span>
                 </label>
               ))}
             </div>
-            <p className="time-off-type-note">The request type records how the time away should be reviewed. It does not display or promise a leave balance or payroll credit.</p>
+            {selectionError && <p className="form-error" role="alert">{selectionError}</p>}
+            <p className="time-off-type-note">Choose a type before submitting. Your choice does not guarantee a leave balance or payroll credit.</p>
           </fieldset>
 
           <section className="time-off-date-section" aria-labelledby="time-off-dates-title">
@@ -325,7 +348,9 @@ export function TimeOffRequestModal({
           <aside className="time-off-approval-note">
             <ShieldAlert aria-hidden="true" size={22} />
             <div>
-              <strong>Approval is required.</strong>
+              <strong aria-live="polite">{requestType && validRange
+                ? `${requestTypeContent[requestType].label} · ${dateLabel(startsOn)}${lastDay === startsOn ? '' : ' – ' + dateLabel(lastDay)} · ${treatmentLabel(requestType)}`
+                : requestType ? 'Review your dates.' : 'Select your time-off type above.'}</strong>
               <p>{approvalWarning}</p>
               {urgentSickShift ? <Link className="danger-button" to="/time/my-time?report=call-off" onClick={onClose}>Use Report Sick / Call-Off</Link> : null}
             </div>
@@ -341,7 +366,7 @@ export function TimeOffRequestModal({
             <button className="secondary-button" onClick={onClose} type="button">Cancel</button>
             <button
               className="primary-action"
-              disabled={!requestType || !validRange || contextQuery.isFetching || contextQuery.isError || (partialDay && (!fallbackRequestedMinutes || fallbackRequestedMinutes <= 0)) || submitMutation.isPending}
+              disabled={!canSubmit}
               type="submit"
             >
               {submitMutation.isPending ? 'Submitting...' : 'Submit Time-Off Request'}

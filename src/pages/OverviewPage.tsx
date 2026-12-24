@@ -343,6 +343,8 @@ export function OverviewPage() {
       )}
       {timeOffOpen ? (
         <TimeOffRequestModal
+          key={`${session.employeeId}:${session.accessGeneration}`}
+          employeeId={session.employeeId}
           employeeTimeZone={requestsQuery.data?.employeeTimeZone ?? session.timeZone}
           onClose={() => setTimeOffOpen(false)}
           onSubmitted={() => void requestsQuery.refetch()}

@@ -1,0 +1,77 @@
+// Only imported by the disconnected patrol schedule lifecycle cluster.
+// Build the prior acknowledgment records with the historical production writer.
+export function testPublicationReview({ sql, read, migrationBody, seed, check, rejected, id, context, actor, guard, otherGuard,
+  sourceSchedule, sourceShift, postA, protectedSnapshot, materialize, newShiftFor }) {
+  const legacy = read('supabase/migrations/20260810180000_employee_action_center.sql')
+  const migration = read('supabase/migrations/20261224132708_schedule_publication_review.sql')
+  sql(`alter table public.employees add column employment_type text not null default 'hourly';
+    alter table public.events add column name text;
+    create table public.announcements(id uuid primary key,shift_id uuid references public.shifts(id),
+      published_at timestamptz,expires_at timestamptz,kind text);
+    create function public.has_mfa() returns boolean language sql stable as $$select current_setting('fixture.mfa',true)='true'$$;
+    ${legacy.slice(legacy.indexOf('create table public.schedule_acknowledgments'), legacy.indexOf('create trigger schedule_acknowledgments_updated_at'))}
+    ${legacy.slice(legacy.indexOf('create or replace function private.create_schedule_acknowledgments'), legacy.indexOf('-- One query supplies a concise employee action queue'))}`)
+  seed({ secondClient:true })
+  sql(context() + `
+    insert into public.employees(id,first_name,last_name,status,time_zone)
+      select md5(i::text)::uuid,'QA','Guard '||i,'active','America/Denver' from generate_series(1,25) i;
+    insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,created_by)
+      select md5('slot'||i)::uuid,'${sourceSchedule}','${postA}',now()+make_interval(mins=>30*i),
+        now()+make_interval(mins=>30*i+20),'America/Denver','${actor}' from generate_series(1,250) i;
+    insert into public.shift_assignments(shift_id,employee_id,status,assigned_by)
+      select md5('slot'||i)::uuid,md5((1+i%25)::text)::uuid,'assigned','${actor}' from generate_series(1,250) i;
+    select private.create_schedule_acknowledgments('${sourceSchedule}');
+    update public.schedule_acknowledgments set status='acknowledged',viewed_at=now(),acknowledged_at=now() where employee_id='${guard}';
+    update public.schedule_acknowledgments set status='viewed',viewed_at=now() where employee_id='${otherGuard}';`)
+  const acks = (condition='true') => sql(`select jsonb_agg(to_jsonb(a) order by a.id) from public.schedule_acknowledgments a where ${condition}`)
+  const original = acks()
+  check(JSON.parse(original).length,27,'Set up the previous 27 pending, viewed and completed reviews')
+  const existing = protectedSnapshot()
+  sql(`begin;\n${migrationBody(migration)}\nrollback;`)
+  check(sql("select to_regprocedure('public.get_schedule_publish_impact_v1(uuid,uuid)') is null"),'t','Rehearsal rolls back')
+  sql(migration)
+  check(acks(),original,'Forward migration does not rewrite review history')
+  check(protectedSnapshot(),existing,'Installing does not touch schedules, time, payroll or reports')
+  const draft = materialize()
+  const otherSlot = newShiftFor(draft,id(51))
+  const selected = newShiftFor(draft)
+  const impact = (week,person=null) => `public.get_schedule_publish_impact_v1('${week}',${person ? "'"+person+"'" : 'null'})`
+  const preview = (week,person=null) => JSON.parse(sql(context()+'select '+impact(week,person)))
+  rejected(context(guard)+`perform ${impact(draft)};`,'42501')
+  rejected(context(actor,false)+`perform ${impact(draft)};`,'42501')
+  const unchanged = preview(draft,otherGuard)
+  check([unchanged.affected,unchanged.reviews,unchanged.unchanged,unchanged.expectedPeople],[0,0,27,undefined],'Exact prior reviews survive revision-key churn')
+  sql(`update public.shifts set ends_at=ends_at+interval '20 minutes' where id='${otherSlot}';
+    update public.shifts set notes='Unrelated draft instruction' where id='${selected}';`)
+  const scoped = preview(draft,otherGuard)
+  check([scoped.affected,scoped.reviews,scoped.unchanged,scoped.changed],[1,1,26,1],'Preview reflects employee scope and changes, not unrelated edits')
+  check(preview(draft).affected,2,'Full-week review includes both draft changes')
+  const employeePublish = token => `public.publish_employee_schedule_slice_v2('${draft}','${otherGuard}','${token}')`
+  rejected(context()+`perform ${employeePublish(unchanged.token)};`,'23514')
+  rejected(context()+`perform public.publish_employee_schedule_slice_v2('${draft}',null,'${scoped.token}');`,'23514')
+  rejected(context()+`perform public.publish_schedule_draft_v2('${draft}','${scoped.token}');`,'23514')
+  rejected(context(guard)+`perform ${employeePublish(scoped.token)};`,'42501')
+  check(acks(),original,'Canceled, stale, wrong-scope and unauthorized reviews cause no changes')
+  const unaffected = `employee_id<>'${otherGuard}'`
+  const before = acks(unaffected)
+  const next = JSON.parse(sql(context()+`set statement_timeout='8s'; select ${employeePublish(scoped.token)};`))
+  check(next.status,'draft','Employee publication returns the rebased working draft')
+  check(sql("select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id join public.shift_assignments a on a.shift_id=s.id where w.status='published' and s.canceled_at is null and a.canceled_at is null"),'252','All staffed assignments retained')
+  check(sql(`select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id
+    where w.status='published' and s.canceled_at is null and s.is_open and s.ends_at=(select ends_at from public.shifts where id='${id(51)}')`),'1','Scoped move keeps the prior coverage window open until the team publishes coverage')
+  check(sql("select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id where w.status='published' and s.notes='Unrelated draft instruction'"),'0','No other draft instruction leaked')
+  check(acks(unaffected),before,'All 26 unaffected reviews, including the original signature, are byte-for-byte unchanged')
+  check(sql(`select string_agg(status,',' order by schedule_revision) from public.schedule_acknowledgments where employee_id='${otherGuard}'`),'superseded,pending','Viewed schedule superseded once for a changed shift')
+  check(protectedSnapshot(),existing,'Scoped publication leaves evidence, original assignments, punches and payroll intact')
+  const final = preview(next.id)
+  check([final.affected,final.reviews,final.changed],[1,1,1],'Instruction update still exists in the rebased draft')
+  sql(context()+`select public.publish_schedule_draft_v2('${next.id}','${final.token}');`)
+  check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${guard}' and status='superseded' and acknowledged_at is not null`),'1','Prior confirmation retained, not transferred to a changed assignment')
+  check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${guard}' and status='pending' and acknowledged_at is null`),'1','Changed duty requires exactly one new confirmation')
+  const removal = materialize()
+  sql(`update public.shifts set canceled_at=now() where schedule_id='${removal}' and post_id<>'${postA}'`)
+  const removalPlan = preview(removal)
+  check([removalPlan.removed,removalPlan.reviews],[1,0],'Removing the last assignment requires no acknowledgment of a missing shift')
+  sql(context()+`select public.publish_schedule_draft_v2('${removal}','${removalPlan.token}');`)
+  check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${otherGuard}' and status<>'superseded'`),'0','No stranded review after final removal')
+}

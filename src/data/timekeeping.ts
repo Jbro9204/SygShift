@@ -1434,6 +1434,15 @@ export async function requestTimeEventCorrection(input: {
   return correctionResultSchema.parse(data)
 }
 
+export async function getTrainingPayrollPreview(input: { fromDate: string; throughDate: string }): Promise<TimekeepingReview> {
+  const { data, error } = await supabaseWithIdentityVerification(() => getSupabaseClient().rpc('preview_training_payroll', {
+    target_from_date: input.fromDate,
+    target_through_date: input.throughDate,
+  }), 'general')
+  if (error) throw Object.assign(new Error(error.message || 'Test preview unavailable.'), { code: error.code })
+  return normalizeTimekeepingReview(data)
+}
+
 export async function getTimekeepingReview(input: {
   fromDate: string
   throughDate: string

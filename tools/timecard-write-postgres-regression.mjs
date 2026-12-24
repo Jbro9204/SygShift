@@ -135,6 +135,10 @@ try {
   started = true
   assert.equal(sql('show data_directory;', 'postgres').replaceAll('\\', '/'), data.replaceAll('\\', '/'))
   sql('create database sygshift_timecard_write_fixture;', 'postgres')
+  const isolation = read(join(root,'supabase/tests/training_account_isolation.sql'))
+    .replace('-- Install account boundary here.', () => body('20261224132602_isolate_training_activity.sql'))
+  assert.deepEqual(boundaries(isolation), ['begin;', 'rollback;'])
+  sql(isolation)
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.time_events') is null and to_regnamespace('private') is null;"), 't')
   console.log('Timecard writes, correction lifecycle, audit, payroll locks and rollback passed in isolated PostgreSQL.')

@@ -162,6 +162,9 @@ if (!packageJson.scripts?.check?.startsWith('pnpm check:toolchain && node tools/
 if (packageJson.scripts?.['test:e2e:time-clock'] !== 'node tools/run-time-clock-release-test.mjs') {
   failures.push('test:e2e:time-clock must use the focused repository-controlled Time Clock runner.')
 }
+for (const command of ['pnpm test', 'pnpm test:patrol-schedule-native', 'node tools/timecard-write-postgres-regression.mjs', 'node tools/announcement-sla-postgres-regression.mjs']) {
+  if (!packageJson.scripts.check.split(' && ').includes(command)) failures.push('Missing workforce acceptance gate: ' + command)
+}
 if (packageJson.scripts?.['setup:git-hooks'] !== 'git config core.hooksPath .githooks') {
   failures.push('setup:git-hooks must bind Git to the versioned hooks directory.')
 }

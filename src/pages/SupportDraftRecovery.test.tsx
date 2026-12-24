@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SupportHelpButton } from '../components/SupportHelpButton'
@@ -35,7 +36,7 @@ function mount(path = '/', id = first.id, actor = owner) {
   const view = render(
     <RecoveryContext.Provider value={recovery}>
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={[path === '/support' ? path + '?ticket=' + id : path]}>
+        <MemoryRouter initialEntries={[path === '/support' && id ? path + '?ticket=' + id : path]}>
           <SupportHelpButton />
           {path === '/support' ? <SupportTicketsPage /> : null}
         </MemoryRouter>
@@ -71,6 +72,63 @@ beforeEach(() => {
 })
 
 describe('support intake refresh recovery', () => {
+  it('labels staff targets from server state; never guesses a deadline for untracked tickets', async () => {
+    service.getSupportWorkspace.mockResolvedValueOnce({
+      tickets: [
+        { ...first, responseTarget: { state: 'overdue', dueAt: '2026-12-24T13:00:00Z' } },
+        { ...second, responseTarget: { state: 'answered', dueAt: '2026-12-24T14:00:00Z' } },
+        ticket(crypto.randomUUID(), 'Legacy'),
+      ],
+      permissions: { staffAccess: true }, page: { number: 1, totalPages: 1, total: 3 },
+    })
+    mount('/support', '')
+    expect(await screen.findByText('First response overdue')).toBeVisible()
+    expect(screen.getByText('First response recorded')).toBeVisible()
+    expect(screen.getByRole('button', { name: /Legacy/ })).not.toHaveTextContent('First response')
+    expect(service.getSupportTicket).not.toHaveBeenCalled()
+  })
+
+  it('keeps the same input while searching, ignores late responses and does not open or mark the first ticket read', async () => {
+    const user = userEvent.setup()
+    const page = { number: 1, totalPages: 1, total: 1 }
+    let resolveLate!: (result: unknown) => void
+    service.getSupportWorkspace.mockImplementation(async ({ search }) => {
+      if (search === 'TKT') return new Promise(resolve => { resolveLate = resolve })
+      return { tickets: search ? [second] : [first, second], page, permissions: { staffAccess: true } }
+    })
+    mount('/support', '')
+    await screen.findByText('First')
+    const input = screen.getByLabelText('Search tickets')
+    await user.type(input, 'TKT')
+    await waitFor(() => expect(service.getSupportWorkspace).toHaveBeenCalledWith(expect.objectContaining({ search: 'TKT' })))
+    expect(screen.getByLabelText('Search tickets')).toHaveFocus()
+    await user.keyboard('-000042')
+    await screen.findByText('Second')
+    expect(input).toHaveValue('TKT-000042')
+    expect(input).toHaveFocus()
+    await act(async () => resolveLate({ tickets: [first], page, permissions: { staffAccess: true } }))
+    expect(screen.queryByText('First')).toBeNull()
+    expect(service.getSupportTicket).not.toHaveBeenCalled()
+    expect(service.markSupportTicketRead).not.toHaveBeenCalled()
+    await user.click(screen.getByText('Second'))
+    expect(await screen.findByLabelText('Reply to ticket')).toBeVisible()
+    expect(service.getSupportTicket).toHaveBeenCalledWith(second.id)
+  })
+
+  it('offers all statuses for missing tickets and keeps the filters usable after a failed search', async () => {
+    const user = userEvent.setup()
+    service.getSupportWorkspace.mockResolvedValueOnce({ tickets: [], page: { number: 1, totalPages: 1, total: 0 }, permissions: { staffAccess: true } })
+    service.getSupportWorkspace.mockRejectedValueOnce(new Error('Could not load tickets'))
+    mount('/support', '')
+    await user.click(await screen.findByRole('button', { name: 'Search all statuses' }))
+    expect(await screen.findByText('Could not load tickets')).toBeVisible()
+    expect(screen.getByLabelText('Search tickets')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('First')).toBeVisible()
+    expect(service.getSupportWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'all', page: 1 }))
+    expect(service.markSupportTicketRead).not.toHaveBeenCalled()
+  })
+
   it.each(['/', '/schedule', '/support'])('restores a single Need Help? dialog at %s and clears it on cancel', async (path) => {
     const before = mount(path)
     draft()

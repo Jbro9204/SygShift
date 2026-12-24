@@ -8,6 +8,7 @@ import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { ScheduleTimeBasisPanel, type ScheduleTimePreviewRow } from '../components/ScheduleTimeBasisPanel'
 import { SchedulePublicationWarning } from '../components/SchedulePublicationWarning'
+import { SchedulePublicationReview } from '../components/SchedulePublicationReview'
 import { canCheckSchedulePublication } from '../data/schedulePublication'
 import { VacancyPatrolRecoveryDialog } from '../components/VacancyPatrolRecoveryDialog'
 import {
@@ -42,6 +43,7 @@ import {
   shiftTimeRange,
   updateScheduleDraftShift,
   type PayrollCategory,
+  type PublicationScope,
   type ScheduleBuilderEmployee,
   type ScheduleBuilderPost,
   type ScheduledOvertimeCreatePreview,
@@ -2449,6 +2451,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [selectedSchedulerDayKey, setSelectedSchedulerDayKey] = useState<string | null>(null)
   const [employeeWeekOpen, setEmployeeWeekOpen] = useState(false)
   const [cancelDraftConfirmOpen, setCancelDraftConfirmOpen] = useState(false)
+  const [publishReview, setPublishReview] = useState<(PublicationScope & { ownerId: string }) | null>(null)
   const [copyWeekOpen, setCopyWeekOpen] = useState(false)
   const [copyWeekError, setCopyWeekError] = useState<string | null>(null)
   const [notifyScheduleOpen, setNotifyScheduleOpen] = useState(false)
@@ -3072,9 +3075,13 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     setRemovingShift(shift)
   }
   const publishDraftMutation = useMutation({
-    mutationFn: () => publishScheduleDraft(scheduleQuery.data!.id),
+    retry: false,
+    networkMode: 'always',
+    mutationFn: (input: { scheduleId: string; token: string }) => publishScheduleDraft(input.scheduleId, input.token),
     onSuccess: async (publishedSchedule) => {
+      setPublishReview(null)
       queryClient.setQueryData(schedulerWeekKey(publishedSchedule.week_starts_on), publishedSchedule)
+      syncOpenScheduleWindows(publishedSchedule)
       setBuilderMessage(`Revision ${publishedSchedule.revision} is now live for the full week. Send the schedule notification when employees should be alerted.`)
       updateDraftShiftMutation.reset()
       setShiftEditor(null)
@@ -3087,6 +3094,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     },
     onError: (error) => {
       setBuilderMessage(error instanceof Error ? error.message : 'The schedule draft could not be published.')
+      void queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] })
     },
   })
   const notifyScheduleMutation = useMutation({
@@ -3109,9 +3117,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     },
   })
   const publishEmployeeScheduleMutation = useMutation({
-    mutationFn: (input: { scheduleId: string; employeeId: string; employeeName: string }) =>
-      publishEmployeeScheduleSlice(input.scheduleId, input.employeeId),
+    retry: false,
+    networkMode: 'always',
+    mutationFn: (input: { scheduleId: string; employeeId: string; employeeName: string; token: string }) =>
+      publishEmployeeScheduleSlice(input.scheduleId, input.employeeId, input.token),
     onSuccess: async (updatedSchedule, variables) => {
+      setPublishReview(null)
       queryClient.setQueryData(schedulerWeekKey(updatedSchedule.week_starts_on), updatedSchedule)
       syncOpenScheduleWindows(updatedSchedule)
       setBuilderMessage(`${variables.employeeName}'s schedule is now live. The rest of the week remains in draft.`)
@@ -3127,8 +3138,21 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     },
     onError: (error) => {
       setBuilderMessage(error instanceof Error ? error.message : 'The employee schedule could not be published.')
+      void queryClient.invalidateQueries({ queryKey: ['weekly-schedule', weekKey] })
     },
   })
+  function reviewPublication(person: { id: string; name: string } | null) {
+    const draft = scheduleQuery.data
+    if (!canEditScheduler || !selectionReady || !activeSelectionOwnerId || draft?.status !== 'draft'
+      || draft.week_starts_on !== weekKey || publishDraftMutation.isPending || publishEmployeeScheduleMutation.isPending) return
+    publishEmployeeScheduleMutation.reset()
+    publishDraftMutation.reset()
+    setBuilderMessage(null)
+    setPublishReview({
+      ownerId: activeSelectionOwnerId, scheduleId: draft.id, week: weekKey, revision: draft.revision,
+      employeeId: person?.id ?? null, employeeName: person?.name ?? null,
+    })
+  }
   const copyWeekMutation = useMutation({
     mutationFn: copyScheduleWeekToDraft,
     onSuccess: async (result) => {
@@ -3575,6 +3599,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       setRecheckShiftId(null)
     }
     setBuilderOpen(false)
+    setPublishReview(null)
     setCancelDraftConfirmOpen(false)
     setCopyWeekOpen(false)
     setNotifyScheduleOpen(false)
@@ -3652,6 +3677,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   function jumpToWeek(nextWeekStart: Date) {
     const normalizedWeekStart = startOfWeek(nextWeekStart, { weekStartsOn: 0 })
     const nextWeekKey = format(normalizedWeekStart, 'yyyy-MM-dd')
+    setPublishReview(null)
     setOpenShiftForm(defaultOpenShiftForm(nextWeekKey))
     setOpenShiftEmployeeSearch('')
     setBuilderMessage(null)
@@ -3937,6 +3963,24 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         </p>
       ) : null}
 
+      {canEditScheduler && selectionReady && publishReview && publishReview.week === weekKey
+        && publishReview.ownerId === activeSelectionOwnerId ? (
+        <SchedulePublicationReview
+          scope={publishReview}
+          busy={publishEmployeeScheduleMutation.isPending || publishDraftMutation.isPending}
+          error={publishEmployeeScheduleMutation.error ?? publishDraftMutation.error}
+          onClose={() => setPublishReview(null)}
+          onPublish={(token) => {
+            const { scheduleId, employeeId, employeeName } = publishReview
+            if (employeeId !== null) {
+              publishEmployeeScheduleMutation.mutate({ scheduleId, employeeId, employeeName: employeeName!, token })
+            } else {
+              publishDraftMutation.mutate({ scheduleId, token })
+            }
+          }}
+        />
+      ) : null}
+
       {canEditScheduler && cancelDraftConfirmOpen && scheduleQuery.data?.status === 'draft' ? (
         <ModalDialog
           busy={cancelDraftMutation.isPending}
@@ -4025,11 +4069,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                       <button
                         className="primary-action"
                         disabled={publishEmployeeScheduleMutation.isPending || publishDraftMutation.isPending}
-                        onClick={() => publishEmployeeScheduleMutation.mutate({
-                          scheduleId: scheduleQuery.data!.id,
-                          employeeId: focusedEmployeeId,
-                          employeeName: selectedEmployeeWeekRow.name,
-                        })}
+                        onClick={() => reviewPublication({ id: focusedEmployeeId, name: selectedEmployeeWeekRow.name })}
                         type="button"
                       >
                         {publishEmployeeScheduleMutation.isPending ? 'Publishing employee...' : `Publish ${selectedEmployeeWeekRow.name} only`}
@@ -4038,7 +4078,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     <button
                       className={focusedEmployeeId ? 'secondary-button' : 'primary-action'}
                       disabled={publishDraftMutation.isPending || publishEmployeeScheduleMutation.isPending}
-                      onClick={() => publishDraftMutation.mutate()}
+                      onClick={() => reviewPublication(null)}
                       type="button"
                     >
                       {publishDraftMutation.isPending ? 'Publishing full week...' : 'Publish full week'}

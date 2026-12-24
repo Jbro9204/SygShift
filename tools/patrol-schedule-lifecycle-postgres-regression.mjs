@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { isolatedPostgresRuntime, startIsolatedPostgres, stopIsolatedPostgres } from './isolated-postgres-startup.mjs'
 import { continuityPreservationSql, renderPatrolContinuityRelease } from './patrol-continuity-release.mjs'
 import { testFloatingPatrolScope } from './patrol-floating-scope-postgres.mjs'
+import { testPublicationReview } from './schedule-publication-review-postgres.mjs'
 
 // This runner never loads application configuration or contacts a hosted database.
 assert.equal(process.versions.node, '24.19.0')
@@ -335,6 +336,8 @@ try {
   } else sql(foundation)
   check(sql("select count(*) from pg_trigger where tgname='schedules_reconcile_patrol_continuity'"), '0', 'Foundation alone does not activate publication behavior')
   sql(activation)
+  testPublicationReview({ sql, read, migrationBody, seed, check, rejected, id, context, actor, guard, otherGuard,
+    sourceSchedule, sourceShift, postA, protectedSnapshot, materialize, newShiftFor })
   check(sql("select to_regclass('private.patrol_schedule_continuity') is not null"), 't', 'The continuity ledger installs')
   for (const role of ['anon', 'authenticated', 'service_role']) {
     check(sql(`select has_table_privilege('${role}','private.patrol_schedule_continuity','select,insert,update,delete')`), 'f', 'Continuity ledger remains private')

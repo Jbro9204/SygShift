@@ -141,7 +141,11 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
       <article><span>Published weeks</span><strong>{number(report.schedule.weeks)}</strong><small>{number(report.schedule.shifts)} scheduled shifts</small></article>
       <article><span>Assigned slots</span><strong>{number(report.schedule.assignedSlots)}</strong><small>{number(report.schedule.openShifts)} open</small></article>
       <article className={report.schedule.reviewNeeded ? 'import-metric--attention' : ''}><span>Review needed</span><strong>{number(report.schedule.reviewNeeded)}</strong><small>Schedule items requiring attention</small></article>
-      <article><span>Active employees</span><strong>{number(report.people.active)}</strong><small>{number(report.people.hourly)} hourly · {number(report.people.salary)} salary</small></article>
+      <article><span>Active employees</span><strong>{number(report.people.active)}</strong>
+        <small>{report.people.activeBreakdown && report.people.active === report.people.hourly + report.people.salary + report.people.flex
+          ? `${number(report.people.hourly)} hourly · ${number(report.people.salary)} salary · ${number(report.people.flex)} flex`
+          : 'Active employment breakdown unavailable'}</small>
+      </article>
     </section> : null}
 
     {canViewTimeReports ? <section className="operations-panel reports-attention" aria-labelledby="reports-attention-title">
@@ -155,7 +159,14 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
     {report ? <section className="operations-panel reports-snapshot" aria-labelledby="reports-snapshot-title">
       <div className="reports-section-heading"><div><p className="eyebrow">Operational snapshot</p><h2 id="reports-snapshot-title">Current activity</h2></div><Link className="secondary-button" to="/payroll">Open Payroll</Link></div>
       <div className="reports-snapshot-grid">
-        <article><h3>Employee mix</h3><dl><div><dt>Guards</dt><dd>{number(report.people.guards)}</dd></div><div><dt>Supervisors</dt><dd>{number(report.people.supervisors)}</dd></div><div><dt>Flex</dt><dd>{number(report.people.flex)}</dd></div></dl></article>
+        <article><h3>Active employees by role</h3>{report.people.activeBreakdown ? <>
+          <dl>
+            <div><dt>Guards</dt><dd>{number(report.people.guards)}</dd></div>
+            <div><dt>Supervisors</dt><dd>{number(report.people.supervisors)}</dd></div>
+            <div><dt>Other roles</dt><dd>{number(report.people.active - report.people.guards - report.people.supervisors)}</dd></div>
+          </dl>
+          <small>Excludes training accounts.</small>
+        </> : <p>Active role breakdown unavailable.</p>}</article>
         <article><h3>Sites &amp; Posts</h3><dl><div><dt>Active sites</dt><dd>{number(report.sites.activeSites)}</dd></div><div><dt>Active posts</dt><dd>{number(report.posts.activePosts)}</dd></div><div><dt>Armed openings</dt><dd>{number(report.schedule.armedOpenShifts)}</dd></div></dl></article>
         <article><h3>Action queue</h3><dl><div><dt>Time off</dt><dd>{number(report.requests.timeOffPending)}</dd></div><div><dt>Shift requests</dt><dd>{number(report.requests.shiftPending)}</dd></div><div><dt>Call-offs</dt><dd>{number(report.requests.callOffsOpen)}</dd></div></dl></article>
         <article><h3>Timekeeping posture</h3><dl><div><dt>Time events</dt><dd>{number(report.timekeeping.timeEvents)}</dd></div><div><dt>Corrections</dt><dd>{number(report.timekeeping.pendingCorrections)}</dd></div><div><dt>Notifications failed</dt><dd>{number(report.notifications.failed)}</dd></div></dl></article>

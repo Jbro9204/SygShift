@@ -15,6 +15,7 @@ const dataMocks = vi.hoisted(() => ({
   getTimeOffRequestPage: vi.fn(),
   getSessionContextWithSignal: vi.fn(),
   getTimeOffRequestContext: vi.fn(),
+  submitTimeOffRequestV2: vi.fn(),
   getTimeOffReviewContext: vi.fn(),
   resolveCallOffCoverage: vi.fn(),
   withdrawTimeOff: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock('../data/requests', async (loadOriginal) => {
     getRequestCenter: dataMocks.getRequestCenter,
     getTimeOffRequestPage: dataMocks.getTimeOffRequestPage,
     getTimeOffRequestContext: dataMocks.getTimeOffRequestContext,
+    submitTimeOffRequestV2: dataMocks.submitTimeOffRequestV2,
     getTimeOffReviewContext: dataMocks.getTimeOffReviewContext,
     resolveCallOffCoverage: dataMocks.resolveCallOffCoverage,
     withdrawTimeOff: dataMocks.withdrawTimeOff,
@@ -241,6 +243,7 @@ describe('Requests absence coverage workflow', () => {
       idempotentReplay: false,
     })
     dataMocks.withdrawTimeOff.mockResolvedValue(undefined)
+    dataMocks.submitTimeOffRequestV2.mockReset().mockResolvedValue(timeOffRequestId)
     dataMocks.releaseApprovedLeaveDates.mockReset().mockResolvedValue(undefined)
     dataMocks.cancelApprovedTimeOff.mockReset().mockResolvedValue(undefined)
     dataMocks.endApprovedTimeOffNow.mockReset().mockResolvedValue(undefined)
@@ -707,6 +710,54 @@ describe('Requests absence coverage workflow', () => {
     }
   })
 
+  it('requires a deliberate treatment even after reopening, and submits exactly the selected unpaid type once after a date change', async () => {
+    const user = userEvent.setup()
+    const guard = {
+      employee: { id: managerEmployeeId, name: 'Test McTester', employmentType: 'hourly', timeZone: 'America/Denver' },
+      affectedShifts: [], requestedMinutes: null, allowedTypes: ['sick_time', 'unpaid_time_off'],
+    }
+    dataMocks.getTimeOffRequestContext.mockResolvedValue(guard)
+    renderPage('/time-off?new=time-off')
+    const submit = await screen.findByRole('button', { name: 'Submit Time-Off Request' })
+    expect(submit).toBeDisabled()
+    expect(screen.getByRole('radio', { name: /Sick Time/ })).not.toBeChecked()
+    await user.click(screen.getByRole('radio', { name: /Unpaid Time Off/ }))
+    fireEvent.change(screen.getByLabelText('Last day off'), { target: { value: '2099-02-11' } })
+    fireEvent.change(screen.getByLabelText('First day off'), { target: { value: '2099-02-10' } })
+    await waitFor(() => expect(submit).toBeEnabled())
+    expect(screen.getByText(/Unpaid Time Off · 02\/10\/2099 – 02\/11\/2099 · Unpaid time off/)).toBeVisible()
+    expect(screen.getByRole('radio', { name: /Unpaid Time Off/ })).toBeChecked()
+    const form = submit.closest('form')!
+    fireEvent.submit(form)
+    fireEvent.submit(form)
+    expect(await screen.findByRole('heading', { name: 'Time-off request submitted' })).toBeVisible()
+    expect(dataMocks.submitTimeOffRequestV2).toHaveBeenCalledTimes(1)
+    expect(dataMocks.submitTimeOffRequestV2).toHaveBeenCalledWith(expect.objectContaining({
+      requestType: 'unpaid_time_off', startsOn: '2099-02-10', endsOn: '2099-02-11',
+    }))
+    expect(screen.getByText('Unpaid Time Off')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await user.click(screen.getByRole('button', { name: /New time-off request/i }))
+    expect(await screen.findByRole('button', { name: 'Submit Time-Off Request' })).toBeDisabled()
+  })
+
+  it('never substitutes another treatment after delayed eligibility changes or form submission during refresh', async () => {
+    const user = userEvent.setup()
+    renderPage('/time-off?new=time-off')
+    await user.click(await screen.findByRole('radio', { name: /Paid Vacation/ }))
+    const submit = screen.getByRole('button', { name: 'Submit Time-Off Request' })
+    let finish!: (value: unknown) => void
+    dataMocks.getTimeOffRequestContext.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    fireEvent.change(screen.getByLabelText('Last day off'), { target: { value: '2099-02-11' } })
+    expect(submit).toBeDisabled()
+    fireEvent.submit(submit.closest('form')!)
+    finish({ employee: { id: managerEmployeeId, name: 'Test McTester' }, affectedShifts: [], allowedTypes: ['sick_time', 'unpaid_time_off'] })
+    expect(await screen.findByText(/previous choice is no longer available/)).toBeVisible()
+    expect(submit).toBeDisabled()
+    expect(screen.getByRole('radio', { name: /Sick Time/ })).not.toBeChecked()
+    expect(dataMocks.submitTimeOffRequestV2).not.toHaveBeenCalled()
+  })
+
   it('uses the authoritative DST-aware requested minutes for a spring-forward partial day', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-03-08T05:15:00.000Z'))
@@ -747,6 +798,7 @@ describe('Requests absence coverage workflow', () => {
       renderPage('/time-off')
 
       await user.click(await screen.findByRole('button', { name: /New time-off request/i }))
+      await user.click(await screen.findByRole('radio', { name: /Unpaid Time Off/ }))
       await user.click(await screen.findByRole('checkbox', { name: 'Part of one day' }))
       fireEvent.change(screen.getByLabelText('Start time'), { target: { value: '00:30' } })
       fireEvent.change(screen.getByLabelText('End time'), { target: { value: '04:30' } })

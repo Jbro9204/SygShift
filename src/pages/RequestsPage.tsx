@@ -48,7 +48,7 @@ import {
   type ShiftWorkRequest,
   type TimeOffRequest,
   type TimeOffRequestKind,
-  type TimeOffPageStatus,
+  timeOffPageStatusSchema,
   type UpcomingAssignment,
 } from '../data/requests'
 import { isSupabaseConfigured } from '../lib/supabase'
@@ -481,7 +481,8 @@ function TimeOffWorkspace({
 }) {
   const [searchDraft, setSearchDraft] = useRecoveredSearch('time-off-requests')
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<TimeOffPageStatus>('all')
+  const [savedStatus, setStatus] = useRecoveredSearch('time-off-status')
+  const status = timeOffPageStatusSchema.safeParse(savedStatus).data ?? 'all'
   const [refresh, setRefresh] = useState(0)
   useEffect(() => {
     const timeout = window.setTimeout(() => setSearch(searchDraft.trim().toLowerCase()), 250)
@@ -551,7 +552,8 @@ function TimeOffWorkspace({
       {(
         <section className="time-off-workspace__filters" aria-label="Filter time-off requests">
           <label><span>Search requests</span><div><Search aria-hidden="true" size={18} /><input onChange={(event) => setSearchDraft(event.target.value)} placeholder="Employee, date, type, or reason" type="search" value={searchDraft} /></div></label>
-          <label><span>Status</span><select onChange={(event) => setStatus(event.target.value as TimeOffPageStatus)} value={status}><option value="all">All statuses</option><option value="pending">Pending review</option><option value="approved">Approved</option><option value="declined">Declined</option><option value="withdrawn">Withdrawn</option><option value="canceled">Canceled</option><option value="ended_early">Ended early</option></select></label>
+          <label><span>Status</span><select onChange={(event) => setStatus(event.target.value)} value={status}><option value="all">All statuses</option><option value="pending">Pending review</option><option value="approved">Approved</option><option value="declined">Declined</option><option value="withdrawn">Withdrawn</option><option value="canceled">Canceled</option><option value="ended_early">Ended early</option></select></label>
+          {status !== 'all' || searchDraft ? <button className="secondary-button" onClick={() => { setSearchDraft(''); setStatus('') }} type="button">Clear filters</button> : null}
           <button className="secondary-button" onClick={() => setRefresh((value) => value + 1)} type="button">Refresh requests</button>
         </section>
       )}
@@ -1320,8 +1322,10 @@ export function RequestsPage() {
       )}
 
       {pendingCallOff ? <CallOffConfirmation employeeTimeZone={requestTimeZone} mutation={mutation} onClose={() => setPendingCallOff(null)} pending={pendingCallOff} /> : null}
-      {timeOffOpen && (selectionAccount === accountScope || searchParams.get('new') === 'time-off') ? (
+      {session && timeOffOpen && (selectionAccount === accountScope || searchParams.get('new') === 'time-off') ? (
         <TimeOffRequestModal
+          key={accountScope}
+          employeeId={session.employeeId}
           employeeTimeZone={viewerTimeZone}
           onClose={closeTimeOffRequest}
           onSubmitted={() => { setActionMessage('Time-off request submitted for review.'); setTimeOffRefreshKey((value) => value + 1) }}

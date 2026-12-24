@@ -3,6 +3,7 @@ import { getSupabaseClient } from '../lib/supabase'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
 import type { ContinentalUsTimeZone } from '../lib/usTimeZones'
 import { workforceRoleLabel } from '../lib/workforceRoleAssignment'
+import { activeCredentialRenewalCount, credentialNeedsVerification } from '../lib/licensingWorklist'
 
 const appRoleSchema = z.enum(['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin'])
 const employmentTypeSchema = z.enum(['hourly', 'salary', 'flex'])
@@ -458,7 +459,7 @@ function filteredLicensingCenter(center: LicensingCenter, removedEmployeeIds: st
     records,
     removedCredentials,
     summary: {
-      awaitingReview: workingRecords.filter((record) => record.status === 'Under Review').length,
+      awaitingReview: workingRecords.filter(credentialNeedsVerification).length,
       expired: workingRecords.filter((record) => record.statusLabel === 'Expired').length,
       expiring30: daysRemaining(0, 30),
       expiring60: daysRemaining(31, 60),
@@ -467,7 +468,7 @@ function filteredLicensingCenter(center: LicensingCenter, removedEmployeeIds: st
       ineligibleEmployees: workingEmployees.filter((employee) => employee.workEligibility === 'ineligible').length,
       missingRequired: workingRecords.filter((record) => record.statusLabel === 'Missing Required Credential').length,
       rejected: workingRecords.filter((record) => record.status === 'Rejected').length,
-      renewalsInProgress: workingRecords.filter((record) => record.status === 'Renewal In Progress' || record.status === 'Renewal Submitted').length,
+      renewalsInProgress: activeCredentialRenewalCount(workingRecords),
     },
   }
 }

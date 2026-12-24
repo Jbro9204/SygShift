@@ -26,6 +26,7 @@ import {
   getPayrollExportHistory,
   getPayrollRules,
   getTimekeepingReview,
+  getTrainingPayrollPreview,
   payrollCategoryAllocation,
   payrollCategoryLabel,
   payrollHours,
@@ -101,6 +102,31 @@ function payrollWorkspaceSection(pathname: string): PayrollWorkspaceSection {
 
 function validDateKey(value: string | null): value is string {
   return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value))
+}
+
+function TrainingPreview({ fromDate, throughDate }: Pick<TimePeriod, 'fromDate' | 'throughDate'>) {
+  const [open, setOpen] = useState(false)
+  const result = useQuery({
+    enabled: open,
+    queryKey: ['payroll-training-preview', fromDate, throughDate],
+    queryFn: () => getTrainingPayrollPreview({ fromDate, throughDate }),
+    retry: false,
+    gcTime: 0,
+  })
+  return (
+    <section className="time-card">
+      <TimeButton variant="secondary" onClick={() => setOpen(!open)}>{open ? 'Hide test preview' : 'Preview test accounts'}</TimeButton>
+      {open && <div role="status">
+        <p>Test accounts only · {formatPeriod({ fromDate, throughDate })}. Excluded from official totals and exports.</p>
+        {result.isError ? <TimeButton variant="secondary" onClick={() => void result.refetch()}>Test preview unavailable · Retry</TimeButton>
+          : result.isPending ? 'Loading test hours…'
+          : !result.data.rows.length ? 'No test time for this period.'
+          : summarizePayrollRowsByEmployee(result.data.rows).map(person => (
+            <p key={person.employeeId}>{person.employeeName} · {payrollHours(person.paidMinutes)} paid hours · {payrollHours(person.overtimeMinutes)} overtime hours</p>
+          ))}
+      </div>}
+    </section>
+  )
 }
 
 function PayrollWorkspaceNavigation({
@@ -1332,6 +1358,7 @@ export function TimePayrollPage() {
         title={workspaceHeading[activeSection].title}
       />
       <PayrollWorkspaceNavigation activeSection={activeSection} search={workspaceSearch} showRules={rulesAllowed} />
+      {exportAllowed && activeSection === 'export' && <TrainingPreview key={workspaceSearch} fromDate={fromDate} throughDate={throughDate} />}
       {timecardReceipt ? <div className="inline-success" role="status">{timecardReceipt}</div> : null}
 
       {rulesQuery.isError ? (

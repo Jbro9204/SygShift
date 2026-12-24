@@ -154,8 +154,20 @@ function lookup(name: string, args: Record<string,any> = {}) {
         throw new Error('Incorrect assignment')
       staffed = true
       return staffedDraft()
-    case 'publish_employee_schedule_slice':
-      if (!staffed || args.target_schedule_id !== draft.id || args.target_employee_id !== people[0].id)
+    case 'get_schedule_publish_impact_v1': {
+      if (args.target_schedule_id !== draft.id) throw new Error('Incorrect publication target')
+      const personal = args.target_employee_id !== null
+      if (personal && args.target_employee_id !== people[0].id) throw new Error('Incorrect employee')
+      return {scheduleId:draft.id,employeeId:args.target_employee_id,revision:draft.revision,week,token:(personal?'a':'b').repeat(64),
+        affected:personal?1:0,unchanged:26,added:personal?1:0,removed:0,changed:0,reviews:personal?1:0,prepared:personal?0:1,
+        people:personal?[{name:'Test McTester',before:0,after:1,review:true}]:[]}
+    }
+    case 'publish_schedule_draft_v2':
+      if (args.target_schedule_id !== draft.id || args.review_token !== 'b'.repeat(64))
+        throw new Error('Incorrect full publication')
+      return {...draft,status:'published',published_at:asOf}
+    case 'publish_employee_schedule_slice_v2':
+      if (!staffed || args.target_schedule_id !== draft.id || args.target_employee_id !== people[0].id || args.review_token !== 'a'.repeat(64))
         throw new Error('Incorrect scoped publication')
       return staffedDraft()
     case 'save_scheduler_coverage_v1':
@@ -178,7 +190,13 @@ function lookup(name: string, args: Record<string,any> = {}) {
 const channel = {on:()=>channel,subscribe:()=>channel}
 export const getSupabaseClient = () => ({
   rpc: (name:string, args:Record<string,any>) => {
-    const call = Promise.resolve().then(()=>({data:lookup(name,args), error:null,status:200}))
+    const call = Promise.resolve().then(()=>{
+      if (name === 'publish_employee_schedule_slice_v2' && sessionStorage.getItem('publication-timeout')) {
+        history.push(name)
+        return {data:null,error:{code:'57014',message:'canceling statement due to statement timeout'},status:500}
+      }
+      return {data:lookup(name,args), error:null,status:200}
+    })
     return Object.assign(call,{abortSignal:()=>call})
   },
   channel:()=>channel, removeChannel:()=>undefined,

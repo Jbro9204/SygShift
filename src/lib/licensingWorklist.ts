@@ -46,12 +46,19 @@ export function groupLicensingRecordsByEmployee<
   ))
 }
 
+export function credentialHasActiveRenewal(credential: { renewalStatus: string | null }): boolean {
+  return credential.renewalStatus === 'started'
+    || credential.renewalStatus === 'submitted'
+    || credential.renewalStatus === 'awaiting_issuing_authority'
+}
+
+export function credentialNeedsVerification(credential: { renewalStatus: string | null; status: string }): boolean {
+  // Renewal progress is an authority workflow, not an uploaded document.
+  return !credentialHasActiveRenewal(credential) && ['under review', 'pending'].includes(credential.status.trim().toLowerCase())
+}
+
 export function activeCredentialRenewalCount(
   credentials: Array<{ renewalStatus: string | null }>,
 ): number {
-  return credentials.filter((credential) => (
-    credential.renewalStatus !== null
-      && credential.renewalStatus !== 'not_started'
-      && credential.renewalStatus !== 'completed'
-  )).length
+  return credentials.filter(credentialHasActiveRenewal).length
 }

@@ -11701,8 +11701,15 @@ a.home-metric-card:focus-visible {
   cursor: pointer;
 }
 
-.time-off-type-card:hover,
-.time-off-type-card:focus-within,
+.time-off-type-card:hover {
+  border-color: #bd7c18;
+}
+
+.time-off-type-card:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
 .time-off-type-card--selected {
   border-color: #bd7c18;
   background: light-dark(#fff8e9, #342817);

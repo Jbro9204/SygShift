@@ -1,3 +1,5 @@
+import { consumeWorkspaceLogout, signalWorkspaceLogout } from "./workspaceLogout"
+
 // An origin-local logout barrier, never a credential or a grant of access.
 // A new explicit login can open it; silent refresh and visibility events cannot.
 // Keep the generation after login so a late response from an old tab is stale.
@@ -6,6 +8,8 @@ let fallback: string | null = null
 let localLogin: string | null = null
 
 export function signOutStamp(): string | null {
+  const remote = consumeWorkspaceLogout()
+  if (remote) writeStamp("out:" + remote)
   try { return fallback ?? localStorage.getItem(key) } catch { return fallback }
 }
 
@@ -23,6 +27,7 @@ function writeStamp(value: string) {
 }
 
 export function beginBrowserSignOut() {
+  signalWorkspaceLogout()
   writeStamp('out:' + (globalThis.crypto?.randomUUID?.() ?? Date.now()))
 }
 
@@ -50,7 +55,17 @@ export function watchBrowserSignOut(invalidate: () => void) {
   }
   window.addEventListener('storage', onStorage)
   window.addEventListener('pageshow', check)
+  window.addEventListener("focus", check)
+  document.addEventListener("visibilitychange", check)
+  // A second window may be visible without regaining focus. Don't repeat
+  // cleanup once this origin has observed the other app's logout.
+  const timer = window.setInterval(() => {
+    if (observed !== signOutStamp()) check()
+  }, 5000)
   return () => {
+    window.clearInterval(timer)
+    window.removeEventListener("focus", check)
+    document.removeEventListener("visibilitychange", check)
     window.removeEventListener('storage', onStorage)
     window.removeEventListener('pageshow', check)
   }

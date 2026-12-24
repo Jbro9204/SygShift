@@ -90,7 +90,7 @@ export function HrisDocumentsPage() {
     queryFn: () => getHrDocumentWorkspace(filters),
     queryKey: ['hr-documents', filters],
   })
-  const workspace = workspaceQuery.data
+  const workspace = workspaceQuery.isError ? undefined : workspaceQuery.data
   const ordinaryRecords = workspace?.documents.filter(isOrdinaryDocumentRecord) ?? []
   const focusedEmployee = workspace?.employees.find((employee) => employee.id === filters.employeeId)
   const focusedEmployeeName = focusedEmployee?.legalName
@@ -208,6 +208,10 @@ export function HrisDocumentsPage() {
       {workspaceQuery.isError ? (
         <DataStatePanel icon={AlertTriangle} tone="error" title="Document inventory unavailable">
           <p>{workspaceQuery.error instanceof Error ? workspaceQuery.error.message : 'The document workspace could not be loaded.'}</p>
+          <button className="secondary-button" type="button" onClick={() => {
+            void workspaceQuery.refetch()
+            if (!filters.employeeId) void queryClient.refetchQueries({ queryKey: ['document-studio'], type: 'active' })
+          }}>Retry document access</button>
         </DataStatePanel>
       ) : null}
 

@@ -47,6 +47,7 @@ const operationsReportSchema = z.object({
     salary: z.number().int().nonnegative(),
     hourly: z.number().int().nonnegative(),
     flex: z.number().int().nonnegative().default(0),
+    activeBreakdown: z.boolean().default(false),
   }),
   schedule: z.object({
     weeks: z.number().int().nonnegative(),

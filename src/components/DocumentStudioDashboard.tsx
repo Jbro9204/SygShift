@@ -35,7 +35,13 @@ export function DocumentStudioDashboard({ documents, onFileEmployeeDocument, onU
   const query = useQuery({ queryFn: () => getDocumentStudioWorkspace(), queryKey: ['document-studio'] })
   const refresh = () => client.invalidateQueries({ queryKey: ['document-studio'] })
   if (query.isPending) return <DataStatePanel icon={FileStack} title="Loading Document Center"><p>Opening document tools and recent activity.</p></DataStatePanel>
-  if (query.isError) return <DataStatePanel icon={AlertTriangle} tone="error" title="Document Center unavailable"><p>{query.error instanceof Error ? query.error.message : 'The workspace could not be loaded.'}</p></DataStatePanel>
+  if (query.isError) return <DataStatePanel icon={AlertTriangle} tone="error" title="Document Center unavailable">
+    <p>{query.error instanceof Error ? query.error.message : 'The workspace could not be loaded.'}</p>
+    <button className="secondary-button" type="button" onClick={() => {
+      void query.refetch()
+      void client.refetchQueries({ queryKey: ['hr-documents'], type: 'active' })
+    }}>Retry Document Center</button>
+  </DataStatePanel>
   const data = query.data
   const managementView: ManagementView = (
     (requestedManagementView === 'templates' && data.permissions.canManageTemplates)

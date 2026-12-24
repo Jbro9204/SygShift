@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeCredentialRenewalCount, groupLicensingRecordsByEmployee } from './licensingWorklist'
+import { activeCredentialRenewalCount, credentialNeedsVerification, groupLicensingRecordsByEmployee } from './licensingWorklist'
 
 describe('licensing worklist grouping', () => {
   it('shows each employee once while preserving every matching credential record', () => {
@@ -26,7 +26,16 @@ describe('licensing worklist grouping', () => {
       { renewalStatus: 'started' },
       { renewalStatus: 'awaiting_issuing_authority' },
       { renewalStatus: 'completed' },
+      { renewalStatus: 'approved' },
+      { renewalStatus: 'rejected' },
       { renewalStatus: null },
     ])).toBe(2)
+  })
+
+  it('keeps started, submitted and issuing-authority renewals out of the credential verification count', () => {
+    const records = ['started', 'submitted', 'awaiting_issuing_authority', 'not_started', null]
+      .map(renewalStatus => ({ status: 'Under Review', renewalStatus }))
+    expect(activeCredentialRenewalCount(records)).toBe(3)
+    expect(records.filter(credentialNeedsVerification)).toEqual(records.slice(3))
   })
 })

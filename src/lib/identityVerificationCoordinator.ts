@@ -321,6 +321,15 @@ export function isIdentityVerificationRequiredCode(value: unknown): boolean {
   return code === 'recent_document_mfa_required' || code.endsWith('_mfa_required')
 }
 
+// Protected calls have already asked for verification (and retried after success).
+// A generic query retry would immediately reopen the very challenge the user dismissed.
+export function retryWorkspaceRead(failureCount: number, error: unknown): boolean {
+  if (failureCount >= 1) return false
+  if (!error || typeof error !== 'object') return true
+  if ('code' in error && isIdentityVerificationRequiredCode(error.code)) return false
+  return !(error instanceof IdentityVerificationContextChangedError)
+}
+
 export async function responseRequiresIdentityVerification(response: Response): Promise<boolean> {
   if (response.status !== 403) return false
   const payload = await response.clone().json().catch(() => null) as { error?: unknown } | null

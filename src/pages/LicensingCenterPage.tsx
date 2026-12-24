@@ -56,7 +56,7 @@ import {
 } from '../data/licensing'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
-import { activeCredentialRenewalCount } from '../lib/licensingWorklist'
+import { activeCredentialRenewalCount, credentialHasActiveRenewal, credentialNeedsVerification } from '../lib/licensingWorklist'
 import { continentalUsTimeZones, type ContinentalUsTimeZone } from '../lib/usTimeZones'
 
 type SummaryFilter =
@@ -169,10 +169,6 @@ function credentialIsMissing(credential: LicensingCredential): boolean {
   return credential.required && !credential.credentialId
 }
 
-function credentialIsAwaitingReview(credential: LicensingCredential): boolean {
-  return normalized(credential.status).includes('review') || credential.status === 'Pending'
-}
-
 function credentialIsRejected(credential: LicensingCredential): boolean {
   return normalized(credential.status).includes('reject') || Boolean(credential.rejectionReason)
 }
@@ -181,10 +177,6 @@ function credentialIsExpired(credential: LicensingCredential): boolean {
   return credential.statusLabel === 'Expired'
     || credential.status === 'Expired'
     || (typeof credential.daysRemaining === 'number' && credential.daysRemaining < 0)
-}
-
-function credentialHasActiveRenewal(credential: LicensingCredential): boolean {
-  return credential.renewalStatus !== 'not_started' && credential.renewalStatus !== 'completed'
 }
 
 function credentialNeedsAction(credential: LicensingCredential): boolean {
@@ -208,7 +200,7 @@ function employeeMatchesStatus(employee: LicensingEmployee, filter: StatusFilter
   if (filter === 'all') return true
   if (filter === 'needsAction') return employee.overallCompliance === 'red' || employee.credentials.some(credentialNeedsAction)
   if (filter === 'missing') return employee.credentials.some(credentialIsMissing)
-  if (filter === 'awaitingReview') return employee.credentials.some(credentialIsAwaitingReview)
+  if (filter === 'awaitingReview') return employee.credentials.some(credentialNeedsVerification)
   if (filter === 'verified') return employee.overallCompliance === 'green'
   if (filter === 'expiring') return employee.credentials.some((credential) => (
     typeof credential.daysRemaining === 'number' && credential.daysRemaining >= 0 && credential.daysRemaining <= 90
@@ -1425,6 +1417,7 @@ function LicensingManagementCenter() {
   const needsActionCount = workingEmployees.filter((employee) => employeeMatchesSummary(employee, 'needsAction')).length
   const dueSoonCount = workingEmployees.filter((employee) => employeeMatchesSummary(employee, 'dueSoon')).length
   const awaitingReviewCount = workingEmployees.filter((employee) => employeeMatchesSummary(employee, 'awaitingReview')).length
+  const renewalEmployees = workingEmployees.filter((employee) => employeeMatchesStatus(employee, 'renewal')).length
   const filtersAreActive = summaryFilter !== 'all'
     || search.trim() !== ''
     || statusFilter !== 'all'
@@ -1492,12 +1485,21 @@ function LicensingManagementCenter() {
       </section>
 
       <LicensingSubmissionReviewQueue />
+      <div className="licensing-toolbar__footer">
+        <p>Renewals track work with the issuing authority. Only employee uploads appear in the submission queue.</p>
+        <button type="button" className="secondary-button" aria-pressed={statusFilter === 'renewal'} onClick={() => {
+          clearFilters()
+          if (statusFilter !== 'renewal') setStatusFilter('renewal')
+        }}>
+          {statusFilter === 'renewal' ? 'Show all active employees' : `Renewals in progress · ${renewalEmployees} active employee${renewalEmployees === 1 ? '' : 's'}`}
+        </button>
+      </div>
 
       <section className="licensing-priority-grid" aria-label="Priority licensing work">
         {([
           { count: needsActionCount, helper: 'Expired, missing, rejected, or ineligible', key: 'needsAction' as const, label: 'Needs action', tone: 'red' as const },
           { count: dueSoonCount, helper: 'Credential expires within 30 days', key: 'dueSoon' as const, label: 'Due soon', tone: 'yellow' as const },
-          { count: awaitingReviewCount, helper: 'Submitted credential needs review', key: 'awaitingReview' as const, label: 'Awaiting review', tone: 'yellow' as const },
+          { count: awaitingReviewCount, helper: 'Active employees with pending credential records', key: 'awaitingReview' as const, label: 'Credential verification', tone: 'yellow' as const },
         ]).map((card) => (
           <button
             className={[
@@ -1506,7 +1508,7 @@ function LicensingManagementCenter() {
               summaryFilter === card.key ? 'is-active' : '',
             ].filter(Boolean).join(' ')}
             key={card.key}
-            onClick={() => setSummaryFilter(summaryFilter === card.key ? 'all' : card.key)}
+            onClick={() => { clearFilters(); setSummaryFilter(summaryFilter === card.key ? 'all' : card.key) }}
             type="button"
           >
             <span className="licensing-priority-card__icon">{card.tone === 'red' ? <AlertTriangle aria-hidden="true" size={20} /> : <BellRing aria-hidden="true" size={20} />}</span>
@@ -1527,7 +1529,7 @@ function LicensingManagementCenter() {
           <article><span>Expiring in 90 days</span><strong>{center.summary.expiring90}</strong></article>
           <article><span>Expiring in 60 days</span><strong>{center.summary.expiring60}</strong></article>
           <article><span>Expiring in 30 days</span><strong>{center.summary.expiring30}</strong></article>
-          <article><span>Renewals in progress</span><strong>{center.summary.renewalsInProgress}</strong></article>
+          <article><span>Individual credentials in renewal</span><strong>{center.summary.renewalsInProgress}</strong></article>
           <article><span>Rejected</span><strong>{center.summary.rejected}</strong></article>
         </div>
       </details>

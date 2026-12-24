@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { HrisDocumentsPage } from '../pages/HrisDocumentsPage'
 import { IdentityVerificationHost } from './IdentityVerificationHost'
-import { cancelIdentityVerification } from '../lib/identityVerificationCoordinator'
+import { cancelIdentityVerification, retryWorkspaceRead } from '../lib/identityVerificationCoordinator'
 
 const verification = vi.hoisted(() => ({ fresh: false }))
 vi.mock('../lib/supabase', () => {
@@ -25,6 +25,36 @@ vi.mock('../data/securityKeys', () => ({
 afterEach(() => { cancelIdentityVerification(); vi.unstubAllGlobals() })
 
 describe('Document Studio identity recovery', () => {
+  it('stops both protected reads on cancellation and requires an explicit, verified retry', async () => {
+    verification.fresh = false
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const denied = vi.fn(async () => Response.json({ error: 'recent_document_mfa_required' }, { status: 403 }))
+    vi.stubGlobal('fetch', denied)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: retryWorkspaceRead, retryDelay: 0 } } })
+    render(<QueryClientProvider client={client}><MemoryRouter><IdentityVerificationHost /><HrisDocumentsPage /></MemoryRouter></QueryClientProvider>)
+    await screen.findByRole('button', { name: 'Not now' })
+    await waitFor(() => expect(denied).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    const retry = await screen.findByRole('button', { name: 'Retry document access' })
+    expect(await screen.findByRole('button', { name: 'Retry Document Center' })).toBeVisible()
+    expect(screen.queryByText('Loading documents')).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(denied).toHaveBeenCalledTimes(2)
+    fireEvent.click(retry)
+    await screen.findByRole('dialog', { name: 'Verify your identity' })
+    expect(denied).toHaveBeenCalledTimes(4)
+    fireEvent.click(await screen.findByRole('button', { name: 'Not now' }))
+    await screen.findByRole('button', { name: 'Retry document access' })
+    client.clear()
+  })
+
+  it('retains one retry for transient failures but never retries a verification refusal', () => {
+    expect(retryWorkspaceRead(0, new Error('Offline'))).toBe(true)
+    expect(retryWorkspaceRead(1, new Error('Offline'))).toBe(false)
+    expect(retryWorkspaceRead(0, { code: 'recent_hr_mfa_required' })).toBe(false)
+  })
+
   it('opens one real verification modal for both protected reads, then loads both real workspaces', async () => {
     verification.fresh = false
     HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) { this.open = true })

@@ -16,6 +16,10 @@ const ticketListSchema = z.object({
   status: z.enum(['new', 'assigned', 'in_progress', 'waiting_on_employee', 'resolved', 'closed', 'reopened']).transform((status) => status === 'closed' ? 'resolved' as const : status),
   priority: z.enum(['low', 'normal', 'high', 'urgent']), confidential: z.boolean(),
   submittedBy: personSchema, assignedTo: personSchema.nullable(), createdAt: z.string(), updatedAt: z.string(),
+  responseTarget: z.object({
+    dueAt: z.string().datetime({ offset: true }),
+    state: z.enum(['answered', 'pending', 'overdue']),
+  }).nullish(),
 })
 const messageSchema = z.object({
   id: z.number(), body: z.string(), visibility: z.enum(['public', 'internal']), createdAt: z.string(), author: personSchema,
