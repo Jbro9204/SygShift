@@ -31,7 +31,9 @@ import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canManageTime, canResolveTimeExceptions, canViewTeamTime } from './timePermissions'
-import { workedTimePayrollReview } from './timePayroll'
+import { punchConflictGuidance, punchConflictLabel, workedTimePayrollReview } from './timePayroll'
+import { hasPunchConflict } from './payrollEvidence'
+import { reviewPunchEvidence } from './exceptionPunchFocus'
 import { payrollOccurrenceMinutes } from './payrollAllocations'
 import { reviewPath, useReviewScope } from './reviewScope'
 import { TimeReviewQueueNavigation } from './TimeReviewQueueNavigation'
@@ -51,7 +53,7 @@ type ExceptionSort = 'priority' | 'date' | 'employee'
 
 const exceptionCopy: Record<PayrollException | 'pending_correction', { label: string; help: string }> = {
   invalid_sequence: {
-    help: 'Punch order does not make payroll sense. Review the employee events and correct or void the bad punch.',
+    help: 'This issue cannot be dismissed or approved. Correct the punch records before locking payroll.',
     label: 'Invalid sequence',
   },
   missing_clock_in: {
@@ -118,7 +120,8 @@ const timeReviewRefreshKeys = [
 
 function reviewSnapshot(row: TimekeepingReviewRow) {
   return JSON.stringify([row.employeeId, row.operationalDate, row.shiftId, row.payrollOccurrenceKey,
-    row.reviewStatus, row.paidMinutes, row.exceptionCodes, row.exceptionDetails, row.eventTimeline])
+    row.reviewStatus, row.paidMinutes, row.exceptionCodes, row.exceptionDetails, row.eventTimeline,
+    row.punchConflictReasons, row.punchConflictEventIds])
 }
 
 function segmentTotalsAgree(row: TimekeepingReviewRow) {
@@ -301,6 +304,7 @@ export function TimeExceptionsPage() {
         row.username,
         row.operationalDate,
         rowLocation(row),
+        ...(hasPunchConflict(row) ? [punchConflictLabel(row)] : []),
         ...row.exceptionCodes.map((code) => exceptionCopy[code].label),
       ].some((value) => value.toLocaleLowerCase().includes(normalizedSearch)))
       .sort((left, right) => {
@@ -369,10 +373,7 @@ export function TimeExceptionsPage() {
       shiftId: row.shiftId,
       requestId: Date.now(),
       throughDate: row.operationalDate,
-      eventIds: row.eventTimeline.map((event) => event.id),
-      scheduledStartsAt: row.scheduledStartsAt,
-      scheduledEndsAt: row.scheduledEndsAt,
-      exceptionCodes: row.exceptionCodes,
+      ...reviewPunchEvidence(row),
     })
   }
 
@@ -556,7 +557,9 @@ export function TimeExceptionsPage() {
                   <div className="time-exception-card__badges">
                     {row.mixedPayrollCategories ? <TimeStatusBadge tone="warning">Mixed payroll categories</TimeStatusBadge> : null}
                     {row.exceptionCodes.map((code) => (
-                      <TimeStatusBadge key={code} tone="warning">{exceptionCopy[code].label}</TimeStatusBadge>
+                      <TimeStatusBadge key={code} tone={code === 'invalid_sequence' ? 'danger' : 'warning'}>
+                        {code === 'invalid_sequence' ? punchConflictLabel(row) : exceptionCopy[code].label}
+                      </TimeStatusBadge>
                     ))}
                   </div>
                   {row.payrollNotes.length > 0 ? <p>{row.payrollNotes.join(' ')}</p> : null}
@@ -696,6 +699,11 @@ export function TimeExceptionsPage() {
 
                 <section className="time-exception-review__section">
                   <h3>Punch timeline</h3>
+                  {hasPunchConflict(selectedExceptionRow) ? (
+                    <TimeAlertCard icon={ShieldAlert} title={punchConflictLabel(selectedExceptionRow)} tone="danger">
+                      <p>Payroll blocked. {punchConflictGuidance}</p>
+                    </TimeAlertCard>
+                  ) : null}
                   <div className="time-exception-timeline">
                     {selectedExceptionRow.eventTimeline.map((event) => (
                       <article key={event.id}>
@@ -739,7 +747,7 @@ export function TimeExceptionsPage() {
                           <p>{exceptionCopy[detail.code].help}</p>
                           {detail.reason ? <small>Last decision note: {detail.reason}</small> : null}
                         </div>
-                        {detail.policy === 'reviewable' && resolveAllowed && !pendingResolution ? (
+                        {detail.policy === 'reviewable' && !hasPunchConflict(selectedExceptionRow) && resolveAllowed && !pendingResolution ? (
                           <div className="time-exception-rule__actions">
                             <TimeButton onClick={() => setPendingResolution({ action: 'dismissed_false_positive', detail })} variant="secondary">Dismiss false positive</TimeButton>
                             <TimeButton onClick={() => setPendingResolution({ action: 'approved_exception', detail })} variant="primary">Approve valid exception</TimeButton>

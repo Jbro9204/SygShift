@@ -5,17 +5,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { DailyAttendanceReviewPage } from './DailyAttendanceReviewPage'
 import { TimeExceptionsPage } from './TimeExceptionsPage'
+import { TimePayrollPage } from './TimePayrollPage'
 
 const api = vi.hoisted(() => ({
-  daily: vi.fn(), review: vi.fn(), resolve: vi.fn(), focus: vi.fn(),
+  daily: vi.fn(), review: vi.fn(), resolve: vi.fn(), focus: vi.fn(), training: vi.fn(), lock: vi.fn(),
 }))
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
 vi.mock('../data/auth', () => ({
-  getSessionContext: async () => ({ permissions: ['time.manage', 'time.resolve_exceptions'] }),
+  getSessionContext: async () => ({ permissions: ['time.manage', 'time.resolve_exceptions', 'time.export_payroll'] }),
 }))
 vi.mock('../data/timekeeping', async (load) => ({
   ...await load<typeof import('../data/timekeeping')>(),
   getPayrollRules: async () => null,
+  getPayrollAccountabilityEvents: async () => [],
+  getPayrollExportHistory: async () => [],
+  getTrainingPayrollPreview: api.training,
+  createPayrollExportBatch: api.lock,
   getDailyAttendanceReview: api.daily,
   getTimekeepingReview: api.review,
   resolveTimekeepingException: api.resolve,
@@ -52,13 +57,36 @@ const shift = {
   discrepancyCodes: ['missing_recorded_time'], scheduledCoverageMinutes: 720, actualPaidMinutes: 0, varianceMinutes: -720,
 }
 
-function mount(path = '/time/review') {
+const overnightDay = '2026-12-20'
+const overnightScope = 'from=2026-12-20&through=2027-01-02'
+const overnightStart = '2026-12-21T01:00:00Z'
+const overnightEnd = '2026-12-21T14:00:00Z'
+const conflictIds = ['prior-night', 'early', 'at-start', 'automatic', 'supervisor']
+const conflict = {
+  ...blocker, employeeName: 'Test McTester', username: 'mctester', shiftId: 'stone-3',
+  operationalDate: overnightDay, locationName: 'Stone Cliff', scheduledStartsAt: overnightStart, scheduledEndsAt: overnightEnd,
+  firstClockIn: null, lastClockOut: overnightEnd, workedSegments: [],
+  grossMinutes: 0, paidMinutes: 0, regularMinutes: 0, overtimeMinutes: 0, breakMinutes: 0,
+  payrollOccurrenceKey: 'stone-3', payrollAssignmentCandidates: [], payrollAssignmentSource: 'scheduled_shift',
+  exceptionDetails: [{ code: 'invalid_sequence', policy: 'hard', status: 'unresolved', fingerprint: 'conflict' }],
+  exceptionCodes: ['invalid_sequence'], punchConflictReasons: ['duplicate_clock_out', 'invalid_sequence'], punchConflictEventIds: conflictIds,
+  eventTimeline: [
+    { id: 'automatic', kind: 'clock_out', effectiveAt: overnightEnd },
+  ],
+}
+const conflictReview = {
+  ...review, fromDate: overnightDay, throughDate: '2027-01-02', serverTimestamp: '2026-12-24T10:00:00Z', rows: [conflict],
+  exceptionResolutionHistory: [],
+}
+
+function mount(path = '/time/review', query = scope) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   render(<QueryClientProvider client={client}>
-    <MemoryRouter initialEntries={[`${path}?${scope}`]}>
+    <MemoryRouter initialEntries={[`${path}?${query}`]}>
       <Routes>
         <Route path="/time/review" element={<TimeExceptionsPage />} />
         <Route path="/time/daily-review" element={<DailyAttendanceReviewPage />} />
+        <Route path="/payroll/*" element={<TimePayrollPage />} />
       </Routes>
     </MemoryRouter>
   </QueryClientProvider>)
@@ -72,9 +100,59 @@ beforeEach(() => {
   api.daily.mockReset().mockResolvedValue({ rows: [shift], graceMinutes: 120 })
   api.resolve.mockReset().mockResolvedValue({})
   api.focus.mockReset()
+  api.training.mockReset().mockResolvedValue(conflictReview)
+  api.lock.mockReset()
 })
 
 describe('Time review continuity', () => {
+  it('shows the punch conflict and requires correction even alongside a reviewable exception', async () => {
+    api.review.mockResolvedValue({ ...conflictReview, rows: [{
+      ...conflict, exceptionCodes: ['invalid_sequence', 'unscheduled'],
+      exceptionDetails: [...conflict.exceptionDetails, { code: 'unscheduled', policy: 'reviewable', status: 'unresolved' }],
+    }] })
+    mount('/time/review', overnightScope + '&show=invalid_sequence')
+    expect(await screen.findByText('Duplicate clock-out')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Review blocker' }))
+    const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText(/Closing an attendance alert/)).toBeVisible()
+    expect(dialog.queryByRole('button', { name: 'Dismiss false positive' })).toBeNull()
+    expect(dialog.queryByRole('button', { name: 'Approve valid exception' })).toBeNull()
+    fireEvent.click(dialog.getByRole('button', { name: 'Correct punches' }))
+    expect(api.focus).toHaveBeenCalledWith(expect.objectContaining({
+      employeeId: conflict.employeeId, fromDate: overnightDay, throughDate: overnightDay,
+      eventIds: ['automatic'], punchConflictEventIds: conflictIds,
+    }))
+    expect(api.resolve).not.toHaveBeenCalled()
+  })
+
+  it('holds official export and opens the conflicting workday from the review queue', async () => {
+    api.review.mockResolvedValue(conflictReview)
+    mount('/payroll/export', overnightScope)
+    fireEvent.change(await screen.findByLabelText('Export note'), { target: { value: 'Synthetic payroll check' } })
+    const lock = screen.getByRole('button', { name: 'Lock official export' })
+    expect(lock).toBeDisabled()
+    fireEvent.click(lock)
+    expect(api.lock).not.toHaveBeenCalled()
+    expect(screen.getByText(/Correct invalid punch sequences/)).toBeVisible()
+    fireEvent.click(screen.getByRole('link', { name: 'Review conflicting punches' }))
+    expect(await screen.findByText('Duplicate clock-out')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Fix blocker' }))
+    expect(api.focus).toHaveBeenCalledWith(expect.objectContaining({
+      employeeId: conflict.employeeId, shiftId: 'stone-3', fromDate: overnightDay, throughDate: overnightDay,
+      scheduledStartsAt: overnightStart, scheduledEndsAt: overnightEnd, punchConflictEventIds: conflictIds, exceptionCodes: ['invalid_sequence'],
+    }))
+  })
+
+  it('keeps McTester conflicts visible only in the read-only test preview when operational payroll is empty', async () => {
+    api.review.mockResolvedValue({ ...conflictReview, rows: [] })
+    mount('/payroll/export', overnightScope)
+    fireEvent.click(await screen.findByRole('button', { name: 'Preview test accounts' }))
+    expect(await screen.findByText('Duplicate clock-out')).toBeVisible()
+    expect(screen.getByText(/Test McTester · 12\/20\/2026/)).toBeVisible()
+    expect(screen.queryByRole('link', { name: 'Review conflicting punches' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Fix blocker' })).toBeNull()
+  })
+
   it('keeps scope and shift through navigation, refresh and successful correction, without labeling inconsistent segments as paid', async () => {
     const client = mount()
     fireEvent.click(await screen.findByRole('button', { name: 'Review blocker' }))

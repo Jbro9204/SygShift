@@ -14,6 +14,38 @@ const later = {
 } as TimeMaintenanceEvent
 
 describe('exception punch targeting', () => {
+  it('targets only McTester’s flagged active punches across revisions, including a clock-in 11 hours early', () => {
+    const employeeId = 'mctester'
+    const scheduledStartsAt = '2026-12-21T01:00:00Z'
+    const scheduledEndsAt = '2026-12-21T14:00:00Z'
+    const punch = (id: string, revision: number, kind: 'clock_in' | 'clock_out', effectiveAt: string): TimeMaintenanceEvent => ({
+      ...overnight, employeeId, id, kind, effectiveAt, shiftId: 'stone-' + revision,
+      occurrenceKey: 'shift:stone-' + revision + ':employee:' + employeeId,
+    })
+    const flagged = [
+      { ...punch('prior-night', 1, 'clock_in', '2026-12-20T01:00:00Z'), operationalDate: '2026-12-19', shiftId: 'patrol' },
+      { ...punch('early', 3, 'clock_in', '2026-12-20T14:00:00Z'), operationalDate: '2026-12-19' },
+      punch('at-start', 14, 'clock_out', scheduledStartsAt),
+      punch('automatic', 3, 'clock_out', scheduledEndsAt),
+      punch('supervisor', 14, 'clock_out', scheduledEndsAt),
+    ]
+    const focus = {
+      employeeId, operationalDate: day, shiftId: 'stone-17', scheduledStartsAt, scheduledEndsAt,
+      exceptionCodes: ['invalid_sequence'], punchConflictEventIds: flagged.map((event) => event.id),
+    }
+    const matches = exceptionPunchCandidates([
+      ...flagged, punch('other', 17, 'clock_in', scheduledStartsAt),
+      { ...flagged[2], employeeId: 'someone-else' },
+      { ...flagged[2], voided: true },
+      { ...flagged[2], operationalDate: '2026-12-18', shiftId: 'patrol' },
+      { ...flagged[2], id: 'voided-patrol', operationalDate: '2026-12-19', shiftId: 'patrol', voided: true },
+    ], focus)
+    expect(matches).toEqual(flagged)
+    expect(exceptionPunchCandidates(flagged, { ...focus, punchConflictEventIds: undefined })).toEqual([])
+    expect(needsExceptionPunchPicker(focus, matches, 2)).toBe(true)
+    expect(exactExceptionPunch(focus, [matches[0]])).toBeNull()
+  })
+
   it('keeps only the overnight assignment punches inside the scheduled window', () => {
     const matches = exceptionPunchCandidates([overnight, later], {
       employeeId, operationalDate: day, shiftId: 'shift-night',

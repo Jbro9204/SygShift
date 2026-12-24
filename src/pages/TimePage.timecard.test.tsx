@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { TimeMaintenanceWorkbench } from './TimePage'
+import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from './TimePage'
 
 const mocks = vi.hoisted(() => ({
   add: vi.fn(), correct: vi.fn(), move: vi.fn(), restore: vi.fn(), saved: vi.fn(),
@@ -50,7 +50,7 @@ vi.mock('../data/timekeeping', async (original) => ({
   restoreTimecardPunch: mocks.restore,
 }))
 
-function mount(locked = true, focusRequest: { shiftId?: string | null; eventIds?: string[]; scheduledStartsAt?: string | null; scheduledEndsAt?: string | null; exceptionCodes?: string[] } | null = locked ? { shiftId: shift.shiftId } : null) {
+function mount(locked = true, focusRequest: Partial<TimeMaintenanceFocusRequest> | null = locked ? { shiftId: shift.shiftId } : null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const invalidate = vi.spyOn(client, 'invalidateQueries')
   render(<QueryClientProvider client={client}><MemoryRouter>
@@ -234,6 +234,27 @@ describe('Supervisor timecard workflows', () => {
     expect(screen.queryByRole('dialog', { name: 'Correct punch' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /Choose punch start/ }))
     expect(await screen.findByRole('dialog', { name: 'Correct punch' })).toBeInTheDocument()
+  })
+
+  it('distinguishes two identical clock-out times by source and correction status before selecting a punch', async () => {
+    mocks.events = [start, end, { ...start, id: 'prior', operationalDate: '2026-10-30' }, { ...end, id: 'void', voided: true }, {
+      ...end, shiftId: 'south', occurrenceKey: 'shift:south:employee:alpha', id: 'corrected-out',
+      source: 'supervisor', recordedAt: shift.startsAt, latestAction: 'time_adjust',
+    }]
+    const { client } = mount(true, {
+      shiftId: 'latest-revision', punchConflictEventIds: ['prior', 'start', 'end', 'corrected-out'], exceptionCodes: ['invalid_sequence'],
+    })
+    const chooser = within(await screen.findByRole('group', { name: 'Choose the punch or assignment to correct' }))
+    expect(client.getQueryData(['time-maintenance', '2026-10-30', '2026-11-01', employeeId])).toBeDefined()
+    expect(chooser.getByRole('button', { name: /Workday 10\/30\/2026.*Choose punch prior/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add time event' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Restore punch' })).toBeNull()
+    expect(chooser.getByRole('button', { name: /Employee.*Choose punch start/ })).toBeVisible()
+    expect(chooser.getByRole('button', { name: /Automatic \/ system.*Choose punch end/ })).toBeVisible()
+    fireEvent.click(chooser.getByRole('button', { name: /Supervisor · Corrected.*Choose punch corrected-out/ }))
+    expect(await screen.findByRole('dialog', { name: 'Correct punch' })).toBeVisible()
+    expect(mocks.add).not.toHaveBeenCalled()
+    expect(mocks.correct).not.toHaveBeenCalled()
   })
 
   it('requires confirmation and restores only the voided event on its original assignment', async () => {

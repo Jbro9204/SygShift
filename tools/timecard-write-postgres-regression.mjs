@@ -8,6 +8,7 @@ import { isolatedPostgresRuntime, startIsolatedPostgres, stopIsolatedPostgres } 
 
 import { correctionPermissionMigration, sourceFunction, timeCorrectionPermissionFixture } from './time-correction-permission-fixture.mjs'
 import { reconciliationSql } from './timecard-reconciliation-fixture.mjs'
+import { payrollPunchSql } from './payroll-punch-fixture.mjs'
 
 // No connection input: create a private disposable PostgreSQL cluster on loopback.
 assert.equal(process.argv.length, 2)
@@ -97,14 +98,22 @@ begin
     if pg_get_functiondef(f) is distinct from original then raise exception 'Fixture definition changed: %',f; end if;
   end loop;
 end $fixture_defaults$;`
-const rehearsal = [
+const base = [
   'begin;',fixture.schema.replace("'active','inactive'", "'active','inactive','leave'").replace("'web','supervisor'", "'web','supervisor','system'"),
-  fixture.functions,fixture.protection,schema, ...definitions,canonicalFixture,body(correctionPermissionMigration),seed,
-  body('20261223174114_timecard_write_integrity.sql'),body('20261223183121_timecard_boundary_integrity.sql'),scenarios,reconciliationSql(root),
+  fixture.functions,fixture.protection,
+]
+const install = [...definitions,canonicalFixture,body(correctionPermissionMigration)]
+const guards = [body('20261223174114_timecard_write_integrity.sql'),body('20261223183121_timecard_boundary_integrity.sql')]
+const rehearsal = [
+  ...base,schema,...install,seed,...guards,scenarios,reconciliationSql(root),
   sourceFunction(root,attendance,'private.attendance_exception_has_current_required_assignment'),
   read(join(root,'supabase/tests/timecard_automation_integrity.sql')),'rollback;',
 ].join('\n')
 assert.deepEqual(boundaries(rehearsal), ['begin;', 'rollback;'])
+const payroll = [
+  ...base, payrollPunchSql({ root, schema, seed, install, guards, migration, between, body }), 'rollback;',
+].join('\n')
+assert.deepEqual(boundaries(payroll), ['begin;', 'rollback;'])
 
 const directory = mkdtempSync(join(tmpdir(), 'sygshift-timecard-write-'))
 const data = join(directory, 'data')
@@ -139,6 +148,7 @@ try {
     .replace('-- Install account boundary here.', () => body('20261224132602_isolate_training_activity.sql'))
   assert.deepEqual(boundaries(isolation), ['begin;', 'rollback;'])
   sql(isolation)
+  sql(payroll)
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.time_events') is null and to_regnamespace('private') is null;"), 't')
   console.log('Timecard writes, correction lifecycle, audit, payroll locks and rollback passed in isolated PostgreSQL.')

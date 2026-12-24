@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { fetchWithIdentityVerification, supabaseWithIdentityVerification } from '../lib/identityVerificationCoordinator'
 import { getSupabaseClient } from '../lib/supabase'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
-import { scopedPayrollNotes } from '../time/payrollEvidence'
+import { hasPunchConflict, scopedPayrollNotes } from '../time/payrollEvidence'
 
 const timeEventKindSchema = z.enum(['clock_in', 'break_start', 'break_end', 'clock_out'])
 const timeEventSourceSchema = z.enum(['web', 'mobile_web', 'supervisor', 'import', 'system'])
@@ -295,6 +295,8 @@ const timekeepingReviewRowSchema = z.object({
   exceptionCodes: z.array(payrollExceptionSchema),
   detectedExceptionCodes: z.array(payrollExceptionSchema).optional().default([]),
   exceptionDetails: z.array(timekeepingExceptionDetailSchema).optional().default([]),
+  punchConflictReasons: z.array(z.enum(['duplicate_clock_out', 'duplicate_clock_in', 'overlap', 'invalid_sequence'])).optional(),
+  punchConflictEventIds: z.array(z.string().uuid()).optional(),
   reviewStatus: timekeepingReviewStatusSchema.optional().default('ready'),
   eventTimeline: z.array(timekeepingEventTimelineItemSchema).optional().default([]),
   workedSegments: z.array(timekeepingWorkedSegmentSchema).optional().default([]),
@@ -2107,6 +2109,7 @@ export function payrollExportRows(rows: TimekeepingReviewRow[]): TimekeepingRevi
     Boolean(row.firstClockIn)
     && Boolean(row.lastClockOut)
     && row.payrollReady
+    && !hasPunchConflict(row)
     && row.exceptionCodes.length === 0
     && !row.mixedPayrollCategories
     && row.paidMinutes > 0,

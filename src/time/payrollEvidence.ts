@@ -3,6 +3,13 @@ import { shiftDateKey } from './payrollBoundary'
 
 const reasonFields = ['dailyOvertimeMinutes', 'consecutiveOvertimeMinutes', 'weeklyOvertimeMinutes'] as const
 
+export function hasPunchConflict(row: TimekeepingReviewRow): boolean {
+  return row.exceptionCodes.includes('invalid_sequence')
+    || Boolean(row.punchConflictReasons?.length)
+    || row.detectedExceptionCodes?.includes('invalid_sequence')
+    || Boolean(row.exceptionDetails?.some((detail) => detail.code === 'invalid_sequence' && detail.status === 'unresolved'))
+}
+
 function hasOvertimeDetail(allocation: PayrollWeekAllocation) {
   return reasonFields.every((field) => Number.isSafeInteger(allocation[field]) && allocation[field]! >= 0)
 }

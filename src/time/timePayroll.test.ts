@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PayrollAccountabilityEvent, PayrollRules, TimekeepingReview } from '../data/timekeeping'
-import { parseTimekeepingReview, reviewRowsToPayrollCsv } from '../data/timekeeping'
+import { parseTimekeepingReview, payrollExportRows, reviewRowsToPayrollCsv } from '../data/timekeeping'
 import { buildTimeCommandCenterModel } from './timeCommandCenter'
 import { isPartialPayrollWeek, scopedPayrollNotes } from './payrollEvidence'
 import {
@@ -374,6 +374,29 @@ const sickEvent: PayrollAccountabilityEvent = {
 }
 
 describe('payroll export readiness', () => {
+  it('retains punch conflicts despite a stale ready flag or an apparent active session', () => {
+    const review = parseTimekeepingReview({
+      ...cleanReview,
+      rows: [{
+        ...cleanReview.rows[0], employeeName: 'Test McTester', username: 'mctester',
+        punchConflictReasons: ['duplicate_clock_out'], punchConflictEventIds: ['73000000-0000-4000-8000-000000000008'],
+        reviewStatus: 'dismissed_false_positive',
+      }],
+    })
+    const row = review.rows[0]
+    expect(row.punchConflictEventIds).toEqual(['73000000-0000-4000-8000-000000000008'])
+    expect(workedTimePayrollReview(review)?.rows[0]).toMatchObject({
+      payrollReady: false, reviewStatus: 'unresolved', exceptionCodes: ['invalid_sequence'],
+    })
+    expect(payrollReadinessPercent(review)).toBe(0)
+    expect(payrollLockBlocker(review)).toContain('Correct invalid punch sequences')
+    expect(exportableWorkedTimeRows(review.rows)).toHaveLength(0)
+    expect(payrollExportRows(review.rows)).toHaveLength(0)
+    expect(isActiveInProgressTimeRow({
+      ...row, lastClockOut: null, punchConflictReasons: ['duplicate_clock_in'], exceptionCodes: ['missing_clock_out'],
+    }, new Date('2026-07-12T15:00:00Z'))).toBe(false)
+  })
+
   it('allows clean payroll to be locked', () => {
     expect(payrollLockBlocker(cleanReview)).toBe('')
     expect(payrollReadinessPercent(cleanReview)).toBe(100)

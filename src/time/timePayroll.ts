@@ -4,10 +4,35 @@ import {
   type TimekeepingReview,
   type TimekeepingReviewRow,
 } from '../data/timekeeping'
-import { payrollEvidenceIssue } from './payrollEvidence'
+import { hasPunchConflict, payrollEvidenceIssue } from './payrollEvidence'
 
 export const ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS = 14
 export const SCHEDULED_CLOCK_OUT_GRACE_HOURS = 2
+
+const punchConflictLabels = {
+  duplicate_clock_in: 'Duplicate clock-in',
+  duplicate_clock_out: 'Duplicate clock-out',
+  overlap: 'Possible overlap',
+  invalid_sequence: 'Invalid punch sequence',
+}
+
+export const punchConflictGuidance = 'Verify the actual times and shift links across schedule revisions. Correct or void the wrong punch. Closing an attendance alert does not correct a timecard.'
+
+export function punchConflictLabel(row: TimekeepingReviewRow): string {
+  return row.punchConflictReasons?.filter((reason) => reason !== 'invalid_sequence')
+    .map((reason) => punchConflictLabels[reason]).join(' · ') || punchConflictLabels.invalid_sequence
+}
+
+// A resolved attendance alert or stale ready flag cannot clear a hard punch finding.
+function retainPunchConflict(row: TimekeepingReviewRow): TimekeepingReviewRow {
+  if (!hasPunchConflict(row)) return row
+  return {
+    ...row,
+    payrollReady: false,
+    reviewStatus: 'unresolved',
+    exceptionCodes: row.exceptionCodes.includes('invalid_sequence') ? row.exceptionCodes : [...row.exceptionCodes, 'invalid_sequence'],
+  }
+}
 
 export function isWorkedTimeRow(row: TimekeepingReviewRow): boolean {
   return row.rowKind === 'time_event' && row.employmentType !== 'salary'
@@ -18,6 +43,7 @@ export function isExportableWorkedTimeRow(row: TimekeepingReviewRow): boolean {
     && Boolean(row.firstClockIn)
     && Boolean(row.lastClockOut)
     && row.payrollReady
+    && !hasPunchConflict(row)
     && row.exceptionCodes.length === 0
     && !row.mixedWorkTypes
     && !row.mixedPayrollCategories
@@ -26,6 +52,7 @@ export function isExportableWorkedTimeRow(row: TimekeepingReviewRow): boolean {
 
 export function isActiveInProgressTimeRow(row: TimekeepingReviewRow, now = new Date()): boolean {
   if (!isWorkedTimeRow(row) || !row.firstClockIn || row.lastClockOut) return false
+  if (hasPunchConflict(row)) return false
   if (row.exceptionCodes.some((code) => code !== 'missing_clock_out' && code !== 'zero_paid_minutes')) return false
 
   const startedAt = Date.parse(row.firstClockIn)
@@ -60,6 +87,7 @@ export function workedTimePayrollReview(review: TimekeepingReview | undefined): 
   const serverNow = new Date(review.serverTimestamp)
   const rows = workedTimeRows(review.rows)
     .filter((row) => !isActiveInProgressTimeRow(row, serverNow))
+    .map(retainPunchConflict)
     .map((row) => row.payrollCategory || row.payrollCategoryResolved === false ? row : {
       ...row,
       payrollCategory: 'regular' as const,
@@ -104,6 +132,7 @@ export function payrollLockBlocker(review: TimekeepingReview | undefined): strin
   const workedReview = workedTimePayrollReview(review)
   if (!review || !workedReview) return 'Load the payroll review before locking an export.'
   if (workedReview.summary.rowCount === 0) return 'There are no SygShift clock-in/out time records in this range yet.'
+  if (workedReview.rows.some(hasPunchConflict)) return 'Correct invalid punch sequences before locking payroll. Closing an attendance alert does not correct a timecard.'
   if (workedReview.summary.pendingCorrectionCount > 0) return 'Resolve every pending correction request first.'
   if (workedReview.rows.some((row) => row.mixedWorkTypes)) return 'Resolve every row with conflicting worked-time and training classifications before locking payroll.'
   if (workedReview.rows.some((row) => row.mixedPayrollCategories)) return 'Resolve every row with conflicting Regular, EP, or TRUEP payroll categories before locking payroll.'

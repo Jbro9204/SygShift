@@ -87,13 +87,13 @@ import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { TimeCommandCenterPage } from '../time/TimeCommandCenterPage'
 import { ZonedTimeOccurrenceChoice } from '../time/ZonedDateTimeField'
 import { payrollLockBlocker, workedTimePayrollReview } from '../time/timePayroll'
-import { isPartialPayrollWeek, partialWeekWarning } from '../time/payrollEvidence'
-import { currentPayrollWeek } from '../time/timeRules'
+import { hasPunchConflict, isPartialPayrollWeek, partialWeekWarning } from '../time/payrollEvidence'
+import { currentPayrollWeek, formatUsDateKey } from '../time/timeRules'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from '../time/timekeepingReviewRetry'
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
 import { TimecardChangePreview, TimecardTimeline } from '../time/TimecardTimeline'
 import { missingEndpoint, previewTimecard, resolveDraftInstant, timecardGroups, timecardShiftId } from '../time/timecardPreview'
-import { exactExceptionPunch, exceptionPunchCandidates, needsExceptionPunchPicker } from '../time/exceptionPunchFocus'
+import { exactExceptionPunch, exceptionPunchCandidates, needsExceptionPunchPicker, punchSourceLabel, reviewPunchEvidence } from '../time/exceptionPunchFocus'
 import {
   canExportPayroll as sessionCanExportPayroll,
   canManageTime as sessionCanManageTime,
@@ -264,6 +264,7 @@ export interface TimeMaintenanceFocusRequest {
   throughDate: string
   requestId: number
   eventIds?: string[]
+  punchConflictEventIds?: string[]
   scheduledStartsAt?: string | null
   scheduledEndsAt?: string | null
   exceptionCodes?: string[]
@@ -509,15 +510,19 @@ export function TimeMaintenanceWorkbench({
     retry: shouldRetryTimekeepingReview,
     staleTime: 30_000,
   })
+  const conflictDay = focusRequest?.punchConflictEventIds?.length && focusRequest.employeeId === employeeId
+    ? focusRequest.fromDate : null
+  const maintenanceFrom = conflictDay ? adjacentOperationalDate(conflictDay, -1) : fromDate
+  const maintenanceThrough = conflictDay ? adjacentOperationalDate(conflictDay, 1) : throughDate
   const maintenanceQuery = useQuery({
     enabled: !lockEmployeeFilter || employeeId !== '',
-    queryKey: ['time-maintenance', fromDate, throughDate, employeeId || null],
-    queryFn: () => getTimeMaintenance({ employeeId: employeeId || null, fromDate, throughDate }),
+    queryKey: ['time-maintenance', maintenanceFrom, maintenanceThrough, employeeId || null],
+    queryFn: () => getTimeMaintenance({ employeeId: employeeId || null, fromDate: maintenanceFrom, throughDate: maintenanceThrough }),
     refetchInterval: 30_000,
   })
   const shiftOptionsEmployeeId = selectedEvent?.employeeId ?? (employeeId || null)
   const targetDay = selectedEvent && correctionMode === 'move' ? moveDay : selectedEvent?.operationalDate ?? addOperationalDate
-  const outsideRange = targetDay < fromDate || targetDay > throughDate
+  const outsideRange = targetDay < maintenanceFrom || targetDay > maintenanceThrough
   const targetQuery = useQuery({
     enabled: Boolean(employeeId && targetDay && outsideRange),
     queryKey: ['time-maintenance', targetDay, targetDay, employeeId],
@@ -740,23 +745,24 @@ export function TimeMaintenanceWorkbench({
   const selectedNeedsAttention = (selectedOperationalSummary?.exceptionCount ?? 0) + selectedPendingCorrections
   const selectedHasDifferentPayrollAllocation = (selectedWorkedMinutes ?? 0) !== (selectedPayrollAllocatedMinutes ?? 0)
     || (selectedOperationalSummary?.overtimeMinutes ?? 0) !== (selectedPayrollSummary?.overtimeMinutes ?? 0)
-  const visibleEvents = showOverview ? [] : events.filter((event) => event.employeeId === employeeId)
   const loadedEvents = outsideRange ? [...events, ...(targetQuery.data?.events ?? [])] : events
   const targetReady = !outsideRange || targetQuery.isSuccess
   const groups = timecardGroups(loadedEvents, employeeId)
   const workdayGroups = groups.filter((group) => group[0].operationalDate === addOperationalDate)
   const punchFocus = useMemo(() => focusRequest ? {
     employeeId: focusRequest.employeeId,
-    operationalDate: addOperationalDate,
+    operationalDate: conflictDay ?? addOperationalDate,
     shiftId: focusRequest.shiftId,
     eventIds: focusRequest.eventIds,
+    punchConflictEventIds: focusRequest.punchConflictEventIds,
     scheduledStartsAt: focusRequest.scheduledStartsAt,
     scheduledEndsAt: focusRequest.scheduledEndsAt,
     exceptionCodes: focusRequest.exceptionCodes,
-  } : null, [addOperationalDate, focusRequest])
+  } : null, [addOperationalDate, conflictDay, focusRequest])
   const punchCandidates = punchFocus ? exceptionPunchCandidates(loadedEvents, punchFocus) : []
+  const visibleEvents = showOverview ? [] : conflictDay ? punchCandidates : events.filter((event) => event.employeeId === employeeId)
   const punchCandidateKey = punchCandidates.map((event) => event.id).join(',')
-  const candidatePickerRequired = Boolean(punchFocus && needsExceptionPunchPicker(punchFocus, punchCandidates, workdayGroups.length) && !pickedCandidateId)
+  const candidatePickerRequired = Boolean(punchFocus && needsExceptionPunchPicker(punchFocus, punchCandidates, workdayGroups.length) && (conflictDay || !pickedCandidateId))
   const pickedCandidate = punchCandidates.find((event) => event.id === pickedCandidateId) ?? null
   const focusedShiftId = focusRequest?.shiftId ?? (pickedCandidate ? timecardShiftId(pickedCandidate) : null)
   const dayGroups = workdayGroups.filter((group) => !focusedShiftId || timecardShiftId(group[0]) === focusedShiftId)
@@ -1086,16 +1092,24 @@ export function TimeMaintenanceWorkbench({
           {candidatePickerRequired ? (
             <section className="time-maintenance-context" role="group" aria-label="Choose the punch or assignment to correct">
               <span>Choose the punch or assignment to correct</span>
-              <p>More than one punch or assignment matches this workday. Select the exact record before correcting or adding time.</p>
+              <p>{conflictDay
+                ? 'Compare the flagged punches, including adjacent workdays. Verify the workday and source before correcting a record.'
+                : 'More than one punch or assignment matches this workday. Select the exact record before correcting or adding time.'}</p>
               {punchCandidates.length ? punchCandidates.map((event) => (
                 <button className="secondary-button secondary-button--small" key={event.id} onClick={() => {
-                  setPickedCandidateId(event.id)
-                  setAddShiftId(timecardShiftId(event))
+                  if (!conflictDay) {
+                    setPickedCandidateId(event.id)
+                    setAddShiftId(timecardShiftId(event))
+                  }
                   beginCorrection(event, event.voided ? 'restore' : 'adjust')
                 }} type="button">
-                  Choose punch {event.id} · {event.kind.replaceAll('_', ' ')} · {formatOperationalDateTime(event.effectiveAt, { includeTimeZoneName: true })}
+                  <strong>
+                    {punchSourceLabel(event)} · {maintenanceEventLabel(event)} · {formatOperationalDateTime(event.effectiveAt, { includeTimeZoneName: true })}
+                    <br />
+                    Workday {formatUsDateKey(event.operationalDate)} · {event.locationName} · Choose punch {event.id}
+                  </strong>
                 </button>
-              )) : workdayGroups.map((group) => (
+              )) : conflictDay ? <p role="alert">The flagged punches are no longer available. Refresh payroll review before making a correction.</p> : workdayGroups.map((group) => (
                 <button className="secondary-button secondary-button--small" key={group[0].occurrenceKey} onClick={() => {
                   setPickedCandidateId(group[0].id)
                   setAddShiftId(timecardShiftId(group[0]))
@@ -1105,13 +1119,13 @@ export function TimeMaintenanceWorkbench({
               ))}
             </section>
           ) : null}
-          <TimecardTimeline
+          {!conflictDay ? <TimecardTimeline
             groups={dayGroups}
             busy={addMutation.isPending || correctionMutation.isPending}
             onCorrect={(event) => beginCorrection(event, 'adjust')}
             onFill={prefillRelatedPunch}
-          />
-          <div className="time-maintenance-tools">
+          /> : null}
+          {!conflictDay ? <div className="time-maintenance-tools">
             <label className="time-maintenance-filter">
               <span>Employee filter</span>
               <select
@@ -1315,7 +1329,7 @@ export function TimeMaintenanceWorkbench({
                 {addMutation.isPending ? 'Saving...' : 'Add time event'}
               </button>
             </form>
-          </div>
+          </div> : null}
 
           {addSuccessMessage ? (
             <div className="inline-success time-maintenance-entry-success" role="status">
@@ -1625,7 +1639,7 @@ export function TimeMaintenanceWorkbench({
               </div>
             )
           ) : visibleEvents.length === 0 ? (
-            <DataStatePanel icon={UserRound} title="No employee time events in this range">
+            !conflictDay && <DataStatePanel icon={UserRound} title="No employee time events in this range">
               <p>This employee has no punch-level time events in the selected range. Add a missing punch only when a supervisor has verified the time.</p>
             </DataStatePanel>
           ) : (
@@ -2570,7 +2584,12 @@ function LiveTimekeeping() {
 
       {canReviewPayroll ? (
         <>
-          {canManageTime ? <TimeMaintenanceWorkbench defaultDate={operationalDate} focusRequest={maintenanceFocusRequest} /> : null}
+          {canManageTime ? <TimeMaintenanceWorkbench
+            defaultDate={operationalDate}
+            focusRequest={maintenanceFocusRequest}
+            lockEmployeeFilter={Boolean(maintenanceFocusRequest?.punchConflictEventIds?.length)}
+            onClose={maintenanceFocusRequest?.punchConflictEventIds?.length ? () => setMaintenanceFocusRequest(null) : undefined}
+          /> : null}
           <SupervisorTimeReview
             canExportPayroll={canExportPayroll}
             canManageTime={canManageTime}
@@ -2582,6 +2601,7 @@ function LiveTimekeeping() {
                 fromDate: row.operationalDate,
                 requestId: Date.now(),
                 throughDate: row.operationalDate,
+                ...(hasPunchConflict(row) ? { shiftId: row.shiftId, ...reviewPunchEvidence(row) } : {}),
               })
             }}
           />

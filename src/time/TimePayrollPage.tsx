@@ -47,8 +47,9 @@ import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from './t
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime } from './timePermissions'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
-import { payrollExportFileName, payrollLockBlocker, payrollReadinessPercent, workedTimePayrollReview } from './timePayroll'
-import { isPartialPayrollWeek, partialWeekWarning, scopedPayrollNotes } from './payrollEvidence'
+import { payrollExportFileName, payrollLockBlocker, payrollReadinessPercent, punchConflictGuidance, punchConflictLabel, workedTimePayrollReview } from './timePayroll'
+import { reviewPunchEvidence } from './exceptionPunchFocus'
+import { hasPunchConflict, isPartialPayrollWeek, partialWeekWarning, scopedPayrollNotes } from './payrollEvidence'
 import { payrollOccurrenceMinutes, payrollWeekAllocationForRow } from './payrollAllocations'
 import {
   downloadPayrollWorkbook,
@@ -124,6 +125,12 @@ function TrainingPreview({ fromDate, throughDate }: Pick<TimePeriod, 'fromDate' 
           : summarizePayrollRowsByEmployee(result.data.rows).map(person => (
             <p key={person.employeeId}>{person.employeeName} · {payrollHours(person.paidMinutes)} paid hours · {payrollHours(person.overtimeMinutes)} overtime hours</p>
           ))}
+        {result.data?.rows.filter(hasPunchConflict).map((row) => (
+          <p key={row.payrollOccurrenceKey}>
+            <TimeStatusBadge tone="danger">{punchConflictLabel(row)}</TimeStatusBadge>
+            {' '}{row.employeeName} · {formatUsDateKey(row.operationalDate)} · {rowLocation(row)} · Test time needs correction.
+          </p>
+        ))}
       </div>}
     </section>
   )
@@ -211,7 +218,7 @@ function payrollCategoryTotals(rows: TimekeepingReviewRow[]) {
 }
 
 function isPayrollRowReady(row: TimekeepingReviewRow): boolean {
-  return row.payrollReady && !row.mixedPayrollCategories
+  return row.payrollReady && row.exceptionCodes.length === 0 && !row.mixedPayrollCategories && !hasPunchConflict(row)
 }
 
 function rowClock(value: string | null, row: TimekeepingReviewRow): string {
@@ -219,8 +226,8 @@ function rowClock(value: string | null, row: TimekeepingReviewRow): string {
   return 'Missing'
 }
 
-function exceptionLabel(code: string): string {
-  return code.replaceAll('_', ' ')
+function rowExceptionLabel(row: TimekeepingReviewRow): string {
+  return row.exceptionCodes.map((code) => code === 'invalid_sequence' ? punchConflictLabel(row) : code.replaceAll('_', ' ')).join(', ') || 'Needs review'
 }
 
 function assignmentSourceLabel(source: TimekeepingReviewRow['payrollAssignmentSource']): string {
@@ -453,7 +460,7 @@ function PayrollExceptions({
   rows: TimekeepingReviewRow[]
 }) {
   const exceptionRows = useMemo(
-    () => rows.filter((row) => !isPayrollRowReady(row) || row.exceptionCodes.length > 0),
+    () => rows.filter((row) => !isPayrollRowReady(row)),
     [rows],
   )
   const [search, setSearch] = useState('')
@@ -478,7 +485,7 @@ function PayrollExceptions({
       row,
     }))
     return [...corrections, ...blockers]
-      .filter((item) => !normalizedSearch || `${item.employeeName} ${item.date} ${item.kind === 'blocker' ? rowLocation(item.row) : item.correction.reason}`.toLocaleLowerCase().includes(normalizedSearch))
+      .filter((item) => !normalizedSearch || `${item.employeeName} ${item.date} ${item.kind === 'blocker' ? rowLocation(item.row) + ' ' + rowExceptionLabel(item.row) : item.correction.reason}`.toLocaleLowerCase().includes(normalizedSearch))
       .sort((left, right) => sortOrder === 'employee'
         ? left.employeeName.localeCompare(right.employeeName) || left.date.localeCompare(right.date)
         : left.date.localeCompare(right.date) || left.employeeName.localeCompare(right.employeeName))
@@ -555,9 +562,10 @@ function PayrollExceptions({
             <div className="payroll-exception-list__item-main">
               <strong>{item.row.employeeName}</strong>
               <span>{formatUsDateKey(item.row.operationalDate)} · {rowLocation(item.row)}</span>
+              {hasPunchConflict(item.row) ? <small>{punchConflictGuidance}</small> : null}
             </div>
             <div className="payroll-exception-list__item-actions">
-              <TimeStatusBadge tone="warning">{item.row.exceptionCodes.length ? item.row.exceptionCodes.map(exceptionLabel).join(', ') : 'Needs review'}</TimeStatusBadge>
+              <TimeStatusBadge tone={hasPunchConflict(item.row) ? 'danger' : 'warning'}>{rowExceptionLabel(item.row)}</TimeStatusBadge>
               {canWork ? <TimeButton onClick={() => onWorkRow(item.row)} variant="primary">Fix blocker</TimeButton> : <span>View only</span>}
             </div>
           </article>
@@ -950,7 +958,7 @@ export function PayrollRowsTable({
                   ) : (
                     <span className="payroll-status payroll-status--hold">Needs review</span>
                   )}
-                  {row.exceptionCodes.length > 0 ? <small>{row.exceptionCodes.map(exceptionLabel).join(', ')}</small> : null}
+                  {row.exceptionCodes.length > 0 ? <small>{rowExceptionLabel(row)}</small> : null}
                   {notes.length > 0 ? <small>{notes.join(' ')}</small> : null}
                 </td>
               </tr>
@@ -1119,7 +1127,7 @@ export function TimePayrollPage() {
   })
   const review = useMemo(() => workedTimePayrollReview(reviewQuery.data), [reviewQuery.data])
   const lockBlockedReason = useMemo(() => payrollLockBlocker(reviewQuery.data), [reviewQuery.data])
-  const hasRowBlocker = Boolean(review?.pendingCorrections.length || review?.rows.some((row) => !isPayrollRowReady(row) || row.exceptionCodes.length > 0))
+  const hasRowBlocker = Boolean(review?.pendingCorrections.length || review?.rows.some((row) => !isPayrollRowReady(row)))
   const evidenceBlocked = Boolean(review?.rows.length && lockBlockedReason && !hasRowBlocker)
   const readinessPercent = payrollReadinessPercent(review)
   const employeeSummaries = useMemo(() => summarizePayrollRowsByEmployee(review?.rows ?? []), [review])
@@ -1293,6 +1301,7 @@ export function TimePayrollPage() {
       shiftId: row.shiftId,
       requestId: Date.now(),
       throughDate: row.operationalDate,
+      ...(hasPunchConflict(row) ? reviewPunchEvidence(row) : {}),
     })
   }
 
@@ -1310,7 +1319,7 @@ export function TimePayrollPage() {
       setSelectedCorrection(correction)
       return
     }
-    const row = review.rows.find((candidate) => !isPayrollRowReady(candidate) || candidate.exceptionCodes.length > 0)
+    const row = review.rows.find((candidate) => !isPayrollRowReady(candidate))
     if (row) openRowBlocker(row)
   }
 
@@ -1450,10 +1459,10 @@ export function TimePayrollPage() {
                   <TimeStatusBadge tone="warning">Review</TimeStatusBadge>
                 </article>
               ))}
-              {review.rows.filter((row) => !isPayrollRowReady(row) || row.exceptionCodes.length > 0).slice(0, Math.max(0, 5 - review.pendingCorrections.length)).map((row) => (
+              {review.rows.filter((row) => !isPayrollRowReady(row)).slice(0, Math.max(0, 5 - review.pendingCorrections.length)).map((row) => (
                 <article key={`${row.employeeId}-${row.operationalDate}-${row.shiftId ?? row.rowKind}`}>
                   <div><strong>{row.employeeName}</strong><span>{formatUsDateKey(row.operationalDate)} · {rowLocation(row)}</span></div>
-                  <TimeStatusBadge tone="warning">{row.exceptionCodes.length ? row.exceptionCodes.map(exceptionLabel).join(', ') : 'Needs review'}</TimeStatusBadge>
+                  <TimeStatusBadge tone={hasPunchConflict(row) ? 'danger' : 'warning'}>{rowExceptionLabel(row)}</TimeStatusBadge>
                 </article>
               ))}
               {evidenceBlocked ? <p role="alert">{lockBlockedReason}</p> : null}
@@ -1490,6 +1499,11 @@ export function TimePayrollPage() {
 
       {review && activeSection === 'export' ? exportAllowed ? (
         <>
+          {review.rows.some(hasPunchConflict) ? (
+            <TimeAlertCard icon={ShieldAlert} title="Punch conflicts block official export" tone="danger">
+              <Link to={`/payroll/review${workspaceSearch}`}>Review conflicting punches</Link>
+            </TimeAlertCard>
+          ) : null}
           <PayrollExportPanel
             accountabilityEvents={accountabilityEvents}
             canLock={canLock}
@@ -1587,7 +1601,7 @@ export function TimePayrollPage() {
           <div className="payroll-blocker-modal__summary">
             <div><span>Employee</span><strong>{selectedBlockerRow.employeeName}</strong></div>
             <div><span>Work date</span><strong>{formatUsDateKey(selectedBlockerRow.operationalDate)}</strong></div>
-            <div><span>Blocker</span><strong>{selectedBlockerRow.exceptionCodes.length ? selectedBlockerRow.exceptionCodes.map(exceptionLabel).join(', ') : 'Needs review'}</strong></div>
+            <div><span>Blocker</span><strong>{rowExceptionLabel(selectedBlockerRow)}</strong></div>
           </div>
           <section className="payroll-assignment-review" aria-labelledby="payroll-assignment-review-title">
             <div>
@@ -1619,7 +1633,7 @@ export function TimePayrollPage() {
                 </ul>
               </div>
             ) : null}
-            {assignmentCorrectionAllowed && selectedBlockerRow.payrollOccurrenceFingerprint && selectedBlockerRow.payrollOccurrenceKey ? (
+            {assignmentCorrectionAllowed && !hasPunchConflict(selectedBlockerRow) && selectedBlockerRow.payrollOccurrenceFingerprint && selectedBlockerRow.payrollOccurrenceKey ? (
               <div className="payroll-assignment-review__correction">
                 <label>
                   <span>Corrected week start <small>Sunday only</small></span>
@@ -1660,7 +1674,7 @@ export function TimePayrollPage() {
                 setTimecardReceipt(message)
               }}
               headingEyebrow="Payroll blocker"
-              headingSummary="Add a missing punch, correct the time, void a mistake, or update the Site/Post without leaving payroll review."
+              headingSummary={hasPunchConflict(selectedBlockerRow) ? punchConflictGuidance : 'Add a missing punch, correct the time, void a mistake, or update the Site/Post without leaving payroll review.'}
               headingTitle="Correct this time record"
             />
           </div>
