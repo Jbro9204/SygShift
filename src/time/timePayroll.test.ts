@@ -19,6 +19,7 @@ import {
   isActiveInProgressTimeRow,
   payrollExportFileName,
   payrollLockBlocker,
+  payrollReviewStatus,
   payrollReadinessPercent,
   workedTimePayrollReview,
 } from './timePayroll'
@@ -662,7 +663,8 @@ describe('payroll export readiness', () => {
 
     expect(isActiveInProgressTimeRow(activeReview.rows[0], new Date(activeReview.serverTimestamp))).toBe(true)
     expect(workedTimePayrollReview(activeReview)?.summary.rowCount).toBe(0)
-    expect(payrollLockBlocker(activeReview)).toContain('no SygShift clock-in/out')
+    expect(payrollLockBlocker(activeReview)).toContain('1 shift is still in progress')
+    expect(payrollReviewStatus(activeReview)).toMatchObject({ waitingOnly: true, blockers: [], reconciliationIssue: '' })
   })
 
   it('does not flag an active clock-in just because the scheduled shift end has passed', () => {
@@ -683,7 +685,54 @@ describe('payroll export readiness', () => {
 
     expect(isActiveInProgressTimeRow(activeAfterScheduledEndReview.rows[0], new Date(activeAfterScheduledEndReview.serverTimestamp))).toBe(true)
     expect(workedTimePayrollReview(activeAfterScheduledEndReview)?.summary.rowCount).toBe(0)
-    expect(payrollLockBlocker(activeAfterScheduledEndReview)).toContain('no SygShift clock-in/out')
+    expect(payrollLockBlocker(activeAfterScheduledEndReview)).toContain('1 shift is still in progress')
+    expect(payrollReviewStatus(activeAfterScheduledEndReview).blockers).toHaveLength(0)
+  })
+
+  it('keeps multiple on-duty employees distinct from genuine payroll holds on the same snapshot', () => {
+    const review = verifiedReview()
+    review.serverTimestamp = '2026-07-25T15:00:00Z'
+    const active = Array.from({ length: 7 }, (_, index) => ({
+      ...cleanReview.rows[0], employeeName: 'Test McTester ' + index,
+      employeeId: '73000000-0000-4000-8000-00000000001' + index,
+      firstClockIn: '2026-07-25T14:00:00Z', lastClockOut: null, operationalDate: '2026-07-25',
+      payrollOccurrenceKey: 'open:' + index, payrollReady: false, exceptionCodes: ['missing_clock_out' as const],
+      grossMinutes: 0, regularMinutes: 0, breakMinutes: 0, paidMinutes: 0,
+    }))
+    review.rows.push(...active)
+    Object.assign(review.reconciliation!, { rowCount: 12, uniqueOccurrenceCount: 12,
+      payrollWeekAllocationsReadyForLock: false, payrollWeekAllocationBlockedRowCount: 7 })
+    const status = payrollReviewStatus(review)
+    expect(status.inProgress).toEqual(active)
+    expect(status.lockBlockedReason).toContain('7 shifts are still in progress')
+    expect(status.review.summary.paidMinutes).toBe(2820)
+    expect(status.waitingOnly).toBe(true)
+    review.reconciliation!.payrollWeekAllocationBlockedRowCount = 8
+    const unknown = payrollReviewStatus(review)
+    expect(unknown.waitingOnly).toBe(false)
+    expect(unknown.reconciliationIssue).toContain('8 timecards')
+    expect(unknown.lockBlockedReason).not.toBe('')
+    review.reconciliation!.payrollWeekAllocationBlockedRowCount = 7
+    review.reconciliation!.payrollWeekAllocationPaidMinutes = 2821
+    expect(payrollReviewStatus(review).reconciliationIssue).toContain('2820 min on timecards, 2821 min')
+    review.reconciliation!.payrollWeekAllocationPaidMinutes = 2820
+    active[0].mixedWorkTypes = true
+    active[1].mixedPayrollCategories = true
+    active[2].firstClockIn = '2026-07-25T17:00:00Z'
+    const mixed = payrollReviewStatus(review)
+    expect(mixed.blockers).toEqual(active.slice(0, 3))
+    expect(mixed.inProgress).toEqual(active.slice(3))
+    expect(mixed.waitingOnly).toBe(false)
+    expect(mixed.lockBlockedReason).not.toBe('')
+  })
+
+  it('routes a specific allocation error to the exact timecard, not every shift for that employee', () => {
+    const review = verifiedReview()
+    review.rows[2].payrollWeekAllocations = []
+    const status = payrollReviewStatus(review)
+    expect(status.blockers).toEqual([review.rows[2]])
+    expect(status.evidenceByRow.get(review.rows[2])).toMatch(/missing payroll-week allocation/)
+    expect(status.lockBlockedReason).not.toBe('')
   })
 
   it('flags an active clock-in once it reaches the fourteen-hour review limit', () => {

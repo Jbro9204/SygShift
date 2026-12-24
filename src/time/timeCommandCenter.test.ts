@@ -210,6 +210,18 @@ const operationsWorkspace: TimeOperationsWorkspace = {
 }
 
 describe('time command center model', () => {
+  it('directs an active-only pay period to clock-out instead of marking it ready or missing', () => {
+    const active = {
+      ...review.rows[0], firstClockIn: '2026-07-30T15:00:00.000Z', lastClockOut: null,
+      payrollReady: false, exceptionCodes: ['missing_clock_out' as const], paidMinutes: 0,
+    }
+    const model = buildTimeCommandCenterModel({
+      dashboard, review: { ...review, serverTimestamp: '2026-07-30T16:00:00Z', rows: [active], pendingCorrections: [] },
+    })
+    expect(model.payrollReadiness).toMatchObject({ onHold: true, waitingOnly: true, inProgress: 1, blocked: 0, percent: null })
+    expect(model.missingPunches.missingClockOuts).toBe(0)
+  })
+
   it('counts one blocked occurrence once across multiple missing codes, pending requests and a live alert', () => {
     const live = operationsWorkspace.exceptions[0]
     const model = buildTimeCommandCenterModel({

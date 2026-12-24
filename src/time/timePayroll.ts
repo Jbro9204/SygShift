@@ -50,24 +50,32 @@ export function isExportableWorkedTimeRow(row: TimekeepingReviewRow): boolean {
     && row.paidMinutes > 0
 }
 
-export function isActiveInProgressTimeRow(row: TimekeepingReviewRow, now = new Date()): boolean {
-  if (!isWorkedTimeRow(row) || !row.firstClockIn || row.lastClockOut) return false
-  if (hasPunchConflict(row)) return false
-  if (row.exceptionCodes.some((code) => code !== 'missing_clock_out' && code !== 'zero_paid_minutes')) return false
-
-  const startedAt = Date.parse(row.firstClockIn)
-  if (Number.isNaN(startedAt)) return false
-
+export function openShiftReviewAt(row: TimekeepingReviewRow): number {
+  const startedAt = Date.parse(row.firstClockIn ?? '')
   const scheduledEnd = row.scheduledEndsAt ? Date.parse(row.scheduledEndsAt) : Number.NaN
   const hardLimitUntil = startedAt + ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS * 60 * 60 * 1000
   const scheduledGraceUntil = Number.isNaN(scheduledEnd)
     ? Number.NaN
     : scheduledEnd + SCHEDULED_CLOCK_OUT_GRACE_HOURS * 60 * 60 * 1000
-  const reviewUntil = Number.isNaN(scheduledGraceUntil)
+  return Number.isNaN(scheduledGraceUntil)
     ? hardLimitUntil
     : Math.max(hardLimitUntil, scheduledGraceUntil)
+}
 
-  return now.getTime() < reviewUntil
+function isCurrentOpenShift(row: TimekeepingReviewRow, now: Date): boolean {
+  if (row.rowKind !== 'time_event' || !row.firstClockIn || row.lastClockOut) return false
+  if (hasPunchConflict(row) || row.mixedPayrollCategories || row.mixedWorkTypes || row.payrollCategoryResolved === false) return false
+  if (row.exceptionCodes.some((code) => code !== 'missing_clock_out' && code !== 'zero_paid_minutes')) return false
+  return Date.parse(row.firstClockIn) <= now.getTime() && now.getTime() < openShiftReviewAt(row)
+}
+
+export function isActiveInProgressTimeRow(row: TimekeepingReviewRow, now = new Date()): boolean {
+  return isWorkedTimeRow(row) && isCurrentOpenShift(row, now)
+}
+
+export function isPayrollRowReady(row: TimekeepingReviewRow): boolean {
+  return row.payrollReady && row.exceptionCodes.length === 0 && !row.mixedPayrollCategories
+    && !row.mixedWorkTypes && row.payrollCategoryResolved !== false && !hasPunchConflict(row)
 }
 
 export function workedTimeRows(rows: TimekeepingReviewRow[]): TimekeepingReviewRow[] {
@@ -93,8 +101,7 @@ export function workedTimePayrollReview(review: TimekeepingReview | undefined): 
       payrollCategory: 'regular' as const,
       payrollCategoryLabel: payrollCategoryLabel('regular'),
     })
-  const readyRows = rows.filter((row) => row.payrollReady && row.exceptionCodes.length === 0 && !row.mixedPayrollCategories)
-  const blockedRows = rows.filter((row) => !row.payrollReady || row.exceptionCodes.length > 0 || row.mixedPayrollCategories)
+  const readyCount = rows.filter(isPayrollRowReady).length
   const categoryTotals = rows.reduce((totals, row) => {
     const allocation = payrollCategoryAllocation(row)
     totals.regularCategoryMinutes += allocation.regularCategoryMinutes
@@ -113,12 +120,12 @@ export function workedTimePayrollReview(review: TimekeepingReview | undefined): 
     ...review,
     rows,
     summary: {
-      exceptionCount: blockedRows.length,
+      exceptionCount: rows.length - readyCount,
       grossMinutes: sumRows(rows, 'grossMinutes'),
       overtimeMinutes: sumRows(rows, 'overtimeMinutes'),
       paidMinutes: sumRows(rows, 'paidMinutes'),
       pendingCorrectionCount: review.pendingCorrections.length,
-      readyCount: readyRows.length,
+      readyCount,
       ...categoryTotals,
       regularMinutes: sumRows(rows, 'regularMinutes'),
       rowCount: rows.length,
@@ -128,14 +135,7 @@ export function workedTimePayrollReview(review: TimekeepingReview | undefined): 
   }
 }
 
-export function payrollLockBlocker(review: TimekeepingReview | undefined): string {
-  const workedReview = workedTimePayrollReview(review)
-  if (!review || !workedReview) return 'Load the payroll review before locking an export.'
-  if (workedReview.summary.rowCount === 0) return 'There are no SygShift clock-in/out time records in this range yet.'
-  if (workedReview.rows.some(hasPunchConflict)) return 'Correct invalid punch sequences before locking payroll. Closing an attendance alert does not correct a timecard.'
-  if (workedReview.summary.pendingCorrectionCount > 0) return 'Resolve every pending correction request first.'
-  if (workedReview.rows.some((row) => row.mixedWorkTypes)) return 'Resolve every row with conflicting worked-time and training classifications before locking payroll.'
-  if (workedReview.rows.some((row) => row.mixedPayrollCategories)) return 'Resolve every row with conflicting Regular, EP, or TRUEP payroll categories before locking payroll.'
+function serverReconciliationIssue(workedReview: TimekeepingReview) {
   if (workedReview.reconciliation && !workedReview.reconciliation.passed) {
     const issues: string[] = []
     if (workedReview.reconciliation.overtimeEvidenceVerified === false) {
@@ -163,11 +163,58 @@ export function payrollLockBlocker(review: TimekeepingReview | undefined): strin
       ? `Payroll reconciliation failed: ${issues.join('; ')}. Resolve these issues before locking payroll.`
       : 'Payroll reconciliation failed. Refresh the review and resolve its reconciliation issues before locking payroll.'
   }
-  if (workedReview.summary.exceptionCount > 0) return 'Fix every worked-time row marked Needs review before locking payroll.'
-  if (workedReview.summary.readyCount !== workedReview.summary.rowCount) return 'Every worked-time row must be marked Ready before payroll can be locked.'
-  const issue = payrollEvidenceIssue(review)
-  if (issue) return `Payroll reconciliation failed: ${issue} Refresh the review and verify the source timecards before locking payroll.`
   return ''
+}
+
+// The queue and every lock control must use the same snapshot. Never drop open
+// timecards from reconciliation, even though they are not completed hours.
+export function payrollReviewStatus(source: TimekeepingReview) {
+  const now = new Date(source.serverTimestamp)
+  const review = workedTimePayrollReview(source)!
+  const evidenceByRow = new Map<TimekeepingReviewRow, string>()
+  const allocation = source.reconciliation
+  const events = source.rows.filter(row => row.rowKind === 'time_event')
+  const unready = events.filter(row => !row.payrollReady)
+  const readinessHold = allocation?.payrollWeekAllocationsReadyForLock === false
+  const identifiedHold = readinessHold && unready.length > 0
+    && (allocation.payrollWeekAllocationBlockedRowCount === undefined
+      || allocation.payrollWeekAllocationBlockedRowCount === unready.length)
+  const issue = payrollEvidenceIssue(source, {
+    deferReadiness: identifiedHold,
+    onRowIssue: (row, reason) => evidenceByRow.set(row, reason),
+  })
+  const inProgress: TimekeepingReviewRow[] = []
+  const blockers: TimekeepingReviewRow[] = []
+  for (const row of events) {
+    // Salary defaults are not punch corrections. Include a salary time event
+    // only when the server counts it against allocation readiness.
+    if (!isWorkedTimeRow(row) && !(readinessHold && !row.payrollReady) && !evidenceByRow.has(row)) continue
+    if (isCurrentOpenShift(row, now) && !evidenceByRow.has(row)) inProgress.push(row)
+    else if (!isPayrollRowReady(row) || evidenceByRow.has(row)) blockers.push(row)
+  }
+  const serverIssue = serverReconciliationIssue(source)
+  const evidenceIssue = issue && !evidenceByRow.size ? issue : ''
+  const reconciliationIssue = [serverIssue, evidenceIssue].filter(Boolean).join(' ')
+  const pending = review.pendingCorrections.length
+  const waitingOnly = inProgress.length > 0 && !blockers.length && !pending && !reconciliationIssue
+  function lockReason() {
+    if (blockers.some(hasPunchConflict)) return 'Correct invalid punch sequences before locking payroll. Closing an attendance alert does not correct a timecard.'
+    if (pending) return 'Resolve every pending correction request first.'
+    if (blockers.some(row => row.mixedWorkTypes)) return 'Resolve every row with conflicting worked-time and training classifications before locking payroll.'
+    if (blockers.some(row => row.mixedPayrollCategories)) return 'Resolve every row with conflicting Regular, EP, or TRUEP payroll categories before locking payroll.'
+    if (serverIssue) return serverIssue
+    if (issue) return `Payroll reconciliation failed: ${issue} Refresh the review and verify the source timecards before locking payroll.`
+    if (blockers.length) return 'Fix every worked-time row marked Needs review before locking payroll.'
+    if (inProgress.length) return `${inProgress.length} shift${inProgress.length === 1 ? ' is' : 's are'} still in progress. Refresh the review after clock-out before locking payroll.`
+    if (!review.summary.rowCount) return 'There are no SygShift clock-in/out time records in this range yet.'
+    if (review.summary.readyCount !== review.summary.rowCount || readinessHold) return 'Every worked-time row must be marked Ready before payroll can be locked.'
+    return ''
+  }
+  return { review, inProgress, blockers, waitingOnly, evidenceByRow, reconciliationIssue, lockBlockedReason: lockReason() }
+}
+
+export function payrollLockBlocker(review: TimekeepingReview | undefined): string {
+  return review ? payrollReviewStatus(review).lockBlockedReason : 'Load the payroll review before locking an export.'
 }
 
 export function payrollExportFileName(fromDate: string, throughDate: string, kind = 'preview'): string {

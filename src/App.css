@@ -26682,6 +26682,48 @@ a.home-metric-card:focus-visible {
   border-top: 4px solid light-dark(#c98b2f, #806026);
 }
 
+.payroll-progress__list {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.payroll-progress__list article {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.payroll-progress__list article > div {
+  display: grid;
+  gap: 4px;
+}
+
+.payroll-progress__list small,
+.payroll-progress__list span {
+  color: light-dark(#635b4e, #c6c4bd);
+  font-size: 13px;
+}
+
+@media (max-width: 1050px) {
+  .payroll-progress__list article {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 540px) {
+  .payroll-progress__list article {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+}
+
 .payroll-exception-list__items {
   display: grid;
   gap: 10px;

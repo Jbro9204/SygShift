@@ -10,6 +10,7 @@ import {
   FileClock,
   History,
   LockKeyhole,
+  RefreshCw,
   Search,
   ShieldAlert,
   Timer,
@@ -47,7 +48,7 @@ import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from './t
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime } from './timePermissions'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
-import { payrollExportFileName, payrollLockBlocker, payrollReadinessPercent, punchConflictGuidance, punchConflictLabel, workedTimePayrollReview } from './timePayroll'
+import { isPayrollRowReady, openShiftReviewAt, payrollExportFileName, payrollReviewStatus, punchConflictGuidance, punchConflictLabel } from './timePayroll'
 import { reviewPunchEvidence } from './exceptionPunchFocus'
 import { hasPunchConflict, isPartialPayrollWeek, partialWeekWarning, scopedPayrollNotes } from './payrollEvidence'
 import { payrollOccurrenceMinutes, payrollWeekAllocationForRow } from './payrollAllocations'
@@ -217,17 +218,32 @@ function payrollCategoryTotals(rows: TimekeepingReviewRow[]) {
   })
 }
 
-function isPayrollRowReady(row: TimekeepingReviewRow): boolean {
-  return row.payrollReady && row.exceptionCodes.length === 0 && !row.mixedPayrollCategories && !hasPunchConflict(row)
-}
-
 function rowClock(value: string | null, row: TimekeepingReviewRow): string {
   if (value) return formatOperationalDateTime(value, { includeTimeZoneName: true, timeZone: row.timeZone })
   return 'Missing'
 }
 
 function rowExceptionLabel(row: TimekeepingReviewRow): string {
-  return row.exceptionCodes.map((code) => code === 'invalid_sequence' ? punchConflictLabel(row) : code.replaceAll('_', ' ')).join(', ') || 'Needs review'
+  const reasons = new Set(row.exceptionCodes.map((code) => code === 'invalid_sequence' ? punchConflictLabel(row) : code.replaceAll('_', ' ')))
+  if (hasPunchConflict(row)) reasons.add(punchConflictLabel(row))
+  if (row.mixedWorkTypes) reasons.add('Conflicting work types')
+  if (row.mixedPayrollCategories) reasons.add('Conflicting payroll categories')
+  if (row.payrollCategoryResolved === false) reasons.add('Missing payroll category')
+  return [...reasons].join(' · ') || 'Needs review'
+}
+
+function nextStep(row: TimekeepingReviewRow) {
+  if (hasPunchConflict(row)) return punchConflictGuidance
+  if (row.exceptionCodes.includes('pending_correction')) return 'Review the pending request before entering another correction.'
+  if (row.mixedWorkTypes || row.mixedPayrollCategories || row.payrollCategoryResolved === false) {
+    return 'Check the work type and payroll category on each punch.'
+  }
+  if (row.exceptionCodes.includes('payroll_assignment_unresolved')) return 'Compare the scheduled shift with the payroll week. An authorized reviewer can correct the assignment.'
+  if (row.exceptionCodes.includes('unscheduled')) return 'Verify where this employee worked and review the shift assignment.'
+  if (row.exceptionCodes.includes('missing_clock_in') || row.exceptionCodes.includes('missing_clock_out')) {
+    return 'Confirm the actual hours and check existing punches before adding a missing entry.'
+  }
+  return 'Compare the timecard with the shift and break records. Correct only verified errors.'
 }
 
 function assignmentSourceLabel(source: TimekeepingReviewRow['payrollAssignmentSource']): string {
@@ -444,25 +460,44 @@ function PayrollExportPanel({
   )
 }
 
+function ShiftsInProgress({ rows }: { rows: TimekeepingReviewRow[] }) {
+  if (!rows.length) return null
+  return (
+    <section className="time-card payroll-progress" aria-label="Shifts in progress">
+      <TimeSectionHeader
+        eyebrow={`${rows.length} awaiting clock-out`}
+        title="Shifts in progress"
+        summary="No correction needed right now. These shifts keep the official export on hold. Refresh after clock-out. If a shift is still open at the review time, it moves to Payroll blockers."
+      />
+      <div className="payroll-progress__list">
+        {rows.map(row => (
+          <article key={row.payrollOccurrenceKey || `${row.employeeId}-${row.firstClockIn}`}>
+            <div><strong>{row.employeeName}</strong><span>{rowLocation(row)}</span></div>
+            <div><small>Clocked in</small>{rowClock(row.firstClockIn, row)}</div>
+            <div><small>Scheduled end</small>{row.scheduledEndsAt ? rowClock(row.scheduledEndsAt, row) : 'Not scheduled'}</div>
+            <div><small>Review if still open</small>{rowClock(new Date(openShiftReviewAt(row)).toISOString(), row)}</div>
+          </article>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 function PayrollExceptions({
   canWork,
-  lockBlockedReason,
+  evidenceByRow,
   onReviewCorrection,
   onWorkRow,
   pendingCorrections,
   rows,
 }: {
   canWork: boolean
-  lockBlockedReason: string
+  evidenceByRow: ReadonlyMap<TimekeepingReviewRow, string>
   onReviewCorrection: (correction: PendingCorrection) => void
   onWorkRow: (row: TimekeepingReviewRow) => void
   pendingCorrections: PendingCorrection[]
   rows: TimekeepingReviewRow[]
 }) {
-  const exceptionRows = useMemo(
-    () => rows.filter((row) => !isPayrollRowReady(row)),
-    [rows],
-  )
   const [search, setSearch] = useState('')
   const [queueFilter, setQueueFilter] = useState<'all' | 'blockers' | 'corrections'>('all')
   const [sortOrder, setSortOrder] = useState<'employee' | 'date'>('date')
@@ -477,41 +512,32 @@ function PayrollExceptions({
       key: `correction-${correction.id}`,
       kind: 'correction' as const,
     }))
-    const blockers = queueFilter === 'corrections' ? [] : exceptionRows.map((row) => ({
+    const blockers = queueFilter === 'corrections' ? [] : rows.map((row, index) => ({
       date: row.operationalDate,
       employeeName: row.employeeName,
-      key: `row-${row.employeeId}-${row.shiftId ?? row.operationalDate}-${row.rowKind}`,
+      key: `row-${row.payrollOccurrenceKey}-${index}`,
       kind: 'blocker' as const,
       row,
     }))
     return [...corrections, ...blockers]
-      .filter((item) => !normalizedSearch || `${item.employeeName} ${item.date} ${item.kind === 'blocker' ? rowLocation(item.row) + ' ' + rowExceptionLabel(item.row) : item.correction.reason}`.toLocaleLowerCase().includes(normalizedSearch))
+      .filter((item) => !normalizedSearch || `${item.employeeName} ${item.date} ${formatUsDateKey(item.date)} ${item.kind === 'blocker' ? rowLocation(item.row) + ' ' + rowExceptionLabel(item.row) + ' ' + (evidenceByRow.get(item.row) ?? '') : item.correction.reason}`.toLocaleLowerCase().includes(normalizedSearch))
       .sort((left, right) => sortOrder === 'employee'
         ? left.employeeName.localeCompare(right.employeeName) || left.date.localeCompare(right.date)
         : left.date.localeCompare(right.date) || left.employeeName.localeCompare(right.employeeName))
-  }, [exceptionRows, pendingCorrections, queueFilter, search, sortOrder])
+  }, [rows, pendingCorrections, queueFilter, search, sortOrder, evidenceByRow])
   const pageCount = Math.max(1, Math.ceil(queueItems.length / pageSize))
   const safePage = Math.min(page, pageCount)
   const visibleItems = queueItems.slice((safePage - 1) * pageSize, safePage * pageSize)
 
   useEffect(() => setPage(1), [pageSize, queueFilter, search, sortOrder])
 
-  if (exceptionRows.length === 0 && pendingCorrections.length === 0) {
-    if (lockBlockedReason) {
-      return <TimeAlertCard icon={AlertTriangle} title="Payroll export on hold" tone="warning"><p>{lockBlockedReason}</p></TimeAlertCard>
-    }
-    return (
-      <TimeAlertCard icon={CheckCircle2} title="No payroll blockers in this range" tone="good">
-        <p>Rows are ready from an export standpoint. Still review totals before locking the official batch.</p>
-      </TimeAlertCard>
-    )
-  }
+  if (!rows.length && !pendingCorrections.length) return null
 
   return (
-    <section className="time-card payroll-exception-list" aria-labelledby="payroll-exceptions-title">
+    <section className="time-card payroll-exception-list" aria-label="Payroll blockers">
       <TimeSectionHeader
-        eyebrow="Fix before locking"
-        summary="Open each blocker here, make the correction, and return to a refreshed payroll review."
+        eyebrow={`${rows.length} timecard${rows.length === 1 ? '' : 's'} · ${pendingCorrections.length} request${pendingCorrections.length === 1 ? '' : 's'}`}
+        summary={canWork ? 'Review the existing punches before making a correction. The queue updates after saving.' : 'View only. A timekeeping manager must make corrections and review requests.'}
         title="Payroll blockers"
       />
       <div className="payroll-queue-controls">
@@ -562,7 +588,11 @@ function PayrollExceptions({
             <div className="payroll-exception-list__item-main">
               <strong>{item.row.employeeName}</strong>
               <span>{formatUsDateKey(item.row.operationalDate)} · {rowLocation(item.row)}</span>
-              {hasPunchConflict(item.row) ? <small>{punchConflictGuidance}</small> : null}
+              <small>In: {rowClock(item.row.firstClockIn, item.row)} · Out: {rowClock(item.row.lastClockOut, item.row)}</small>
+              {evidenceByRow.has(item.row) && <small>{evidenceByRow.get(item.row)}</small>}
+              <small>{evidenceByRow.has(item.row) && isPayrollRowReady(item.row)
+                ? 'Verify the source record. If it is correct, refresh and report this calculation to support instead of editing punches.'
+                : nextStep(item.row)}</small>
             </div>
             <div className="payroll-exception-list__item-actions">
               <TimeStatusBadge tone={hasPunchConflict(item.row) ? 'danger' : 'warning'}>{rowExceptionLabel(item.row)}</TimeStatusBadge>
@@ -1125,11 +1155,13 @@ export function TimePayrollPage() {
       ])
     },
   })
-  const review = useMemo(() => workedTimePayrollReview(reviewQuery.data), [reviewQuery.data])
-  const lockBlockedReason = useMemo(() => payrollLockBlocker(reviewQuery.data), [reviewQuery.data])
-  const hasRowBlocker = Boolean(review?.pendingCorrections.length || review?.rows.some((row) => !isPayrollRowReady(row)))
-  const evidenceBlocked = Boolean(review?.rows.length && lockBlockedReason && !hasRowBlocker)
-  const readinessPercent = payrollReadinessPercent(review)
+  const status = useMemo(() => reviewQuery.data ? payrollReviewStatus(reviewQuery.data) : undefined, [reviewQuery.data])
+  const review = status?.review
+  const lockBlockedReason = reviewQuery.isError ? 'Refresh the review before locking payroll.'
+    : status?.lockBlockedReason ?? 'Load the payroll review before locking an export.'
+  const workCount = (status?.blockers.length ?? 0) + (review?.pendingCorrections.length ?? 0)
+  const evidenceBlocked = Boolean(status?.reconciliationIssue)
+  const readinessPercent = review?.summary.rowCount ? Math.round(review.summary.readyCount / review.summary.rowCount * 100) : null
   const employeeSummaries = useMemo(() => summarizePayrollRowsByEmployee(review?.rows ?? []), [review])
   const trainingMinutes = useMemo(
     () => employeeSummaries.reduce((total, summary) => total + summary.trainingMinutes, 0),
@@ -1252,7 +1284,7 @@ export function TimePayrollPage() {
   })
 
   const totals = useMemo(() => review?.summary, [review])
-  const canLock = Boolean(exportAllowed && review && lockBlockedReason === '' && exportNote.trim().length > 0 && !exportMutation.isPending)
+  const canLock = Boolean(exportAllowed && review && !reviewQuery.isFetching && lockBlockedReason === '' && exportNote.trim().length > 0 && !exportMutation.isPending)
   const workspaceSearch = `?from=${encodeURIComponent(fromDate)}&through=${encodeURIComponent(throughDate)}`
   const workspaceHeading: Record<PayrollWorkspaceSection, { eyebrow: string; summary: string; title: string }> = {
     employees: {
@@ -1319,7 +1351,7 @@ export function TimePayrollPage() {
       setSelectedCorrection(correction)
       return
     }
-    const row = review.rows.find((candidate) => !isPayrollRowReady(candidate))
+    const row = status?.blockers[0]
     if (row) openRowBlocker(row)
   }
 
@@ -1361,7 +1393,10 @@ export function TimePayrollPage() {
   return (
     <main className="page page--sygshift-time">
       <TimePageHeader
-        actions={<Link className="time-button time-button--secondary" to="/time/tools"><Timer aria-hidden="true" size={18} /><span>Time Tools</span></Link>}
+        actions={<>
+          {reviewNeeded && <TimeButton icon={RefreshCw} loading={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()}>Refresh review</TimeButton>}
+          <Link className="time-button time-button--secondary" to="/time/tools"><Timer aria-hidden="true" size={18} /><span>Time Tools</span></Link>
+        </>}
         eyebrow={workspaceHeading[activeSection].eyebrow}
         summary={workspaceHeading[activeSection].summary}
         title={workspaceHeading[activeSection].title}
@@ -1409,16 +1444,15 @@ export function TimePayrollPage() {
             </DataStatePanel>
           ) : review ? (
             <div className="payroll-readiness-card__body">
-              <strong>{readinessPercent === null || lockBlockedReason && readinessPercent === 100 ? 'Not ready' : `${readinessPercent}% ready`}</strong>
+              <strong>{status?.waitingOnly ? 'Awaiting clock-out' : readinessPercent === null || lockBlockedReason && readinessPercent === 100 ? 'Not ready' : `${readinessPercent}% ready`}</strong>
               <span>{review.summary.readyCount} of {review.summary.rowCount} rows ready</span>
               <TimeStatusBadge tone={lockBlockedReason ? 'warning' : 'good'}>
-                {lockBlockedReason ? 'Needs review' : 'Ready to lock'}
+                {status?.waitingOnly ? 'In progress' : lockBlockedReason ? 'Needs review' : 'Ready to lock'}
               </TimeStatusBadge>
               <small>{lockBlockedReason || 'No blockers found for the selected payroll range.'}</small>
-              {lockBlockedReason && hasRowBlocker && manageAllowed ? (
+              {lockBlockedReason && workCount > 0 && manageAllowed ? (
                 <TimeButton icon={ArrowRight} onClick={openFirstBlocker} variant="primary">Open first blocker</TimeButton>
               ) : null}
-              {evidenceBlocked ? <TimeButton disabled={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()} variant="secondary">Refresh review</TimeButton> : null}
             </div>
           ) : null}
         </section> : null}
@@ -1445,7 +1479,8 @@ export function TimePayrollPage() {
             <TimeMetricCard detail="TRUEP hours included in total worked hours." icon={ShieldAlert} label="TRUEP Hours" value={`${payrollHours(totals?.truepMinutes ?? 0)} hr`} />
             <TimeMetricCard detail="Worked hours before the overtime portion; this is separate from the Regular payroll category." icon={Timer} label="Non-Overtime" value={`${payrollHours(totals?.regularMinutes ?? 0)} hr`} />
             <TimeMetricCard detail="Daily, consecutive and weekly OT. Each minute counts only once." icon={AlertTriangle} label="Overtime" tone={(totals?.overtimeMinutes ?? 0) > 0 ? 'warning' : 'neutral'} value={`${payrollHours(totals?.overtimeMinutes ?? 0)} hr`} />
-            <TimeMetricCard detail="Rows, corrections or reconciliation issues blocking export." icon={ShieldAlert} label="Blockers" tone={evidenceBlocked || hasRowBlocker ? 'danger' : 'good'} value={(totals?.exceptionCount ?? 0) + (totals?.pendingCorrectionCount ?? 0) + Number(evidenceBlocked)} />
+            <TimeMetricCard detail="Timecards, requests and reconciliation checks needing review." icon={ShieldAlert} label="Blockers" tone={evidenceBlocked || workCount ? 'danger' : 'good'} value={workCount + Number(evidenceBlocked)} to={`/payroll/review${workspaceSearch}`} />
+            {!!status?.inProgress.length && <TimeMetricCard detail="Waiting for clock-out, not a punch error." icon={Timer} label="Shifts in progress" value={status.inProgress.length} to={`/payroll/review${workspaceSearch}`} />}
             {trainingMinutes > 0 ? <TimeMetricCard detail="Paid training marked on scheduled shifts and included in worked hours." icon={History} label="Training Time" value={`${payrollHours(trainingMinutes)} hr`} /> : null}
             {(totals?.unclassifiedCategoryMinutes ?? 0) > 0 ? <TimeMetricCard detail="Historical locked hours preserved without assigning a category that was not recorded at lock time." icon={History} label="Legacy Unclassified" tone="warning" value={`${payrollHours(totals?.unclassifiedCategoryMinutes ?? 0)} hr`} /> : null}
           </section>
@@ -1459,14 +1494,15 @@ export function TimePayrollPage() {
                   <TimeStatusBadge tone="warning">Review</TimeStatusBadge>
                 </article>
               ))}
-              {review.rows.filter((row) => !isPayrollRowReady(row)).slice(0, Math.max(0, 5 - review.pendingCorrections.length)).map((row) => (
+              {status?.blockers.slice(0, Math.max(0, 5 - review.pendingCorrections.length)).map((row) => (
                 <article key={`${row.employeeId}-${row.operationalDate}-${row.shiftId ?? row.rowKind}`}>
                   <div><strong>{row.employeeName}</strong><span>{formatUsDateKey(row.operationalDate)} · {rowLocation(row)}</span></div>
-                  <TimeStatusBadge tone={hasPunchConflict(row) ? 'danger' : 'warning'}>{rowExceptionLabel(row)}</TimeStatusBadge>
+                  <TimeStatusBadge tone={hasPunchConflict(row) ? 'danger' : 'warning'}>{status.evidenceByRow.get(row) ?? rowExceptionLabel(row)}</TimeStatusBadge>
                 </article>
               ))}
-              {evidenceBlocked ? <p role="alert">{lockBlockedReason}</p> : null}
-              {!hasRowBlocker && !lockBlockedReason ? (
+              {evidenceBlocked ? <p role="alert">{status?.reconciliationIssue}</p> : null}
+              {status?.waitingOnly && <p>No corrections needed. Open Review Queue to see who is still clocked in.</p>}
+              {!workCount && !lockBlockedReason ? (
                 <div className="payroll-priority-list__empty"><CheckCircle2 aria-hidden="true" size={22} /><span>No priority payroll work for this period.</span></div>
               ) : null}
             </div>
@@ -1479,18 +1515,31 @@ export function TimePayrollPage() {
         </>
       ) : null}
 
-      {review && activeSection === 'review' ? (
+      {review && status && activeSection === 'review' && !reviewQuery.isError ? (
+        <>
+        {status.reconciliationIssue ? (
+          <TimeAlertCard icon={AlertTriangle} title="Payroll reconciliation needs review" tone="warning">
+            <p>{status.reconciliationIssue}</p>
+            <p>Compare the period and weekly totals in <Link to={`/payroll/employees${workspaceSearch}`}>Employee Payroll</Link>. If the records are correct, refresh the review and report any remaining difference to support. Do not add punches to balance totals.</p>
+          </TimeAlertCard>
+        ) : !workCount && !status.inProgress.length ? (
+          <TimeAlertCard icon={lockBlockedReason ? FileClock : CheckCircle2} title={lockBlockedReason ? 'Payroll export on hold' : 'No payroll blockers in this range'} tone={lockBlockedReason ? 'neutral' : 'good'}>
+            <p>{lockBlockedReason || 'Review the totals before locking the official batch.'}</p>
+          </TimeAlertCard>
+        ) : null}
         <PayrollExceptions
           canWork={manageAllowed}
-          lockBlockedReason={lockBlockedReason}
+          evidenceByRow={status.evidenceByRow}
           onReviewCorrection={(correction) => {
             setSelectedCorrection(correction)
             setCorrectionNote('')
           }}
           onWorkRow={openRowBlocker}
           pendingCorrections={review.pendingCorrections}
-          rows={review.rows}
+          rows={status.blockers}
         />
+        <ShiftsInProgress rows={status.inProgress} />
+        </>
       ) : null}
 
       {review && activeSection === 'employees' ? (
@@ -1499,11 +1548,15 @@ export function TimePayrollPage() {
 
       {review && activeSection === 'export' ? exportAllowed ? (
         <>
-          {review.rows.some(hasPunchConflict) ? (
+          {status?.blockers.some(hasPunchConflict) ? (
             <TimeAlertCard icon={ShieldAlert} title="Punch conflicts block official export" tone="danger">
               <Link to={`/payroll/review${workspaceSearch}`}>Review conflicting punches</Link>
             </TimeAlertCard>
-          ) : null}
+          ) : lockBlockedReason && (
+            <TimeAlertCard icon={status?.waitingOnly ? Timer : ShieldAlert} title={status?.waitingOnly ? 'Awaiting clock-out' : 'Payroll export on hold'} tone={status?.waitingOnly ? 'neutral' : 'warning'}>
+              <Link to={`/payroll/review${workspaceSearch}`}>Open Review Queue</Link>
+            </TimeAlertCard>
+          )}
           <PayrollExportPanel
             accountabilityEvents={accountabilityEvents}
             canLock={canLock}
@@ -1601,7 +1654,7 @@ export function TimePayrollPage() {
           <div className="payroll-blocker-modal__summary">
             <div><span>Employee</span><strong>{selectedBlockerRow.employeeName}</strong></div>
             <div><span>Work date</span><strong>{formatUsDateKey(selectedBlockerRow.operationalDate)}</strong></div>
-            <div><span>Blocker</span><strong>{rowExceptionLabel(selectedBlockerRow)}</strong></div>
+            <div><span>Blocker</span><strong>{status?.evidenceByRow.get(selectedBlockerRow) ?? rowExceptionLabel(selectedBlockerRow)}</strong></div>
           </div>
           <section className="payroll-assignment-review" aria-labelledby="payroll-assignment-review-title">
             <div>

@@ -21,6 +21,10 @@ const shift = { id:id(30), post, event:null, versionToken:'synthetic', notes:nul
 const draft = { id:id(71), revision:2, week_starts_on:week, status:'draft', published_at:null, shifts:[shift] }
 const history: string[] = []
 Object.assign(window, { fixtureCalls:history })
+let payrollRefresh: { fromDate: string; throughDate: string } | undefined
+export function setPayrollRefresh(review: { fromDate: string; throughDate: string }) {
+  payrollRefresh = review
+}
 let restricted = false
 let saved = ''
 // These cases exist only in the isolated Scheduler harness. All effects stay in
@@ -76,6 +80,10 @@ function lookup(name: string, args: Record<string,any> = {}) {
       additionalOvertimeMinutes:overtimeMinutes,requiresOverride:overtimeMinutes>0,weekStartsOn:week,weekEndsOn:'2030-01-12',countedShifts:[]}
   }
   switch(name) {
+    case 'get_timekeeping_review_v2':
+      if (!payrollRefresh || args.target_from_date !== payrollRefresh.fromDate || args.target_through_date !== payrollRefresh.throughDate)
+        throw new Error('Unexpected payroll review period')
+      return payrollRefresh
     case 'get_session_context_emergency': return {
       employee_id:id(20),username:'test.scheduler',display_name:'Test Scheduler',time_zone,
       role:leaveScenario === 'dispatch' ? 'dispatcher' : leaveScenario && leaveScenario !== 'denied' ? 'guard' : 'scheduler',

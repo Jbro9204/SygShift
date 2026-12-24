@@ -1,11 +1,86 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+
+async function openReview(page: Page, scenario: string) {
+  await page.context().route('**/*', route => route.request().url().startsWith('http://127.0.0.1:4298/') ? route.continue() : route.abort())
+  await page.goto('/tests/fixtures/payroll-review.html' + scenario)
+  await expect(page.getByRole('heading', { name: 'Payroll Review Queue' })).toBeVisible()
+}
+
+async function exportLock(page: Page) {
+  await page.getByRole('link', { name: 'Export & History' }).click()
+  await page.getByLabel('Export note').fill('Check eligibility only; never lock')
+  return page.getByRole('button', { name: 'Lock official export' })
+}
+
+test('McTester: a live shift waits for clock-out, not a correction; refresh rechecks the same period', async ({ page }) => {
+  await openReview(page, '?scenario=open')
+  const active = page.getByRole('heading', { name: /Shifts in progress/i })
+  await expect(active).toBeVisible()
+  const shifts = page.getByRole('region', { name: 'Shifts in progress' })
+  const main = page.getByRole('main')
+  await expect(shifts).toContainText('Test McTester')
+  await expect(shifts).toContainText('Site T')
+  await expect(shifts).toContainText('Day patrol')
+  await expect(shifts).toContainText(/Clocked in.*7:00\s*AM/i)
+  await expect(shifts).toContainText(/Scheduled end.*3:00\s*PM/i)
+  await expect(shifts).toContainText(/Review if still open.*9:00\s*PM/i)
+  await expect(main).not.toContainText(/totals do not match|reconciliation failed|reconciliation needs review/i)
+  await expect(page.getByRole('button', { name: 'Fix blocker' })).toHaveCount(0)
+  expect(await main.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  expect(await shifts.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await expect(await exportLock(page)).toBeDisabled()
+  await expect(page.locator('.payroll-export-panel')).toContainText(/in progress|clock.out/i)
+  await page.getByRole('link', { name: 'Review Queue', exact: true }).click()
+  await page.getByRole('button', { name: 'Refresh review', exact: true }).click()
+  await expect(active).toHaveCount(0)
+  await expect(page.getByLabel('From', { exact: true })).toHaveValue('2026-12-20')
+  await expect(page.getByLabel('Through', { exact: true })).toHaveValue('2026-12-26')
+  await expect(await exportLock(page)).toBeEnabled()
+  expect(await page.evaluate(() => (window as Window & { fixtureCalls?: string[] }).fixtureCalls)).toEqual(['get_timekeeping_review_v2'])
+})
+
+test('McTester: active shift cannot conceal a real allocation mismatch', async ({ page }) => {
+  await openReview(page, '?scenario=mismatch')
+  await expect(page.getByRole('heading', { name: /Shifts in progress/i })).toBeVisible()
+  await expect(page.getByRole('main')).toContainText('Payroll reconciliation needs review')
+  await expect(page.getByRole('main')).toContainText(/Paid totals do not match: 480 min.*479 min/i)
+  await expect(await exportLock(page)).toBeDisabled()
+})
+
+test('McTester: at the review deadline a missing departure becomes actionable', async ({ page }) => {
+  await openReview(page, '?scenario=overdue')
+  await expect(page.getByRole('button', { name: 'Fix blocker' })).toBeVisible()
+  await expect(page.getByRole('main')).toContainText(/missing clock.out/i)
+  await expect(page.getByRole('heading', { name: /Shifts in progress/i })).toHaveCount(0)
+  await expect(await exportLock(page)).toBeDisabled()
+})
+
+for (const readOnly of [false, true]) {
+  test('McTester: active shift and duplicate punches with ' + (readOnly ? 'view only' : 'time management only'), async ({ page }) => {
+    await openReview(page, '?scenario=mixed' + (readOnly ? '&readonly' : ''))
+    await expect(page.getByRole('heading', { name: /Shifts in progress/i })).toBeVisible()
+    await expect(page.getByRole('main')).toContainText(/duplicate clock-out/i)
+    const fix = page.getByRole('button', { name: 'Fix blocker' })
+    if (readOnly) {
+      await expect(fix).toHaveCount(0)
+      await expect(page.getByRole('main')).toContainText(/view only/i)
+    } else {
+      await expect(fix).toHaveCount(1)
+      await fix.click()
+      const editor = page.getByRole('dialog', { name: 'Fix payroll blocker' })
+      await expect(editor).toContainText('Test McTester')
+      await expect(editor).toContainText('12/20/2026')
+      await expect(editor).not.toContainText('Day patrol')
+      await expect(editor.getByRole('group', { name: 'Choose the punch or assignment to correct' }).getByRole('button')).toHaveCount(5)
+    }
+  })
+}
 
 for (const carry of [false, true]) {
   test('McTester: resolved alert cannot hide duplicate clock-outs across revisions from ' + (carry ? 'prior' : 'current') + ' workday', async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.stack ?? error.message))
-    await page.context().route('**/*', route => route.request().url().startsWith('http://127.0.0.1:4298/') ? route.continue() : route.abort())
-    await page.goto('/tests/fixtures/payroll-review.html' + (carry ? '?carry' : ''))
+    await openReview(page, carry ? '?carry' : '')
     await expect(page.getByRole('heading', { name: 'Payroll blockers' })).toBeVisible()
     await expect(page.getByText(/Duplicate clock-out/i).first()).toBeVisible()
     await page.getByRole('button', { name: 'Fix blocker' }).click()

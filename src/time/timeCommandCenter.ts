@@ -11,7 +11,7 @@ import { activeTimeState } from '../data/timekeeping'
 import type { SessionContext } from '../data/auth'
 import type { TimeOperationsWorkspace } from '../data/timeOperations'
 import { DEFAULT_TIME_RULES, TIME_RISK_THRESHOLDS, currentPayrollPeriod, type TimePeriod } from './timeRules'
-import { ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS, payrollLockBlocker, workedTimePayrollReview } from './timePayroll'
+import { ACTIVE_CLOCK_IN_REVIEW_LIMIT_HOURS, payrollReviewStatus } from './timePayroll'
 import { payrollAllocatedPaidMinutesForWeek, payrollOccurrenceMinutes, payrollWeekAllocationsForRow } from './payrollAllocations'
 import { payrollWeekStartForDate, shiftDateKey } from './payrollBoundary'
 export { canExportPayroll, canViewTeamTime } from './timePermissions'
@@ -54,6 +54,8 @@ export interface TimeCommandCenterModel {
     awaitingApproval: number
     blocked: number
     onHold: boolean
+    waitingOnly: boolean
+    inProgress: number
     percent: number | null
     ready: number
     total: number
@@ -92,7 +94,8 @@ export function buildTimeCommandCenterModel(input: {
 }): TimeCommandCenterModel {
   const period = input.payrollPeriod ?? currentPayrollPeriod(undefined, input.payrollRules)
   const rows = input.review?.rows ?? []
-  const workedReview = workedTimePayrollReview(input.review)
+  const payroll = input.review ? payrollReviewStatus(input.review) : undefined
+  const workedReview = payroll?.review
   const latestExport = input.exportHistory?.find((batch) => batch.fromDate === period.fromDate && batch.throughDate === period.throughDate)
   const periodStatus = latestExport ? 'exported' : period.status
   const selfRows = rows.filter((row) => row.employeeId === input.dashboard.employee.id)
@@ -103,7 +106,7 @@ export function buildTimeCommandCenterModel(input: {
     exceptions: summarizeExceptions(workedReview),
     missingPunches: summarizeMissingPunches(workedReview, input.operationsWorkspace),
     overtimeRisk: summarizeOvertimeRisk(workedReview),
-    payrollReadiness: summarizePayrollReadiness(workedReview, input.review),
+    payrollReadiness: summarizePayrollReadiness(payroll),
     period: {
       ...period,
       status: periodStatus,
@@ -121,12 +124,14 @@ export function buildTimeCommandCenterModel(input: {
   }
 }
 
-function summarizePayrollReadiness(review?: TimekeepingReview, source?: TimekeepingReview): TimeCommandCenterModel['payrollReadiness'] {
-  if (!review) {
+function summarizePayrollReadiness(payroll?: ReturnType<typeof payrollReviewStatus>): TimeCommandCenterModel['payrollReadiness'] {
+  if (!payroll) {
     return {
       awaitingApproval: 0,
       blocked: 0,
       onHold: false,
+      waitingOnly: false,
+      inProgress: 0,
       percent: null,
       ready: 0,
       total: 0,
@@ -134,12 +139,16 @@ function summarizePayrollReadiness(review?: TimekeepingReview, source?: Timekeep
     }
   }
 
+  const { review, inProgress, waitingOnly } = payroll
   const total = review.summary.rowCount
-  const onHold = total > 0 && total === review.summary.readyCount && Boolean(payrollLockBlocker(source))
+  const onHold = Boolean(payroll.lockBlockedReason) && (total > 0 || !!inProgress.length || !!review.pendingCorrections.length)
+    && total === review.summary.readyCount
   return {
     awaitingApproval: review.summary.pendingCorrectionCount,
-    blocked: Math.max(0, total - review.summary.readyCount),
+    blocked: payroll.blockers.length,
     onHold,
+    waitingOnly,
+    inProgress: inProgress.length,
     percent: total > 0 && !onHold ? Math.round((review.summary.readyCount / total) * 100) : null,
     ready: review.summary.readyCount,
     total,

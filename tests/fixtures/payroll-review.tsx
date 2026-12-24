@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { TimePayrollPage } from '../../src/time/TimePayrollPage'
+import { parseTimekeepingReview } from '../../src/data/timekeeping'
+import { setPayrollRefresh } from './scheduler-qa-data'
 import '../../src/index.css'
 import '../../src/App.css'
 import '../../src/theme.css'
@@ -11,7 +13,9 @@ import '../../src/styles/form-controls.css'
 // The server's registration boundary and real export are exercised separately in PostgreSQL.
 const day = '2026-12-20'
 const prior = '2026-12-19'
-const carry = new URLSearchParams(location.search).has('carry')
+const params = new URLSearchParams(location.search)
+const carry = params.has('carry')
+const scenario = params.get('scenario')
 const focused = carry ? prior : day
 const from = carry ? '2026-12-18' : prior
 const to = carry ? day : '2026-12-21'
@@ -66,13 +70,71 @@ const review = {
   fromDate: day, throughDate: through, serverTimestamp, operationalTimeZone: 'America/Denver',
   rows: [row], exceptionResolutionHistory: [], pendingCorrections: [], summary: { rowCount: 1, exceptionCount: 1 },
 }
+
+// The raw review includes open shifts. Their allocations are not ready to lock,
+// but the minute totals for completed shifts still balance.
+function dayShift(date: string, open: boolean) {
+  const shiftId = id(Number(date.slice(-2)))
+  const firstClockIn = date + 'T14:00:00Z'
+  const scheduledEndsAt = date + 'T22:00:00Z'
+  const payrollOccurrenceKey = 'shift:' + shiftId + ':employee:' + employeeId
+  const paidMinutes = open ? 0 : 480
+  const minutes = {
+    paidMinutes, grossMinutes: paidMinutes, regularMinutes: paidMinutes, regularCategoryMinutes: paidMinutes,
+    breakMinutes: 0, unpaidGapMinutes: 0, overtimeMinutes: 0, dailyOvertimeMinutes: 0, weeklyOvertimeMinutes: 0,
+    consecutiveOvertimeMinutes: 0, epMinutes: 0, truepMinutes: 0, unclassifiedCategoryMinutes: 0,
+  }
+  return {
+    ...employee, ...minutes, role: 'guard', rowKind: 'time_event', operationalDate: date, shiftId,
+    scheduledStartsAt: firstClockIn, scheduledEndsAt, firstClockIn, lastClockOut: open ? null : scheduledEndsAt,
+    timeZone: 'America/Denver', siteName: 'Site T', siteCode: 'T', postName: 'Day patrol', locationName: 'Site T',
+    eventName: null, eventCount: open ? 1 : 2, requiresArmed: false, isOvertime: false,
+    payrollReady: !open, reviewStatus: open ? 'unresolved' : 'ready',
+    exceptionCodes: open ? ['missing_clock_out', 'zero_paid_minutes'] : [],
+    payrollOccurrenceKey, payrollAssignmentStatus: 'derived', payrollAssignmentSource: 'scheduled_shift',
+    payrollCategory: 'regular', payrollCategoryResolved: true, overtimeEvidenceVerified: true,
+    payrollBatchWeekStartsOn: day, payrollBatchWeekEndsOn: through, payrollPolicyVersion: 'payroll-batch-v2',
+    payrollWeekAllocations: open ? [] : [{
+      ...minutes, allocationKey: payrollOccurrenceKey + '|' + day, overtimeEvidenceVerified: true,
+      weekStartsOn: day, weekEndsOn: through,
+    }],
+  }
+}
+
+function periodReview(state: string) {
+  const open = state !== 'closed'
+  const mismatch = state === 'mismatch'
+  const rows = [dayShift('2026-12-23', false), dayShift('2026-12-24', open)]
+  const readyCount = open ? 1 : 2
+  const paidMinutes = readyCount * 480
+  const totals = { paidMinutes, regularMinutes: paidMinutes, overtimeMinutes: 0, rowCount: rows.length }
+  return parseTimekeepingReview({
+    ...review, rows, serverTimestamp: state === 'overdue' ? '2026-12-25T04:00:00Z' : open ? serverTimestamp : '2026-12-24T22:01:00Z',
+    summary: { ...totals, readyCount, exceptionCount: Number(open), pendingCorrectionCount: 0, grossMinutes: paidMinutes },
+    reconciliation: {
+      ...totals, policyVersion: 'payroll-batch-v2', configurationVersion: 2,
+      passed: true, overtimeEvidenceVerified: true, regularPlusOvertimeMatchesPaid: true, categoryMinutesMatchPaid: true,
+      uniqueOccurrenceCount: rows.length, duplicateOccurrenceCount: 0, unresolvedAssignmentCount: 0,
+      payrollWeekAllocationsMatchPaid: true, payrollWeekAllocationsReadyForLock: !open,
+      payrollWeekAllocationCount: readyCount, payrollWeekAllocationBlockedRowCount: Number(open),
+      payrollWeekAllocationPaidMinutes: mismatch ? paidMinutes - 1 : paidMinutes,
+      payrollWeekAllocationRegularMinutes: paidMinutes, payrollWeekAllocationOvertimeMinutes: 0,
+    },
+  })
+}
+
+const readOnly = params.has('readonly')
+const initial = scenario === 'mixed'
+  ? { ...review, rows: [row, periodReview('open').rows[1]], summary: { rowCount: 2, exceptionCount: 2 } }
+  : scenario ? periodReview(scenario) : review
+if (scenario === 'open') setPayrollRefresh(periodReview('closed'))
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } } })
 client.setQueryData(['session-context'], {
-  employeeId: 'reviewer', role: 'admin', displayName: 'Test payroll reviewer', hasMfa: true,
-  permissions: ['time.manage', 'time.export_payroll'],
+  employeeId: 'reviewer', role: scenario ? 'supervisor' : 'admin', displayName: 'Test payroll reviewer', hasMfa: true,
+  permissions: readOnly ? ['time.view'] : scenario === 'mixed' ? ['time.manage'] : ['time.manage', 'time.export_payroll'],
 })
 client.setQueryData(['time-payroll-rules'], null)
-client.setQueryData(['time-payroll-review', day, through], review)
+client.setQueryData(['time-payroll-review', day, through], initial)
 client.setQueryData(['time-payroll-accountability', day, through], [])
 client.setQueryData(['payroll-export-history'], [])
 client.setQueryData(['time-maintenance-review-summary', focused, focused], { ...review, fromDate: focused, throughDate: focused })
