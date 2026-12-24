@@ -11,6 +11,8 @@
 - Mandatory isolated PostgreSQL 17 regression: replay a voided departure, an early corrected start, a moved departure and two simultaneous departures across revisions 3, 14 and 17. Check both training and official control accounts, a Monday-only window, rejected locks, verified synthetic correction, overlapping positive-minute shifts and a valid touching shift. All writes roll back.
 - Mandatory desktop and mobile scheduler suite: open from either affected workday, show five related events only, target the corrected start, cancel and confirm the export remains blocked. Focused timekeeping checks and the companion timekeeping API suite also passed.
 - No real hours, schedule edits, exports, alert actions or ticket changes. The employee's original evidence still needs human verification. A scheduled shift is not proof of hours worked.
+- The first hosted run timed out during a synthetic export in the legacy boundary-minute query. The isolated PostgreSQL fixture now explicitly matches production's JIT-off setting for this transaction. It asserts the same 30-second statement budget. No release check, export assertion or process timeout was removed or extended.
+- Supplementary isolated replay: the complete 12/13–12/26 pay period remained blocked and the later 12/22–12/26 slice stayed clear. A mixed 2,000-shift exercise blocked exactly 800 affected shifts and left 1,200 untouched, with no cross-employee evidence.
 
 ## Release
 

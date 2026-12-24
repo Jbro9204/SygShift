@@ -114,6 +114,10 @@ end
 $chain$;
 
 -- Install payroll guards here.
+-- Production runs PostgreSQL 17 without JIT. Match it on Linux builders
+-- with LLVM, where repeated compilation of the per-punch boundary query
+-- can dominate this multi-review transaction. Keep both time limits.
+set local jit = off;
 do $review$
 declare
   i incidents;
@@ -124,6 +128,7 @@ declare
   end_at timestamptz := '2026-12-21 07:00 America/Denver';
   locked jsonb;
 begin
+  assert current_setting('jit') = 'off' and current_setting('statement_timeout') = '30s';
   assert public.has_mfa() and public.has_effective_permission('time.export_payroll');
   assert not has_function_privilege('authenticated','private.guard_payroll_punch_sequences(jsonb,timestamptz,timestamptz)','execute');
   assert not exists (select from public.timekeeping_operational_exceptions where status <> 'resolved')
