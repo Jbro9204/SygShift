@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "purpose": "Exact staged all-client patrol continuity repair; no permission, payroll, identity, site mapping or existing report changes during migration activation.",
   "priorBaseline": "migration-ownership-2026-11-17-patrol-after-both-v2.json",
-  "priorBaselineSha256": "ab9f7bea266da232cb5c0b323c79448fc00c29ed2f990777f284e13f35ea3f6d",
+  "priorBaselineSha256": "ebe56b14bf69b504f11d69e0018032e9bd36921c4e0211376c617602ec4205c9",
   "priorAppliedCount": 465,
   "targets": [
     {
@@ -43,11 +43,15 @@
         },
         {
           "signature": "private.patrol_predecessor_shift_ids_v1(uuid,uuid)",
-          "roles": ["service_role"]
+          "roles": [
+            "service_role"
+          ]
         },
         {
           "signature": "private.patrol_retained_shift_is_authorized_v1(uuid,uuid,uuid)",
-          "roles": ["service_role"]
+          "roles": [
+            "service_role"
+          ]
         },
         {
           "signature": "private.patrol_assignment_needs_schedule_review_v1(uuid)",

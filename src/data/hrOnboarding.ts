@@ -173,6 +173,9 @@ export async function runHrOnboardingAction(action: HrOnboardingAction, payload:
 }
 
 export async function createHrOnboardingPrehire(payload: HrOnboardingPrehireInput, reason: string) {
+  if (payload.firstName.trim().toLowerCase() === payload.lastName.trim().toLowerCase()) {
+    throw new Error('Legal first name and legal last name must be different.')
+  }
   const validatedPayload = {
     ...payload,
     timeZone: employeeTimeZoneSchema.parse(payload.timeZone),

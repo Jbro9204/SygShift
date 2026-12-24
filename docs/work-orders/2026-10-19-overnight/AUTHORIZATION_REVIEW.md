@@ -18,7 +18,7 @@ Baseline live privilege checks found **661 public SECURITY DEFINER functions and
 
 ## Evidence and method
 
-The baseline is [`catalog-before.json`](/C:/Users/Jordan/Projects/SygShift-misty-timezone/backups/overnight-2026-10-19/catalog-before.json). Its function entries retain full identities, definitions, owners, ACLs, and hashes. The selected list and exact current identities/hashes are in [`current-acls.json`](/C:/Users/Jordan/Projects/SygShift-misty-timezone/tmp/overnight-authorization/current-acls.json). Read-only probe SQL and aggregate results are under [`tmp/overnight-authorization`](/C:/Users/Jordan/Projects/SygShift-misty-timezone/tmp/overnight-authorization).
+The baseline is [`catalog-before.json`](/Projects/SygShift-misty-timezone/backups/overnight-2026-10-19/catalog-before.json). Its function entries retain full identities, definitions, owners, ACLs, and hashes. The selected list and exact current identities/hashes are in [`current-acls.json`](/Projects/SygShift-misty-timezone/tmp/overnight-authorization/current-acls.json). Read-only probe SQL and aggregate results are under [`tmp/overnight-authorization`](/Projects/SygShift-misty-timezone/tmp/overnight-authorization).
 
 Selection used the prior lexical screen only to identify review targets. Conclusions below come from reading wrapper order, delegated authorization, row predicates, current grants, permission metadata, and three bounded probes. No raw employee identifiers, names, contacts, source rows, or ticket contents were returned by these probes. Test claims and role changes were transaction-local and ended with `ROLLBACK`; no authentication sessions or persistent impersonation records were created.
 

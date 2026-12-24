@@ -24,7 +24,7 @@ The operating standard is:
 | Concern | Canonical location |
 | --- | --- |
 | Git repository | `https://github.com/Jbro9204/SygShift.git` |
-| Primary workstation checkout | `C:\Users\Jordan\Projects\SygShift` |
+| Primary workstation checkout | `Projects/SygShift` |
 | Production application | `https://app.sygilant.us` |
 | Production API health | `https://app.sygilant.us/api/v1/health` |
 | Production readiness | `https://app.sygilant.us/api/v1/ready` |
@@ -32,7 +32,7 @@ The operating standard is:
 | Supabase project reference | `eqkdfrbwtioiqtjsyglg` |
 | Git changelog archive | `docs/changelogs/` |
 | Active future plan | `docs/future-items/FUTURE_ITEMS.md` |
-| Desktop changelog copy | `C:\Users\Jordan\Desktop\SygShift Changelogs` (owner-confirmed 09/06/2026) |
+| Desktop changelog copy | `Desktop/SygShift Changelogs` (owner-confirmed 09/06/2026) |
 
 Never assume the shell's starting directory is the application repository. The old `DayZ Shirt` workspace is unrelated. Confirm the repository before every work session.
 
@@ -54,7 +54,7 @@ Historical changelogs explain why a change happened; they do not override newer 
 Run this before changing anything:
 
 ```powershell
-Set-Location C:\Users\Jordan\Projects\SygShift
+Set-Location Projects/SygShift
 git remote -v
 git status --short --branch
 git fetch origin
@@ -517,7 +517,7 @@ The changelog must include:
 - Cloudflare deployment and live health/readiness status.
 - Any remaining limitation or follow-up.
 
-Copy the same file to `C:\Users\Jordan\Desktop\SygShift Changelogs`. This is the owner-designated Desktop destination; retain the repository copy in `docs/changelogs/` and do not substitute `Desktop\Changelog` or another folder. Do not overwrite a differing existing Desktop file without reconciling its contents. Do not mark a future item complete until it is actually implemented, verified, logged, and removed from the active future list.
+Copy the same file to `Desktop/SygShift Changelogs`. This is the owner-designated Desktop destination; retain the repository copy in `docs/changelogs/` and do not substitute `Desktop\Changelog` or another folder. Do not overwrite a differing existing Desktop file without reconciling its contents. Do not mark a future item complete until it is actually implemented, verified, logged, and removed from the active future list.
 
 ## 17. Incident and regression workflow
 

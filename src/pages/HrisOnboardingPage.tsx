@@ -154,6 +154,10 @@ export function HrisOnboardingPage() {
       setCreateFeedback({ tone: 'error', message: roleSelectionError })
       return
     }
+    if (duplicateLegalName) {
+      setCreateFeedback({ tone: 'error', message: 'Legal first name and legal last name must be different.' })
+      return
+    }
     setBusy(true)
     setCreateFeedback(null)
     try {
@@ -217,8 +221,11 @@ export function HrisOnboardingPage() {
     }))
   }
 
+  const duplicateLegalName = createMode === 'new'
+    && Boolean(prehire.firstName.trim() && prehire.lastName.trim())
+    && prehire.firstName.trim().toLowerCase() === prehire.lastName.trim().toLowerCase()
   const canContinueCreate = createStep === 1
-    ? createMode === 'existing' ? Boolean(selectedEmployeeId) : Boolean(prehire.firstName.trim() && prehire.lastName.trim() && prehire.personalEmail.trim())
+    ? createMode === 'existing' ? Boolean(selectedEmployeeId) : Boolean(prehire.firstName.trim() && prehire.lastName.trim() && prehire.personalEmail.trim() && !duplicateLegalName)
     : createStep === 2
       ? onboardingEmploymentStepReady(prehire, createMode === 'new') && !roleSelectionError
       : !roleSelectionError
@@ -348,6 +355,7 @@ export function HrisOnboardingPage() {
                 <label><span>Legal first name</span><input required value={prehire.firstName} onChange={(event) => setPrehire({ ...prehire, firstName: event.target.value })} /></label>
                 <label><span>Middle name <small>Optional</small></span><input value={prehire.middleName ?? ''} onChange={(event) => setPrehire({ ...prehire, middleName: event.target.value })} /></label>
                 <label><span>Legal last name</span><input required value={prehire.lastName} onChange={(event) => setPrehire({ ...prehire, lastName: event.target.value })} /></label>
+                {duplicateLegalName ? <p className="inline-alert" role="alert">Legal first name and legal last name must be different.</p> : null}
                 <label><span>Personal email</span><input required type="email" value={prehire.personalEmail} onChange={(event) => setPrehire({ ...prehire, personalEmail: event.target.value })} /></label>
                 <label><span>Mobile phone <small>Optional</small></span><input type="tel" value={prehire.mobilePhone ?? ''} onChange={(event) => setPrehire({ ...prehire, mobilePhone: event.target.value })} /></label>
               </div> : <div className="hr-onboarding-existing-picker">

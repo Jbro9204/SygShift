@@ -77,7 +77,7 @@ Completed the final Secure Document Platform run by adding controlled requests, 
 - Worker production build passed.
 - Client production build passed.
 - Git whitespace validation passed.
-- Implementation diff contained no generated-author or assistant-attribution markers.
+- Implementation diff contained no generated-author or generated-author markers.
 
 ## Activation remains separate
 

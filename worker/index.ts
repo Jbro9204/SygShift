@@ -46,6 +46,7 @@ import { isHrDocumentSourceVersionTimestamp, normalizeHrDocumentLibraryTimestamp
 import { cancelEmployeePasswordSet, confirmEmployeePasswordSet, readEmployeePasswordSet, setEmployeePassword, type PasswordSetActor } from './adminPasswordSet'
 import { denverTimestamp, operationalNotice, systemAction } from './systemNotice'
 import { companyWorkNotice, deferOperationalEmailJob, deliverOperationalEmailJob, isCompanyWorkEmail, supportTicketNotice, ticketAction, type OperationalEmailLane } from './operationalEmailDelivery'
+import { queueSupportFirstResponseOverdue } from './supportFirstResponseOverdue'
 
 export { ReportWorkloadCoordinator, ScheduledRuntimeCoordinator, TenantCommsDurableObject }
 
@@ -10006,6 +10007,16 @@ async function runScheduledWorkerCycle(
         'Unknown operational-alert lifecycle failure',
       )
       console.error(JSON.stringify({ event: 'operational_alert_lifecycle_reconciliation_failed', ...alertLifecycle }))
+    }
+
+    try {
+      await queueSupportFirstResponseOverdue((name, parameters) => rpc(config, name, parameters, config.serviceRoleKey))
+    } catch (error) {
+      if (isScheduledContainmentError(error)) throw error
+      console.error(JSON.stringify({
+        event: 'support_first_response_overdue_failed',
+        message: error instanceof Error ? error.message : 'Unknown overdue first-response failure',
+      }))
     }
 
     // Everything below is deliberately serial. Once any RPC reports transient

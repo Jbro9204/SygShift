@@ -2,7 +2,7 @@
 
 Prepared 10/19/2026; validation finished 10/20/2026 UTC. **Held for review; no production deployment.**
 
-Source is isolated in `C:\Users\Jordan\Projects\SygShift-notification-compat-20261019`, branch `maintenance/notification-client-compat-20261019`. It starts from held notification commit `3145e2a2df7426aec5c61f05ec29102b923d03a8` and merges main `b2028d185dca923c9f34088d81355b13787b40cc` in `d2ef329`. No primary-worktree source was edited, no provider was contacted, and no production SQL was executed for this task.
+Source is isolated in `Projects/SygShift-notification-compat-20261019`, branch `maintenance/notification-client-compat-20261019`. It starts from held notification commit `3145e2a2df7426aec5c61f05ec29102b923d03a8` and merges main `b2028d185dca923c9f34088d81355b13787b40cc` in `d2ef329`. No primary-worktree source was edited, no provider was contacted, and no production SQL was executed for this task.
 
 ## Contract repair
 
@@ -43,7 +43,7 @@ If the application alone must fall back, return to its verified previous Worker/
 
 ## Validation evidence
 
-`node tools/rehearse-notification-compat.mjs` is restricted to `127.0.0.1:55439`, user `codex_task`, and a named isolated restored fixture database. It preserves every SQL guard, mapping only hosted `postgres` owner/grantor metadata to the restored local owner. It verifies exactly one outer BEGIN, no COMMIT, and one final ROLLBACK. Local PostgreSQL 18 complements the hosted PostgreSQL 17.6 baseline; a fresh hosted rollback rehearsal remains a prerequisite for production installation.
+`node tools/rehearse-notification-compat.mjs` is restricted to `127.0.0.1:55439`, user `isolated_fixture`, and a named isolated restored fixture database. It preserves every SQL guard, mapping only hosted `postgres` owner/grantor metadata to the restored local owner. It verifies exactly one outer BEGIN, no COMMIT, and one final ROLLBACK. Local PostgreSQL 18 complements the hosted PostgreSQL 17.6 baseline; a fresh hosted rollback rehearsal remains a prerequisite for production installation.
 
 All eight grouped SQL outcomes passed:
 

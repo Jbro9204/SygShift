@@ -4,8 +4,8 @@ import {spawn,spawnSync} from 'node:child_process';
 const psql='C:/Program Files/PostgreSQL/18/bin/psql.exe';
 const out='tmp/timekeeping-diagnostics-20261019/online-lifecycle/';fs.mkdirSync(out,{recursive:true});
 const candidate='docs/work-orders/2026-10-19-overnight/candidates/';
-const env={...process.env,PGOPTIONS:'-c statement_timeout=30s -c lock_timeout=2s -c application_name=codex-local-covering-lifecycle'};
-const args=['-X','-w','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','55439','-U','codex_task','-d','overnight_recovery_fixture_v2_20261019'];
+const env={...process.env,PGOPTIONS:'-c statement_timeout=30s -c lock_timeout=2s -c application_name=archive-local-covering-lifecycle'};
+const args=['-X','-w','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','55439','-U','isolated_fixture','-d','overnight_recovery_fixture_v2_20261019'];
 const run=(label,sql,{fail=false,options=env.PGOPTIONS}={})=>{
  const file=out+label+'.sql';fs.writeFileSync(file,sql);
  const r=spawnSync(psql,[...args,'-A','-t','-f',file],{env:{...env,PGOPTIONS:options},encoding:'utf8',timeout:45000});
@@ -14,7 +14,7 @@ const run=(label,sql,{fail=false,options=env.PGOPTIONS}={})=>{
  if(!expected)throw new Error(`${label}: unexpected psql status ${r.status}; inspect protected evidence`);
  return (r.stdout??'').trim();
 };
-const guard=`do $local$ begin if current_database()<>'overnight_recovery_fixture_v2_20261019' or inet_server_addr()<>inet '127.0.0.1' or inet_server_port()<>55439 or current_user<>'codex_task' then raise exception 'Isolated local fixture target refused';end if;end $local$;\n`;
+const guard=`do $local$ begin if current_database()<>'overnight_recovery_fixture_v2_20261019' or inet_server_addr()<>inet '127.0.0.1' or inet_server_port()<>55439 or current_user<>'isolated_fixture' then raise exception 'Isolated local fixture target refused';end if;end $local$;\n`;
 const signatures=['private.get_effective_time_events(uuid)','private.get_timekeeping_review_base(date,date)','private.get_timekeeping_review_operations_base(date,date)','private.get_timekeeping_review_pre_payroll_week_allocation(date,date)','private.get_timekeeping_review_preferred_name_boundary_base(date,date)','public.get_timekeeping_review(date,date)'];
 const sqlList=signatures.map(s=>`'${s}'::regprocedure`).join(',');
 const original=JSON.parse(run('00-snapshot',guard+`select jsonb_agg(jsonb_build_object('signature',oid::regprocedure::text,'definition',pg_get_functiondef(oid),'owner',pg_get_userbyid(proowner),'acl',proacl::text,'hash',md5(pg_get_functiondef(oid))) order by oid::regprocedure::text) from pg_proc where oid in (${sqlList});`).split('\n').find(x=>x.startsWith('[')));
@@ -37,11 +37,11 @@ try {
  const metadata=JSON.parse(run('02-installed-metadata',guard+`select jsonb_agg(jsonb_build_object('identity',oid::regprocedure::text,'source_hash',md5(pg_get_functiondef(oid)),'owner',pg_get_userbyid(proowner),'acl',proacl::text,'config',proconfig,'security_definer',prosecdef,'volatility',provolatile::text,'defaults',proargdefaults::text) order by oid::regprocedure::text) from pg_proc where oid in (${sqlList});`).split('\n').find(x=>x.startsWith('[')));
  metadata.forEach(x=>{if(x.identity==='get_timekeeping_review(date,date)')x.identity='public.'+x.identity;});
  const adapt=file=>fs.readFileSync(candidate+file,'utf8')
-  .replace('set role postgres;','set role codex_task;\n'+guard)
-  .replaceAll("current_database()<>'postgres' or current_user<>'postgres' or inet_server_port()<>5432","current_database()<>'overnight_recovery_fixture_v2_20261019' or current_user<>'codex_task' or inet_server_port()<>55439")
-  .replaceAll("where oid='public.shifts'::regclass)<>'postgres'","where oid='public.shifts'::regclass)<>'codex_task'")
+  .replace('set role postgres;','set role isolated_fixture;\n'+guard)
+  .replaceAll("current_database()<>'postgres' or current_user<>'postgres' or inet_server_port()<>5432","current_database()<>'overnight_recovery_fixture_v2_20261019' or current_user<>'isolated_fixture' or inet_server_port()<>55439")
+  .replaceAll("where oid='public.shifts'::regclass)<>'postgres'","where oid='public.shifts'::regclass)<>'isolated_fixture'")
   .replace(/ if \(select count\(\*\) from pg_roles[^\n]+\n/g,' -- Global production role timeout defaults are not included in the restored fixture.\n')
-  .replaceAll("candidate.owner<>'postgres'","candidate.owner<>'codex_task'")
+  .replaceAll("candidate.owner<>'postgres'","candidate.owner<>'isolated_fixture'")
   .replace(/\$expected\$\[.*?\]\$expected\$/g,`$expected$${JSON.stringify(metadata)}$expected$`)
   .replaceAll('\\ir 20261020001516_cover_active_shift_timekeeping_candidates.sql',`\\i '${path.resolve(candidate+'20261020001516_cover_active_shift_timekeeping_candidates.sql').replaceAll('\\','/')}'`)
   .replaceAll('\\ir 20261020002135_recover_active_shift_timekeeping_covering_index.sql',`\\i '${path.resolve(candidate+'20261020002135_recover_active_shift_timekeeping_covering_index.sql').replaceAll('\\','/')}'`);
@@ -70,7 +70,7 @@ try {
   reader.stdout.on('data',d=>{data+=d.toString();if(data.includes('LOCAL_SNAPSHOT_READY')){clearTimeout(timer);resolve();}});
   reader.once('error',reject);reader.stdin.write(guard+'begin isolation level repeatable read read only;\nselect count(*) from public.shifts;\n\\echo LOCAL_SNAPSHOT_READY\n');
  });
- run('17-real-concurrent-build-timeout',indexSource,{fail:true,options:'-c statement_timeout=500ms -c lock_timeout=2s -c application_name=codex-local-covering-failure'});
+ run('17-real-concurrent-build-timeout',indexSource,{fail:true,options:'-c statement_timeout=500ms -c lock_timeout=2s -c application_name=archive-local-covering-failure'});
  reader.stdin.end('rollback;\n\\q\n');await new Promise(resolve=>reader.once('exit',resolve));reader=null;fs.writeFileSync(out+'17-reader-stderr.txt',stderr);
  const invalid=run('18-invalid-proof',guard+`select jsonb_build_object('exists',to_regclass('public.shifts_timekeeping_candidate_cover_idx') is not null,'valid',(select indisvalid from pg_index where indexrelid=to_regclass('public.shifts_timekeeping_candidate_cover_idx')));`);
  if(JSON.parse(invalid.split('\n').find(x=>x.startsWith('{'))).valid!==false)throw new Error('Expected real invalid concurrent build was not observed');

@@ -488,6 +488,7 @@ export function ActionCenterPage() {
     refetchOnWindowFocus: 'always',
   })
   const needsHrVerification = hrTasksQuery.error instanceof ProtectedApiError && hrTasksQuery.error.code === 'recent_hr_mfa_required'
+  const hrVerificationWindowFailed = hrTasksQuery.error instanceof ProtectedApiError && hrTasksQuery.error.code === 'hr_mfa_window_failed'
   const verification = useMutation({
     mutationFn: () => requestIdentityVerification('hr'),
     onSuccess: async () => { await hrTasksQuery.refetch() },
@@ -602,7 +603,9 @@ export function ActionCenterPage() {
           <p role="status">Counts include loaded actions only. You can continue reviewing the items below.</p>
           {hrTasksQuery.isPending ? <p>Checking HR actions…</p> : null}
           {hrTasksQuery.isError ? <div className="inline-alert">
-            {needsHrVerification ? 'Verify your identity to see private HR actions.' : 'HR actions could not be loaded.'}
+            {needsHrVerification ? 'Verify your identity to see private HR actions.'
+              : hrVerificationWindowFailed ? 'HR verification could not be checked. Required announcements, schedules, and training remain available. Retry HR actions.'
+              : 'HR actions could not be loaded.'}
             <button className="secondary-button" type="button" disabled={verification.isPending || hrTasksQuery.isFetching}
               onClick={() => needsHrVerification ? verification.mutate() : void hrTasksQuery.refetch()}>
               {verification.isPending || hrTasksQuery.isFetching ? 'Checking…' : needsHrVerification ? 'Verify for HR actions' : 'Retry HR actions'}

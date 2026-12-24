@@ -211,6 +211,16 @@ export type AnnouncementHistory = z.infer<typeof announcementHistorySchema>
 export type AnnouncementAudienceMode = AnnouncementWorkItem['audienceMode']
 export type AnnouncementDeliveryChannel = AnnouncementWorkItem['deliveryChannels'][number]
 
+export function announcementVisibilityError(expiresAt?: string | null, publishAt?: string | null) {
+  if (!expiresAt) return null
+  const expires = Date.parse(expiresAt)
+  const publish = Date.parse(publishAt || new Date().toISOString())
+  if (!Number.isFinite(expires) || !Number.isFinite(publish) || expires <= publish) {
+    return 'Visible until must be after the publish time.'
+  }
+  return null
+}
+
 export interface AnnouncementWorkItemInput {
   id?: string | null
   templateKey: string
@@ -315,6 +325,11 @@ export async function previewAnnouncementWorkItem(input: Pick<AnnouncementWorkIt
 }
 
 export async function saveAnnouncementWorkItem(input: AnnouncementWorkItemInput) {
+  const visibilityError = announcementVisibilityError(
+    input.expiresAt,
+    input.status === 'scheduled' ? input.scheduledFor : new Date().toISOString(),
+  )
+  if (visibilityError) throw new Error(visibilityError)
   const { data, error } = await getSupabaseClient().rpc('save_announcement_work_item', {
     target_acknowledgment_due_at: input.acknowledgmentRequired ? input.acknowledgmentDueAt || null : null,
     target_acknowledgment_required: input.acknowledgmentRequired,

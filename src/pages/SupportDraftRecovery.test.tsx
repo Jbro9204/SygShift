@@ -248,6 +248,16 @@ describe('support replies', () => {
     expect(service.addSupportTicketMessage).not.toHaveBeenCalled()
   })
 
+  it('opens a ticket from a TKT number and keeps the same access failure for a denied ticket', async () => {
+    service.getSupportTicket.mockImplementation(async (id) => {
+      if (id === 'TKT-000043' || id === first.id) return first
+      throw new Error('This support ticket is not available to your account.')
+    })
+    mount('/support', 'TKT-000043')
+    expect(await screen.findByText(first.subject)).toBeVisible()
+    expect(service.getSupportTicket).toHaveBeenCalledWith('TKT-000043')
+  })
+
   it('does not restore when the server rejects the ticket or the audience has changed', async () => {
     const before = mount('/support')
     await screen.findByLabelText('Reply to ticket')

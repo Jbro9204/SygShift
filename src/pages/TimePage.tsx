@@ -93,6 +93,7 @@ import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from '../
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
 import { TimecardChangePreview, TimecardTimeline } from '../time/TimecardTimeline'
 import { missingEndpoint, previewTimecard, resolveDraftInstant, timecardGroups, timecardShiftId } from '../time/timecardPreview'
+import { exactExceptionPunch, exceptionPunchCandidates, needsExceptionPunchPicker } from '../time/exceptionPunchFocus'
 import {
   canExportPayroll as sessionCanExportPayroll,
   canManageTime as sessionCanManageTime,
@@ -262,6 +263,10 @@ export interface TimeMaintenanceFocusRequest {
   fromDate: string
   throughDate: string
   requestId: number
+  eventIds?: string[]
+  scheduledStartsAt?: string | null
+  scheduledEndsAt?: string | null
+  exceptionCodes?: string[]
 }
 
 const MANUAL_SITE_POST_OPTION = '__manual_site_post__'
@@ -469,6 +474,7 @@ export function TimeMaintenanceWorkbench({
   const [addContext, setAddContext] = useState<string | null>(null)
   const [addSuccessMessage, setAddSuccessMessage] = useState<string | null>(null)
   const [selectedEvent, setSelectedEvent] = useState<TimeMaintenanceEvent | null>(null)
+  const [pickedCandidateId, setPickedCandidateId] = useState<string | null>(null)
   const [correctionMode, setCorrectionMode] = useState<'adjust' | 'void' | 'site_post' | 'work_type' | 'payroll_category' | 'move' | 'restore'>('adjust')
   const [moveDay, setMoveDay] = useState(initialDay)
   const [confirmedChange, setConfirmedChange] = useState(false)
@@ -567,6 +573,7 @@ export function TimeMaintenanceWorkbench({
       queryClient.invalidateQueries({ queryKey: ['time-command-attendance-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['overview-metrics'] }),
       queryClient.invalidateQueries({ queryKey: ['timekeeping-dashboard'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-operations-shell-alerts'] }),
     ])
   }
   const addMutation = useMutation({
@@ -737,8 +744,22 @@ export function TimeMaintenanceWorkbench({
   const loadedEvents = outsideRange ? [...events, ...(targetQuery.data?.events ?? [])] : events
   const targetReady = !outsideRange || targetQuery.isSuccess
   const groups = timecardGroups(loadedEvents, employeeId)
-  const dayGroups = groups.filter((group) => group[0].operationalDate === addOperationalDate
-    && (!focusRequest?.shiftId || timecardShiftId(group[0]) === focusRequest.shiftId))
+  const workdayGroups = groups.filter((group) => group[0].operationalDate === addOperationalDate)
+  const punchFocus = useMemo(() => focusRequest ? {
+    employeeId: focusRequest.employeeId,
+    operationalDate: addOperationalDate,
+    shiftId: focusRequest.shiftId,
+    eventIds: focusRequest.eventIds,
+    scheduledStartsAt: focusRequest.scheduledStartsAt,
+    scheduledEndsAt: focusRequest.scheduledEndsAt,
+    exceptionCodes: focusRequest.exceptionCodes,
+  } : null, [addOperationalDate, focusRequest])
+  const punchCandidates = punchFocus ? exceptionPunchCandidates(loadedEvents, punchFocus) : []
+  const punchCandidateKey = punchCandidates.map((event) => event.id).join(',')
+  const candidatePickerRequired = Boolean(punchFocus && needsExceptionPunchPicker(punchFocus, punchCandidates, workdayGroups.length) && !pickedCandidateId)
+  const pickedCandidate = punchCandidates.find((event) => event.id === pickedCandidateId) ?? null
+  const focusedShiftId = focusRequest?.shiftId ?? (pickedCandidate ? timecardShiftId(pickedCandidate) : null)
+  const dayGroups = workdayGroups.filter((group) => !focusedShiftId || timecardShiftId(group[0]) === focusedShiftId)
   const overviewEventCount = overviewRows.reduce((total, row) => total + row.eventCount, 0)
   const overviewPendingCount = overviewRows.reduce((total, row) => total + row.pendingCorrectionCount, 0)
   const overviewExceptionCount = overviewRows.reduce((total, row) => total + row.exceptionCount, 0)
@@ -770,7 +791,8 @@ export function TimeMaintenanceWorkbench({
   const canAdd = addEmployeeId !== '' && employees.some((employee) => employee.id === employeeId)
     && targetReady && Boolean(addPreview) && !addPreview?.blocker && !addError
     && (!focusedDay || addOperationalDate === focusedDay)
-    && (!focusRequest?.shiftId || addShiftId === focusRequest.shiftId)
+    && (!focusedShiftId || addShiftId === focusedShiftId)
+    && !candidatePickerRequired
     && addReason.trim().length > 0
     && (addLocationPostId !== null || (addUsesManualLocation ? addManualLocation.trim().length > 0 : addShiftId !== null))
     && !addMutation.isPending
@@ -849,11 +871,12 @@ export function TimeMaintenanceWorkbench({
     setCorrectionResult('')
     resetDraft(initialDay)
     setAddShiftId(focusRequest?.shiftId ?? null)
-  }, [employeeId, fromDate, throughDate, initialDay, focusRequest?.shiftId])
+    setPickedCandidateId(null)
+  }, [employeeId, fromDate, throughDate, initialDay, focusRequest?.shiftId, focusRequest?.requestId])
 
   const focusedSelection = useRef('')
   useEffect(() => {
-    if (!focusRequest?.shiftId || !addShift || !maintenanceQuery.isSuccess) {
+    if (candidatePickerRequired || !focusedShiftId || !addShift || !maintenanceQuery.isSuccess) {
       focusedSelection.current = ''
       return
     }
@@ -861,7 +884,23 @@ export function TimeMaintenanceWorkbench({
     if (selection === focusedSelection.current) return
     focusedSelection.current = selection
     selectFocusedShift(addShift)
-  }, [employeeId, focusRequest?.shiftId, addShift, maintenanceQuery.isSuccess])
+  }, [employeeId, focusedShiftId, addShift, maintenanceQuery.isSuccess, candidatePickerRequired])
+
+  const openedExceptionPunch = useRef('')
+  const punchCandidatesRef = useRef(punchCandidates)
+  punchCandidatesRef.current = punchCandidates
+  const openExactExceptionPunch = useEffectEvent((punch: TimeMaintenanceEvent) => {
+    beginCorrection(punch, punch.voided ? 'restore' : 'adjust')
+  })
+  useEffect(() => {
+    if (!punchFocus || candidatePickerRequired || !maintenanceQuery.isSuccess) return
+    const punch = exactExceptionPunch(punchFocus, punchCandidatesRef.current)
+    if (!punch) return
+    const key = punchFocus.employeeId + ':' + punch.id + ':' + (focusRequest?.requestId ?? 0)
+    if (openedExceptionPunch.current === key) return
+    openedExceptionPunch.current = key
+    openExactExceptionPunch(punch)
+  }, [candidatePickerRequired, focusRequest?.requestId, maintenanceQuery.isSuccess, punchCandidateKey, punchFocus])
 
   function beginCorrection(event: TimeMaintenanceEvent, mode: 'adjust' | 'restore') {
     if (event.employeeId !== employeeId || addMutation.isPending || correctionMutation.isPending) return
@@ -1044,6 +1083,28 @@ export function TimeMaintenanceWorkbench({
 
           {correctionResult ? <div className="inline-success" role="status">{correctionResult}</div> : null}
           {targetQuery.isError && outsideRange ? <div className="inline-alert" role="alert">Could not verify the selected workday. {targetQuery.error.message}</div> : null}
+          {candidatePickerRequired ? (
+            <section className="time-maintenance-context" role="group" aria-label="Choose the punch or assignment to correct">
+              <span>Choose the punch or assignment to correct</span>
+              <p>More than one punch or assignment matches this workday. Select the exact record before correcting or adding time.</p>
+              {punchCandidates.length ? punchCandidates.map((event) => (
+                <button className="secondary-button secondary-button--small" key={event.id} onClick={() => {
+                  setPickedCandidateId(event.id)
+                  setAddShiftId(timecardShiftId(event))
+                  beginCorrection(event, event.voided ? 'restore' : 'adjust')
+                }} type="button">
+                  Choose punch {event.id} · {event.kind.replaceAll('_', ' ')} · {formatOperationalDateTime(event.effectiveAt, { includeTimeZoneName: true })}
+                </button>
+              )) : workdayGroups.map((group) => (
+                <button className="secondary-button secondary-button--small" key={group[0].occurrenceKey} onClick={() => {
+                  setPickedCandidateId(group[0].id)
+                  setAddShiftId(timecardShiftId(group[0]))
+                }} type="button">
+                  Choose assignment {group[0].locationName}
+                </button>
+              ))}
+            </section>
+          ) : null}
           <TimecardTimeline
             groups={dayGroups}
             busy={addMutation.isPending || correctionMutation.isPending}
@@ -1143,7 +1204,7 @@ export function TimeMaintenanceWorkbench({
                 <label>
                   <span>Site/Post</span>
                   <select
-                    disabled={Boolean(focusRequest?.shiftId) || addMutation.isPending || !addEmployeeId || addShiftOptionsQuery.isPending || locationOptionsQuery.isPending}
+                    disabled={Boolean(focusedShiftId) || candidatePickerRequired || addMutation.isPending || !addEmployeeId || addShiftOptionsQuery.isPending || locationOptionsQuery.isPending}
                     onChange={(event) => {
                       const value = event.target.value
                       const useManualLocation = value === MANUAL_SITE_POST_OPTION
@@ -1236,7 +1297,7 @@ export function TimeMaintenanceWorkbench({
                   <strong>{addContext}</strong>
                   <button
                     className="text-button"
-                    disabled={Boolean(focusRequest?.shiftId) || addMutation.isPending}
+                    disabled={Boolean(focusedShiftId) || addMutation.isPending}
                     onClick={() => {
                       setAddShiftId(null)
                       setAddManualLocation('')

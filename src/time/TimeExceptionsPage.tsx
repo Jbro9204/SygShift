@@ -109,6 +109,13 @@ function rowWindow(row: TimekeepingReviewRow): string {
   return `${clockIn} - ${clockOut}`
 }
 
+const timeReviewRefreshKeys = [
+  'time-exceptions-review', 'time-payroll-review', 'timekeeping-review', 'time-command-review',
+  'time-command-attendance-summary', 'time-team-review', 'time-team-summary', 'time-maintenance',
+  'timekeeping-dashboard', 'time-event-correction-queue', 'time-operations-workspace',
+  'time-command-operations-workspace', 'daily-attendance-review', 'time-operations-shell-alerts',
+] as const
+
 function reviewSnapshot(row: TimekeepingReviewRow) {
   return JSON.stringify([row.employeeId, row.operationalDate, row.shiftId, row.payrollOccurrenceKey,
     row.reviewStatus, row.paidMinutes, row.exceptionCodes, row.exceptionDetails, row.eventTimeline])
@@ -256,21 +263,7 @@ export function TimeExceptionsPage() {
         delete next[variables.correctionId]
         return next
       })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['time-exceptions-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-payroll-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['timekeeping-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-command-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-command-attendance-summary'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-team-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-team-summary'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-maintenance'] }),
-        queryClient.invalidateQueries({ queryKey: ['timekeeping-dashboard'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-event-correction-queue'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-operations-workspace'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-command-operations-workspace'] }),
-        queryClient.invalidateQueries({ queryKey: ['daily-attendance-review'] }),
-      ])
+      await Promise.all(timeReviewRefreshKeys.map((key) => queryClient.invalidateQueries({ queryKey: [key] })))
     },
   })
   const resolutionMutation = useMutation({
@@ -291,13 +284,7 @@ export function TimeExceptionsPage() {
     onSuccess: async () => {
       setReceipt('Exception decision recorded. The original punches are unchanged.')
       closeExceptionModal()
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['time-exceptions-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-payroll-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['timekeeping-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-command-review'] }),
-        queryClient.invalidateQueries({ queryKey: ['time-team-review'] }),
-      ])
+      await Promise.all(timeReviewRefreshKeys.map((key) => queryClient.invalidateQueries({ queryKey: [key] })))
     },
   })
 
@@ -382,6 +369,10 @@ export function TimeExceptionsPage() {
       shiftId: row.shiftId,
       requestId: Date.now(),
       throughDate: row.operationalDate,
+      eventIds: row.eventTimeline.map((event) => event.id),
+      scheduledStartsAt: row.scheduledStartsAt,
+      scheduledEndsAt: row.scheduledEndsAt,
+      exceptionCodes: row.exceptionCodes,
     })
   }
 

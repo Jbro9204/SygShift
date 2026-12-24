@@ -50,13 +50,13 @@ vi.mock('../data/timekeeping', async (original) => ({
   restoreTimecardPunch: mocks.restore,
 }))
 
-function mount(locked = true) {
+function mount(locked = true, focusRequest: { shiftId?: string | null; eventIds?: string[]; scheduledStartsAt?: string | null; scheduledEndsAt?: string | null; exceptionCodes?: string[] } | null = locked ? { shiftId: shift.shiftId } : null) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   const invalidate = vi.spyOn(client, 'invalidateQueries')
   render(<QueryClientProvider client={client}><MemoryRouter>
     <TimeMaintenanceWorkbench defaultDate={day} defaultPeriod={period} initialEmployeeId={employeeId}
       lockEmployeeFilter={locked} onSaved={mocks.saved}
-      focusRequest={locked ? { ...period, employeeId, requestId: 1, shiftId: shift.shiftId } : null} />
+      focusRequest={focusRequest ? { ...period, employeeId, requestId: 1, ...focusRequest } : null} />
   </MemoryRouter></QueryClientProvider>)
   return { client, invalidate }
 }
@@ -92,7 +92,7 @@ describe('Supervisor timecard workflows', () => {
     expect(mocks.add).toHaveBeenCalledWith(expect.objectContaining({
       employeeId, kind: 'clock_out', shiftId: shift.shiftId, effectiveAt: shift.endsAt,
     }))
-    for (const key of ['time-operations-workspace', 'time-command-operations-workspace', 'daily-attendance-review', 'time-exceptions-review']) {
+    for (const key of ['time-operations-workspace', 'time-command-operations-workspace', 'daily-attendance-review', 'time-exceptions-review', 'time-operations-shell-alerts']) {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] })
     }
   })
@@ -214,6 +214,26 @@ describe('Supervisor timecard workflows', () => {
       replacementTime: null, voided: true, reason: 'Verified duplicate',
     }))
     expect(mocks.add).not.toHaveBeenCalled()
+  })
+
+  it('opens the exact overnight clock-in for a missing clock-in on that assignment', async () => {
+    mocks.events = [start]
+    mount(true, {
+      shiftId: shift.shiftId, eventIds: ['start'], scheduledStartsAt: shift.startsAt, scheduledEndsAt: shift.endsAt,
+      exceptionCodes: ['missing_clock_in'],
+    })
+    expect(await screen.findByRole('dialog', { name: 'Correct punch' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Choose this punch' })).not.toBeInTheDocument()
+  })
+
+  it('requires a punch choice when the exception has no shift or two punches share the workday', async () => {
+    const other = { ...start, id: 'other', shiftId: 'south', occurrenceKey: 'shift:south:employee:alpha', postName: 'South', locationName: 'Depot' }
+    mocks.events = [start, other]
+    mount(true, { shiftId: null, exceptionCodes: ['missing_clock_in'] })
+    expect(await screen.findByRole('group', { name: 'Choose the punch or assignment to correct' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Correct punch' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Choose punch start/ }))
+    expect(await screen.findByRole('dialog', { name: 'Correct punch' })).toBeInTheDocument()
   })
 
   it('requires confirmation and restores only the voided event on its original assignment', async () => {

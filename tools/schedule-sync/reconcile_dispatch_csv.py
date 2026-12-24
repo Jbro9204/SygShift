@@ -527,7 +527,7 @@ commit;
 
 
 def main() -> None:
-    csv_path = Path(r"C:\Users\Jordan\Downloads\dispatch schedule-LAPTOP-DUUH2O4N(July 26th to Aug 1st).csv")
+    csv_path = Path(r"Downloads/dispatch schedule-LAPTOP-DUUH2O4N(July 26th to Aug 1st).csv")
     output_path = Path(".tmp_schedule_reconcile_20260726.sql")
     targets = target_rows(csv_path)
     output_path.write_text(build_sql(targets), encoding="utf-8")

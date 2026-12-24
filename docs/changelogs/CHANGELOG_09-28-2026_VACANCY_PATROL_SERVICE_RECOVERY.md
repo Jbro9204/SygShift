@@ -197,7 +197,7 @@ separate, auditable record.
   distinct completed/missed reconciliation, Finance disposition, export audit,
   and permission denials without leaving test or employee-history residue.
 - Desktop archive copy:
-  `C:\Users\Jordan\Desktop\SygShift Changelogs\CHANGELOG_09-28-2026_VACANCY_PATROL_SERVICE_RECOVERY.md`
+  `Desktop/SygShift Changelogs\CHANGELOG_09-28-2026_VACANCY_PATROL_SERVICE_RECOVERY.md`
   copied after the final release record was completed.
 
 ## Rollback and operator notes

@@ -15,4 +15,4 @@ The template uses Sygilant's dark masthead and action colors, fixed Outlook dime
 
 ## Release status
 
-Local candidate on `codex/sygshift-inline-mail-20261214`, based on `a07196c06f777d82ab66ee22556bbae012f3f5b9`. No migration, database rollout, commit, push, Cloudflare deployment, or live health/readiness check. The clean, exact-source release gate and fresh authorized Outlook, Gmail, and mobile inbox checks remain pending. Older test messages do not prove this format. Roll back through the guarded Worker process using the verified predecessor at release time; no mail replay or data rollback.
+Local candidate on `sygshift-inline-mail-20261214`, based on `a07196c06f777d82ab66ee22556bbae012f3f5b9`. No migration, database rollout, commit, push, Cloudflare deployment, or live health/readiness check. The clean, exact-source release gate and fresh authorized Outlook, Gmail, and mobile inbox checks remain pending. Older test messages do not prove this format. Roll back through the guarded Worker process using the verified predecessor at release time; no mail replay or data rollback.

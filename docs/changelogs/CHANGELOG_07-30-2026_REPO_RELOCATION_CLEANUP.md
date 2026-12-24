@@ -12,8 +12,8 @@ Moved SygShift work to a clean standalone project path so it no longer needs to 
   - `tmp/`
   - `.reference/`
   - `assets/`
-- Created a clean working clone at `C:\Users\Jordan\Projects\SygShift`.
-- Left the old `C:\Users\Jordan\Documents\DayZ Shirt\sygshift` folder in place as a temporary safety backup because Windows reported the folder was in use and blocked a direct move.
+- Created a clean working clone at `Projects/SygShift`.
+- Left the old `Documents/DayZ Shirt\sygshift` folder in place as a temporary safety backup because Windows reported the folder was in use and blocked a direct move.
 - Confirmed the clean repo does not carry the DayZ reference folder, temporary screenshots/CSV files, or local package-store clutter.
 
 ## Validation
@@ -26,5 +26,5 @@ Moved SygShift work to a clean standalone project path so it no longer needs to 
 
 ## Notes
 
-- The new working location going forward should be `C:\Users\Jordan\Projects\SygShift`.
+- The new working location going forward should be `Projects/SygShift`.
 - The old DayZ-folder copy should be treated as a backup only until it can be safely archived or deleted after any app/process locking it is closed.

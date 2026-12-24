@@ -1,5 +1,10 @@
 # SygShift Development Log
 
+## 12/23/2026 - Phases 6 to 9 release candidate
+
+- Timekeeping exception targeting, ticket-number links, announcement expiration checks, Action Center HR retry, onboarding name check, overdue first-response inbox notices, Time Off helper notes, and repository metadata cleanup. See [release checks and rollback](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_PHASES_6_TO_9_RELEASE.md). Live migration apply and production acceptance remain separate.
+
+
 ## 12/23/2026 - Reliability, patrol, leave and sign-out
 
 - [Release controls](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_RELEASE_PARITY.md), [operational posts](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_FLOATING_PATROL_OPERATIONAL_POSTS.md), [selected dates and staffing](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_SCHEDULER_LEAVE_DATES_AND_ADVISORIES.md), [sign-out](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_SIGN_OUT_CONTINUITY.md). Isolated evidence only; hosted quality, exact ledger verification, promotion and authenticated acceptance remain separate. No automatic changes to leave or scheduling.
@@ -47,7 +52,7 @@
 
 ## 12/11/2026 - SygShift HR forms pause candidate (held)
 
-- The separate HR release candidate removes the built-in HR form catalog and its launch paths from SygShift only. It is preserved on `origin/codex/hold-hr-forms-pause-20261211` and is not part of the operational work-email release. Existing live HR behavior and Sygilant's shared document service remain unchanged by the email release. See `docs/changelogs/CHANGELOG_2026-12-11_SYGSHIFT_HR_FORMS_PAUSE.md`.
+- The separate HR release candidate removes the built-in HR form catalog and its launch paths from SygShift only. It is preserved on `origin/hold-hr-forms-pause-20261211` and is not part of the operational work-email release. Existing live HR behavior and Sygilant's shared document service remain unchanged by the email release. See `docs/changelogs/CHANGELOG_2026-12-11_SYGSHIFT_HR_FORMS_PAUSE.md`.
 
 ## 12/10/2026 - IT ticket escalation
 
@@ -1512,7 +1517,7 @@
 
 ## 09/06/2026 — Canonical Desktop Changelog Folder
 
-- Owner-confirmed Desktop destination: `C:\Users\Jordan\Desktop\SygShift Changelogs`.
+- Owner-confirmed Desktop destination: `Desktop/SygShift Changelogs`.
 - Updated repository and handoff instructions; keep the versioned source in `docs/changelogs/` and the matching Desktop copy at this exact path. Do not use the older `Desktop\Changelog` destination.
 - Documentation-only correction. No application implementation or production deployment is included.
 

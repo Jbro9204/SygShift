@@ -435,7 +435,12 @@ function TimeOffRequestCard({
           {request.cancellationContext?.canReleaseDates && onReleaseDates && <button className="primary-action"
             disabled={mutationPending} type="button" onClick={() => onReleaseDates({ id: request.id, employeeId: request.employee_id,
               name: employeeName(request.employee), context: request.cancellationContext! })}>Release selected dates</button>}
-          {request.cancellationContext?.canEndNow && <p className="form-note">End leave now releases the entire unused remainder immediately.</p>}
+          {request.cancellationContext?.canEndNow && <p className="form-note">End leave now means the employee is returning immediately. It releases all unused leave on this request.</p>}
+          {request.cancellationContext?.canCancel && request.cancellationContext.released?.length
+            ? <p className="form-note">Only future leave remains. Cancel approved time off to release all remaining dates.</p>
+            : request.cancellationContext?.canCancel && request.cancellationContext.canReleaseDates
+              ? <p className="form-note">This leave has not started. Release just the dates you need, or cancel the entire request.</p>
+              : null}
           {request.cancellationContext?.canEndNow && onEndNow
             ? <button className="secondary-button" disabled={mutationPending} onClick={() => onEndNow(request.id)} type="button">End leave now</button>
             : request.cancellationContext?.canCancel && onCancel

@@ -90,7 +90,7 @@ function failed while inserting the new assignment's obligations.
   returned `status: ready`, `ready: true`, and every required binding check
   true.
 - Desktop archive copy: synchronized from this completed release record to
-  `C:\Users\Jordan\Desktop\SygShift Changelogs` after Git publication.
+  `Desktop/SygShift Changelogs` after Git publication.
 
 ## Remaining limitations
 

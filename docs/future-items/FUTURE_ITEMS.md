@@ -3,7 +3,7 @@
 This is the active queue for approved or retained work that has not been completed.
 
 Keep this repository copy synchronized with:
-`C:\Users\Jordan\Desktop\SygShift Future Items\FUTURE_ITEMS.md`
+`Desktop/SygShift Future Items\FUTURE_ITEMS.md`
 
 ## Queue Rules
 

@@ -64,7 +64,7 @@ The final frozen source passed nine restored-fixture groups in `supabase/tests/e
 8. Forced downstream employee and service-marker failures unwind writes and leave no capability.
 9. Deferred cleanup rejects an intentionally leaked capability; sealed ACLs and normal clock input-validation boundary remain intact.
 
-The restored PostgreSQL 18 fixture substitutes its `codex_task` owner/grantor for hosted postgres. The final exact metadata/schema gates also passed there. Its missing hosted Realtime schema produces deferred-live-update warnings; no delivery verification is inferred from those warnings.
+The restored PostgreSQL 18 fixture substitutes its `isolated_fixture` owner/grantor for hosted postgres. The final exact metadata/schema gates also passed there. Its missing hosted Realtime schema produces deferred-live-update warnings; no delivery verification is inferred from those warnings.
 
 Six bounded hosted groups passed on PostgreSQL 17 under one inspected BEGIN/final ROLLBACK, including one minimal new absence and all four table/history/alert/supervisor-queue effects, actual authenticated/service role ACLs, unlinked denial, ordinary direct-write denial, nonurgent marker denial, idempotency and the separate simulated Dispatch result/retry contract. No production maintenance window was edited and no provider was called. The exact atomic release batch, including absent-ledger guard and exact ordered statement-array insert, passed those same groups again. Exact release plus guarded forward recovery also passed under one final ROLLBACK, restoring original fingerprints, retaining sealed empty objects, and recording two distinct forward ledger rows only inside the transaction.
 

@@ -112,4 +112,14 @@ describe('McTester guard Action Center', () => {
     expect(screen.getByRole('button', { name: /I acknowledge/ })).toBeEnabled()
     expect(mock.verify).not.toHaveBeenCalled()
   })
+
+  it('keeps required actions usable when the HR verification window cannot be checked', async () => {
+    mock.fetch.mockResolvedValueOnce(Response.json({ error: 'hr_mfa_window_failed' }, { status: 500 }))
+    mount()
+    expect(await screen.findByText(/HR verification could not be checked/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Retry HR actions' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /I acknowledge/ })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Verify for HR actions' })).not.toBeInTheDocument()
+    expect(mock.verify).not.toHaveBeenCalled()
+  })
 })

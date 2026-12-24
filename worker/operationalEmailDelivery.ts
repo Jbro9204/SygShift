@@ -143,7 +143,7 @@ export function supportTicketNotice(id: string | undefined, number: unknown, con
     const requester = ticketText(context.requester, 80)
     const actor = ticketText(context.actor, 80)
     const topic = ticketText(context.subject, 160)
-    const excerpt = ticketText(context.excerpt, 220)
+    const excerpt = ticketText(context.excerpt, 160)
     if (topic && excerpt && requester && actor) {
       subject += ': ' + topic
       rows.push(['Department', ticketDepartments[context.category]], ['Requester', requester])

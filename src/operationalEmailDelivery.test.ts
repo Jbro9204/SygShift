@@ -112,6 +112,20 @@ describe('operational email delivery recipient boundary', () => {
     const notice = supportTicketNotice(job.aggregateId, undefined)
     expect(notice[ticketAction]).toBe('https://sygilant.us/support?ticket=' + job.aggregateId)
     expect(notice.subject).toBe('Sygilant ticket update')
+    expect(notice.text).not.toContain('app.sygilant.us')
+  })
+
+  it('keeps a routine excerpt within 160 characters', () => {
+    const notice = supportTicketNotice(job.aggregateId, 'TKT-000456', {
+      ...{
+        jobId: job.id, ticketId: job.aggregateId, messageType: 'support_ticket_message',
+        employeeId: employeeA, attemptId: attempt, ticketNumber: 'TKT-000456', status: 'new', priority: 'normal',
+      },
+      scope: 'routine', category: 'technical', requester: 'Robin Fixture', actor: 'Terry Fixture',
+      subject: 'Tablet issue', excerpt: 'A'.repeat(180),
+    })
+    expect(notice.text).toContain('A'.repeat(159) + '…')
+    expect(notice.text).not.toContain('A'.repeat(161))
   })
 
   it('never sends a link when a support claim does not match the exact ticket', async () => {

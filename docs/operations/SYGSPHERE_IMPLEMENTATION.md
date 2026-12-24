@@ -33,4 +33,4 @@ All five stages completed and production deployed on 09/07/2026 UTC. Release evi
 - Actual UI tests at desktop/phone sizes, light/dark themes, keyboard use, drafts, send failures and thread navigation.
 - `pnpm check` and actual-component `tests/e2e/time-clock-workflow.spec.ts` pass after final source changes.
 - Fresh production build after browser tests, then deployment and health/readiness verification.
-- Repository changelog and identical copy in `C:\Users\Jordan\Desktop\SygShift Changelogs`.
+- Repository changelog and identical copy in `Desktop/SygShift Changelogs`.

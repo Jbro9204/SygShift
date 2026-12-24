@@ -8,16 +8,16 @@ Recovered SygShift source files:
 
 | Version | Recovery proof |
 | --- | --- |
-| `20260921182231_support_ticket_email_redesign` | Source from `C:/Users/Jordan/Documents/Codex/2026-09-21/SygShift-ticket-email-redesign`; exact six-statement SplitAndTrim array equals the production ledger. Source commit `793421f1fafc3746159cbc58858c1af77db2cebc`. LF source SHA-256 `8d9cee42149ae4b6c270094f3b1aa40d033c5ea5c664de3db866f65656760985`. |
+| `20260921182231_support_ticket_email_redesign` | Source from `Documents/archive/2026-09-21/SygShift-ticket-email-redesign`; exact six-statement SplitAndTrim array equals the production ledger. Source commit `793421f1fafc3746159cbc58858c1af77db2cebc`. LF source SHA-256 `8d9cee42149ae4b6c270094f3b1aa40d033c5ea5c664de3db866f65656760985`. |
 | `20260921185816_support_ticket_notification_detail` | Same correct owning source tree; exact eleven-statement array equals production. LF source SHA-256 `161cfe87c2bf07cd6d6dae1f8b7fec5ca93c1183902d6205d9c9e9ef1f0e04ef`. |
-| `20260922233000_schedule_client_readiness_selector` | Tracked source from `C:/Users/Jordan/Documents/Codex/2026-06-12/pull-this-repo-and-clone-locally/work/sygshift-client-overhaul`, commit `0b6b35497f7be97ce8a0a5e8cc55b3fee8b0235c`; paired Sygilant rollout document explicitly names this SygShift version. LF source SHA-256 `f1c07b6c53d7bce469410490d1a404786b26cdf6fad55a804ac7ae0fb1f530ac`. The production statement array is empty, so exact applied SQL equivalence remains unproven. |
+| `20260922233000_schedule_client_readiness_selector` | Tracked source from `Documents/archive/2026-06-12/pull-this-repo-and-clone-locally/work/sygshift-client-overhaul`, commit `0b6b35497f7be97ce8a0a5e8cc55b3fee8b0235c`; paired Sygilant rollout document explicitly names this SygShift version. LF source SHA-256 `f1c07b6c53d7bce469410490d1a404786b26cdf6fad55a804ac7ae0fb1f530ac`. The production statement array is empty, so exact applied SQL equivalence remains unproven. |
 
 All three recovered files were absent from the requested checkout and restored with their original identities into its SygShift migration source tree. They were not executed, renamed, reordered, or registered again.
 
 The controlled manifest resolves all captured applied identities to source candidates and source owners. Twenty applied identities have same-name source files with different local timestamps. Their exact applied statement arrays are recovered under the correct owner's private archive:
 
-- SygShift: `C:/Users/Jordan/Projects/SygShift-misty-timezone/backups/overnight-2026-10-19/recovered-migrations/`.
-- Sygilant: `C:/Users/Jordan/Documents/Codex/2026-09-29/rev/work/sygilant-guard-report-hotfix/work/overnight-database-repair-20261019/recovered-migrations/`.
+- SygShift: `Projects/SygShift-misty-timezone/backups/overnight-2026-10-19/recovered-migrations/`.
+- Sygilant: `Documents/archive/2026-09-29/rev/work/sygilant-guard-report-hotfix/work/overnight-database-repair-20261019/recovered-migrations/`.
 
 These JSON source capsules retain original version/name/statements and content hashes. They remain outside the active migration queue; no Sygilant capsule was inserted into unrelated SygShift history. Publicly committing recovered statement bodies requires a separate privacy/source review because historical operational migrations can contain private literals.
 

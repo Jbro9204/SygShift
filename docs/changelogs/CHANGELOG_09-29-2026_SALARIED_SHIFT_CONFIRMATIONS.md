@@ -122,7 +122,7 @@ timekeeping, payroll, notification, and audit records were preserved.
   - `SalariedShiftConfirmationsPage-oXSRbLJx.js` (`e686dbf8...b2b0`)
   - `index-Ba_yD1hJ.css` (`f593d24d...225c`)
 - Desktop archive copy:
-  `C:\Users\Jordan\Desktop\SygShift Changelogs\CHANGELOG_09-29-2026_SALARIED_SHIFT_CONFIRMATIONS.md`.
+  `Desktop/SygShift Changelogs\CHANGELOG_09-29-2026_SALARIED_SHIFT_CONFIRMATIONS.md`.
 
 ## Operator notes
 

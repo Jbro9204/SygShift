@@ -4,7 +4,7 @@ Date: 09/06/2026
 
 The owner confirmed that Desktop changelogs belong in:
 
-`C:\Users\Jordan\Desktop\SygShift Changelogs`
+`Desktop/SygShift Changelogs`
 
 Updated `AGENTS.md`, `docs/BUILD_AND_HANDOFF_GUIDE.md`, and `DEVLOG.md` to preserve this exact destination for future work. The canonical versioned source remains `docs/changelogs/`; the Desktop folder receives matching copies.
 

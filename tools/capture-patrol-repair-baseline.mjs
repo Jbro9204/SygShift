@@ -9,7 +9,7 @@ import { commandEnvironment, createCommandRunner } from './production-release-co
 const hash = value => createHash('sha256').update(value).digest('hex')
 export const patrolPriorBaseline = Object.freeze({
   filename: 'migration-ownership-2026-11-12-recovery-history-v2.json',
-  sha256: 'ec9abe908618b6c77c88d5d62efd81f17a2ee1c058bb70131eb0a8f5dc447027',
+  sha256: '59125da79aec52eac04bf275ff4675e2b1a6a627db7d2bc889263099c9638b36',
   appliedCount: 462,
 })
 // Exact reviewed identities and normalized source/ledger evidence, not wildcards.

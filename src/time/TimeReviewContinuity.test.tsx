@@ -85,7 +85,9 @@ describe('Time review continuity', () => {
     expect(dialog.queryByText(/24.00 paid hr/)).toBeNull()
     expect(dialog.queryByRole('button', { name: 'Approve valid exception' })).toBeNull()
     fireEvent.click(dialog.getByRole('button', { name: 'Correct punches' }))
-    expect(api.focus).toHaveBeenCalledWith(expect.objectContaining(focus))
+    expect(api.focus).toHaveBeenCalledWith(expect.objectContaining({
+      ...focus, eventIds: [], scheduledStartsAt: start, scheduledEndsAt: end, exceptionCodes: ['missing_clock_in', 'zero_paid_minutes'],
+    }))
     const initialFocus = api.focus.mock.calls[0][0]
     await act(async () => { client.setQueryData(['time-exceptions-review', day, day], { ...review, rows: [] }) })
     expect(api.focus.mock.calls.at(-1)?.[0]).toBe(initialFocus)
@@ -126,5 +128,20 @@ describe('Time review continuity', () => {
       occurrenceFingerprint: 'current', operationalDate: day, reason: 'Verified a new event.', shiftId: focus.shiftId,
     }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('refreshes exception, payroll and attendance queries after an audited decision', async () => {
+    const detail = { code: 'unscheduled', status: 'unresolved', policy: 'reviewable', fingerprint: 'current' }
+    api.review.mockResolvedValue({ ...review, rows: [{ ...blocker, exceptionCodes: ['unscheduled'], exceptionDetails: [detail], workedSegments: [] }] })
+    const client = mount()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    fireEvent.click(await screen.findByRole('button', { name: 'Review blocker' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss false positive' }))
+    fireEvent.change(screen.getByLabelText('Required reason'), { target: { value: 'Verified a new event.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm audited decision' }))
+    await waitFor(() => expect(api.resolve).toHaveBeenCalledOnce())
+    for (const key of ['time-exceptions-review', 'time-payroll-review', 'timekeeping-review', 'time-operations-workspace', 'daily-attendance-review', 'time-maintenance', 'time-operations-shell-alerts']) {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] })
+    }
   })
 })

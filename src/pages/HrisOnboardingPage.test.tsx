@@ -115,6 +115,16 @@ describe('HR onboarding wizard', () => {
     expect(screen.getByText(/Assigning another workforce role requires Manage roles permission/)).toBeInTheDocument()
   })
 
+  it('blocks identical legal first and last names before the employment step', async () => {
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start onboarding' }))
+    fireEvent.change(screen.getByLabelText('Legal first name'), { target: { value: '  Taylor ' } })
+    fireEvent.change(screen.getByLabelText('Legal last name'), { target: { value: 'taylor' } })
+    fireEvent.change(screen.getByLabelText('Personal email'), { target: { value: 'taylor.fixture@example.invalid' } })
+    expect(screen.getByRole('alert')).toHaveTextContent('Legal first name and legal last name must be different.')
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  })
+
   it('keeps the exact Recruiting & Licensing label from selection through review', async () => {
     getSessionContext.mockResolvedValue({
       permissions: ['admin.roles.manage', 'hr.onboarding.manage'],

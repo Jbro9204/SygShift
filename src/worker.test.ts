@@ -242,7 +242,7 @@ describe('Cloudflare Worker boundary', () => {
       expect(mail.text).toContain('Department: IT')
       expect(mail.text).toContain('Status: In progress')
       const excerpt = mail.text.split('\n').find(line => /^(?:Reply|Request): /.test(line))?.split(': ')[1]
-      expect(Array.from(excerpt ?? '')).toHaveLength(220)
+      expect(Array.from(excerpt ?? '')).toHaveLength(160)
       expect(mail.html).toContain('Try the &quot;new&quot; view &amp; check')
       expect(mail.html).toContain('Robin &amp; Co')
       expect([...mail.html.matchAll(/href="([^"]+)"/g)].map(match => match[1])).toEqual([url])
@@ -1878,6 +1878,8 @@ describe('Cloudflare Worker boundary', () => {
           ? { status: 'completed', fullReconciliation: false }
         : url.includes('/rpc/service_reconcile_operational_alert_lifecycle')
           ? { status: 'completed', fullReconciliation: false }
+        : url.includes('/rpc/service_queue_support_first_response_overdue')
+          ? { queuedCount: 0, skippedCount: 0 }
           : url.includes('/rpc/service_reconcile_patrol_obligations')
             ? { updated: 0 }
             : url.includes('/rpc/service_publish_due_announcement_work_items')
@@ -1907,7 +1909,7 @@ describe('Cloudflare Worker boundary', () => {
 
     expect(scheduledWork).toHaveLength(1)
     await Promise.all(scheduledWork)
-    expect(fetchMock).toHaveBeenCalledTimes(18)
+    expect(fetchMock).toHaveBeenCalledTimes(19)
     const calledUrls = fetchMock.mock.calls.map(([input]) => String(input))
     for (const rpc of [
       'service_process_due_sygtasks_reminders',
@@ -1915,6 +1917,7 @@ describe('Cloudflare Worker boundary', () => {
       'service_run_timekeeping_automation',
       'service_refresh_attendance_alert_schedule_state',
       'service_reconcile_operational_alert_lifecycle',
+      'service_queue_support_first_response_overdue',
       'service_reconcile_patrol_obligations',
       'service_publish_due_announcement_work_items',
       'service_refresh_hr_offboarding_due_cases',
@@ -2877,7 +2880,8 @@ describe('Cloudflare Worker boundary', () => {
     const callIndex = (rpc: string) => calledUrls.findIndex((url) => url.includes(`/rpc/${rpc}`))
     expect(callIndex('service_run_timekeeping_automation')).toBeGreaterThanOrEqual(0)
     expect(callIndex('service_reconcile_operational_alert_lifecycle')).toBeGreaterThan(callIndex('service_run_timekeeping_automation'))
-    expect(callIndex('service_process_shift_coverage_notification_waves')).toBeGreaterThan(callIndex('service_reconcile_operational_alert_lifecycle'))
+    expect(callIndex('service_queue_support_first_response_overdue')).toBeGreaterThan(callIndex('service_reconcile_operational_alert_lifecycle'))
+    expect(callIndex('service_process_shift_coverage_notification_waves')).toBeGreaterThan(callIndex('service_queue_support_first_response_overdue'))
     const generalClaimIndex = fetchMock.mock.calls.findIndex(([input, init]) => isOperationalClaim(input, init, 'general'))
     expect(generalClaimIndex).toBeGreaterThan(callIndex('service_process_shift_coverage_notification_waves'))
     expect(errorSpy.mock.calls.some(([value]) => String(value).includes(`"event":"${expectedEvent}"`))).toBe(true)
@@ -2943,6 +2947,8 @@ describe('Cloudflare Worker boundary', () => {
         ? { status: 'completed' }
         : url.includes('/rpc/service_reconcile_operational_alert_lifecycle')
           ? { status: 'completed' }
+        : url.includes('/rpc/service_queue_support_first_response_overdue')
+          ? { queuedCount: 0, skippedCount: 0 }
           : url.includes('/rpc/service_reconcile_patrol_obligations')
             ? { updated: 0 }
             : url.includes('/rpc/service_publish_due_announcement_work_items')

@@ -49,7 +49,7 @@ notification behavior.
 - Health and readiness returned HTTP 200 after the database and application
   release.
 - Desktop archive copy:
-  `C:\Users\Jordan\Desktop\SygShift Changelogs\CHANGELOG_09-29-2026_TIME_OFF_ARCHIVED_SCHEDULE_REPAIR.md`.
+  `Desktop/SygShift Changelogs\CHANGELOG_09-29-2026_TIME_OFF_ARCHIVED_SCHEDULE_REPAIR.md`.
 
 ## Operator notes
 

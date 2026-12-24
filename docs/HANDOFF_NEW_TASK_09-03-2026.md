@@ -6,7 +6,7 @@ This document onboards a fresh engineering task into the established SygShift pr
 
 ## Canonical workspace and production services
 
-- Canonical local repository: `C:\Users\Jordan\Projects\SygShift`
+- Canonical local repository: `Projects/SygShift`
 - Git remote: `https://github.com/Jbro9204/SygShift.git`
 - Production application: `https://app.sygilant.us`
 - Cloudflare fallback: `https://sygshift.sygilant.workers.dev`

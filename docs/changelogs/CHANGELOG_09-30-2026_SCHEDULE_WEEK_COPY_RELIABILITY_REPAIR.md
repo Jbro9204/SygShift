@@ -110,7 +110,7 @@ installed function definition were verified directly after application.
   - `https://app.sygilant.us`
   - `https://sygshift.sygilant.workers.dev`
 - Desktop archive copy:
-  `C:\Users\Jordan\Desktop\SygShift Changelogs\CHANGELOG_09-30-2026_SCHEDULE_WEEK_COPY_RELIABILITY_REPAIR.md`
+  `Desktop/SygShift Changelogs\CHANGELOG_09-30-2026_SCHEDULE_WEEK_COPY_RELIABILITY_REPAIR.md`
 
 ## Operational notes
 

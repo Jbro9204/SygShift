@@ -128,7 +128,7 @@ protected HR leave decision.
 - Supabase security and performance advisors reported no error-level findings
   after installation.
 - Desktop archive copy:
-  `C:\Users\Jordan\Desktop\SygShift Changelogs\CHANGELOG_09-28-2026_TIME_OFF_WORKSPACE_REBUILD.md`.
+  `Desktop/SygShift Changelogs\CHANGELOG_09-28-2026_TIME_OFF_WORKSPACE_REBUILD.md`.
 
 ## Rollback and operator notes
 

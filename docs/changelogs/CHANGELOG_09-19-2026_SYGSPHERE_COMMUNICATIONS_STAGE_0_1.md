@@ -41,5 +41,5 @@ Recorded the canonical SygShift authority map, a versioned shared communications
 
 - Rollback checkpoint: `rollback/pre-sygsphere-communications-stage0-20260919` at `bbd43d2dff6a79a870f63897ee2ff141e7170f43`.
 - This checkpoint can be reverted without changing production data because it contains no migration or runtime enablement.
-- Stage artifacts were committed at `fd78d65`; the initial verification record is `b7208d7`. The isolated branch is `codex/sygsphere-communications-stage01` and is published only as a reviewable checkpoint, not a production release.
+- Stage artifacts were committed at `fd78d65`; the initial verification record is `b7208d7`. The isolated branch is `sygsphere-communications-stage01` and is published only as a reviewable checkpoint, not a production release.
 - Remaining work: complete actual staging provider evidence, then implement additive tenant/authorization/history data changes before any coordinator or browser media runtime.

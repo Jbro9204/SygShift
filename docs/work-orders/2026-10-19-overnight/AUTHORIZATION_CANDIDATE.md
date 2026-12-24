@@ -32,7 +32,7 @@ Exact atomic release and forward-recovery batches were rendered with the existin
 
 ## Allow/deny matrix and evidence
 
-`supabase/tests/authorization_gap_local_regression.sql` passed all nine groups against the fully restored isolated fixture under one BEGIN and final ROLLBACK. The fixture substitutes only restored owner/ACL grantor `codex_task` for hosted `postgres` during rehearsal; production metadata is verified separately.
+`supabase/tests/authorization_gap_local_regression.sql` passed all nine groups against the fully restored isolated fixture under one BEGIN and final ROLLBACK. The fixture substitutes only restored owner/ACL grantor `isolated_fixture` for hosted `postgres` during rehearsal; production metadata is verified separately.
 
 | Actor/workflow | Verified result |
 | --- | --- |

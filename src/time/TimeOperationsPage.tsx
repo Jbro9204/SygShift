@@ -80,6 +80,7 @@ function invalidateOperations(queryClient: ReturnType<typeof useQueryClient>) {
     queryClient.invalidateQueries({ queryKey: ['request-center'] }),
     queryClient.invalidateQueries({ queryKey: ['open-opportunities'] }),
     queryClient.invalidateQueries({ queryKey: ['weekly-schedule'] }),
+    queryClient.invalidateQueries({ queryKey: ['time-operations-shell-alerts'] }),
   ])
 }
 

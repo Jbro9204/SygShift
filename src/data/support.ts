@@ -71,8 +71,21 @@ export async function getSupportWorkspace(input: { page: number; pageSize: 5 | 1
   return workspaceSchema.parse(data)
 }
 
+const ticketUuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const ticketNumberPattern = /^TKT-[0-9]{6,10}$/i
+
+export async function resolveSupportTicketId(ticketRef: string) {
+  const value = ticketRef.trim()
+  if (ticketUuidPattern.test(value)) return value.toLowerCase()
+  if (!ticketNumberPattern.test(value)) throw new Error('This support ticket could not be loaded.')
+  const { data, error } = await getSupabaseClient().rpc('resolve_support_ticket_id', { target_ticket_ref: value.toUpperCase() })
+  if (error) supportError(error, 'This support ticket could not be loaded.')
+  return z.string().uuid().parse(data)
+}
+
 export async function getSupportTicket(ticketId: string) {
-  const { data, error } = await getSupabaseClient().rpc('read_support_ticket', { target_ticket_id: ticketId })
+  const resolvedId = await resolveSupportTicketId(ticketId)
+  const { data, error } = await getSupabaseClient().rpc('read_support_ticket', { target_ticket_id: resolvedId })
   if (error) supportError(error, 'This support ticket could not be loaded.')
   return ticketDetailSchema.parse(data)
 }

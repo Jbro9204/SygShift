@@ -69,7 +69,7 @@ Consequences:
 - Release review and rollback analysis are incomplete.
 - Database behavior can change without the active repository reflecting it.
 
-The repository itself acknowledges earlier drift in [DEVLOG.md](C:/Users/Jordan/Projects/SygShift-misty-timezone/DEVLOG.md:1278).
+The repository itself acknowledges earlier drift in [DEVLOG.md](Projects/SygShift-misty-timezone/DEVLOG.md:1278).
 
 Do not blindly “repair” the migration ledger. Production needs to be captured as a controlled baseline first.
 
@@ -77,10 +77,10 @@ Do not blindly “repair” the migration ledger. Production needs to be capture
 
 The most operationally relevant are:
 
-- `service_enqueue_hr_task_escalations`: invalid SQL alias usage. The scheduled Worker calls it from [worker/index.ts](C:/Users/Jordan/Projects/SygShift-misty-timezone/worker/index.ts:8651).
-- `service_hr_operational_action`: ambiguous `employee_id`. The Worker calls it from [worker/index.ts](C:/Users/Jordan/Projects/SygShift-misty-timezone/worker/index.ts:6121).
-- `service_save_hr_workflow_draft`: ambiguous `definition_id` in [20260830223000_hris_stage5_reliability_controls.sql](C:/Users/Jordan/Projects/SygShift-misty-timezone/supabase/migrations/20260830223000_hris_stage5_reliability_controls.sql:170).
-- `private.enqueue_hr_workflow_jobs`: malformed JSON/array expression in the same [migration](C:/Users/Jordan/Projects/SygShift-misty-timezone/supabase/migrations/20260830223000_hris_stage5_reliability_controls.sql:294).
+- `service_enqueue_hr_task_escalations`: invalid SQL alias usage. The scheduled Worker calls it from [worker/index.ts](Projects/SygShift-misty-timezone/worker/index.ts:8651).
+- `service_hr_operational_action`: ambiguous `employee_id`. The Worker calls it from [worker/index.ts](Projects/SygShift-misty-timezone/worker/index.ts:6121).
+- `service_save_hr_workflow_draft`: ambiguous `definition_id` in [20260830223000_hris_stage5_reliability_controls.sql](supabase/migrations/20260830223000_hris_stage5_reliability_controls.sql:170).
+- `private.enqueue_hr_workflow_jobs`: malformed JSON/array expression in the same [migration](supabase/migrations/20260830223000_hris_stage5_reliability_controls.sql:294).
 
 Four additional errors affect import, legacy promotion, and backfill functions. Some may be dormant, but the Worker-facing functions are active reliability concerns.
 
@@ -96,7 +96,7 @@ Four additional errors affect import, legacy promotion, and backfill functions. 
 
 - Permission errors are occurring for `get_session_context` and `employee_effective_permissions`. These need caller/grant-path tracing.
 
-- The notification outbox has one `schedule_published` item permanently stranded at five attempts—neither delivered nor failed. The claimant stops selecting it after attempt five. The relevant behavior begins in [20260909220000_employee_writeup_and_signature_delivery.sql](C:/Users/Jordan/Projects/SygShift-misty-timezone/supabase/migrations/20260909220000_employee_writeup_and_signature_delivery.sql:243).
+- The notification outbox has one `schedule_published` item permanently stranded at five attempts—neither delivered nor failed. The claimant stops selecting it after attempt five. The relevant behavior begins in [20260909220000_employee_writeup_and_signature_delivery.sql](supabase/migrations/20260909220000_employee_writeup_and_signature_delivery.sql:243).
 
 - There were 19 recent email-delivery failures, but all involved one recipient suppressed by the email provider after bounces or spam reports. This is not a general email-provider outage.
 
@@ -108,7 +108,7 @@ Four additional errors affect import, legacy promotion, and backfill functions. 
 
   Intentional suppression should not be classified as operational failure.
 
-- `private.audit_events` contains 312,415 records and occupies about 549 MiB—roughly two-thirds of the database. More than 5,800 recent shift audit entries only changed `updated_at`. Audit history must be preserved, but partitioning/archival and no-op reduction are warranted. The full-row audit behavior originates in [202607030001_foundation.sql](C:/Users/Jordan/Projects/SygShift-misty-timezone/supabase/migrations/202607030001_foundation.sql:788).
+- `private.audit_events` contains 312,415 records and occupies about 549 MiB—roughly two-thirds of the database. More than 5,800 recent shift audit entries only changed `updated_at`. Audit history must be preserved, but partitioning/archival and no-op reduction are warranted. The full-row audit behavior originates in [202607030001_foundation.sql](supabase/migrations/202607030001_foundation.sql:788).
 
 - 738 foreign keys lack supporting indexes. These should be prioritized by actual workload, not automatically added in bulk.
 

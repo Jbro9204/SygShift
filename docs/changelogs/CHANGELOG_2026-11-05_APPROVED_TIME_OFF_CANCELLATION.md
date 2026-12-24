@@ -78,7 +78,7 @@ It has no production connection mode and creates no real requests or punches.
 The source checkout also contains unrelated unfinished own-time-label changes.
 They are excluded. After the managed worktree tool failed without creating a
 registered worktree, the authorized ordinary clone/setup workflow prepared
-`C:/Users/Jordan/Projects/SygShift-time-off-release-20261105` from the verified
+`Projects/SygShift-time-off-release-20261105` from the verified
 HTTPS origin on clean `main` at `5d9f3cb`. Only the 13 reviewed cancellation
 paths were transferred; no unrelated label diff or source evidence was copied.
 The normal hooks, complete gate and forward-migration procedure remain required.

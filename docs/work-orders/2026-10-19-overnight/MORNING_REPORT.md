@@ -22,7 +22,7 @@ Run date: 10/19/2026. Scheduled window: 10/19/2026 7:00 PM EDT through 10/20/202
 
 ## 1. Recovery baseline and fallback
 
-The baseline is retained at `C:/Users/Jordan/Projects/SygShift-misty-timezone/backups/overnight-2026-10-19`, protected by an ACL limited to Jordan, SYSTEM and Administrators and ignored by Git. No credentials or employee exports were committed.
+The baseline is retained at `Projects/SygShift-misty-timezone/backups/overnight-2026-10-19`, protected by an ACL limited to Jordan, SYSTEM and Administrators and ignored by Git. No credentials or employee exports were committed.
 
 | Artifact | Size / signature |
 | --- | --- |
@@ -40,7 +40,7 @@ Installed function repairs use exact pre-definition fingerprints, bounded transa
 
 The shared tenant-validation trigger evaluated `NEW.resource_type` inside a combined ELSIF predicate even for tables without that column. It is attached to eighteen tables; only two expose that field. A nested table-specific branch prevents binding a nonexistent field while retaining tenant checks.
 
-Owning source: `C:/Users/Jordan/Documents/Codex/2026-09-29/rev/work/sygilant-guard-report-hotfix`, not SygShift migration history. Applied version `20261019225937_client_portal_trigger_table_dispatch_repair` contains five exact statements. Migration source SHA-256: `c74076c75936741500be62a25bc91cb571d6777930808fe6c75ac30e9c30c17e`. Ledger statement-array signature: `1a4b1919ec6a6fab21b58c97b16caacd273280eecf75f9b91849690b14b16d02`. Function MD5: `4f9c4de7edb1c1313f231901292b77e1` → `156393c7b7d7d7c5b7faa51255dfea2c`.
+Owning source: `Documents/archive/2026-09-29/rev/work/sygilant-guard-report-hotfix`, not SygShift migration history. Applied version `20261019225937_client_portal_trigger_table_dispatch_repair` contains five exact statements. Migration source SHA-256: `c74076c75936741500be62a25bc91cb571d6777930808fe6c75ac30e9c30c17e`. Ledger statement-array signature: `1a4b1919ec6a6fab21b58c97b16caacd273280eecf75f9b91849690b14b16d02`. Function MD5: `4f9c4de7edb1c1313f231901292b77e1` → `156393c7b7d7d7c5b7faa51255dfea2c`.
 
 Source commits pushed to Sygilant main: implementation `db1292a239a98c67a665a75d38360a9b8cadf935`, activation `796ce9bf4b91b5bfb3066f68a3c8d698c7dfff0b`, recovered-work evidence `2027bb23513e64e25c4324bbc5f807eb0e045173`. Pages deployment was intentionally skipped; this was a database-only fix.
 

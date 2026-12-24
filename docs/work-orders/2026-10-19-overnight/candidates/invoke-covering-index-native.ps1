@@ -4,10 +4,10 @@ param(
   [switch]$ExecuteReviewedChange
 )
 $ErrorActionPreference = 'Stop'
-$taskRoot = 'C:\Users\Jordan\Projects\SygShift-misty-timezone'
+$taskRoot = 'Projects/SygShift-misty-timezone'
 $taskProjectRef = 'eqkdfrbwtioiqtjsyglg'
 $taskExpectedHost = 'aws-0-us-east-1.pooler.supabase.com'
-$taskCli = 'C:\Users\Jordan\AppData\Local\pnpm\store\v11\links\@supabase\cli-windows-x64\2.121.0\f06c10d6d3690abb05702fdd53d5094a817bdd1903aa5e65deecb9f14ebef358\node_modules\@supabase\cli-windows-x64\bin\supabase.exe'
+$taskCli = 'AppData/Local/pnpm/store/v11/links/@supabase/cli-windows-x64/2.121.0/f06c10d6d3690abb05702fdd53d5094a817bdd1903aa5e65deecb9f14ebef358/node_modules/@supabase/cli-windows-x64/bin/supabase.exe'
 $taskPsql = 'C:\Program Files\PostgreSQL\18\bin\psql.exe'
 $taskCandidateRoot = Join-Path $taskRoot 'docs\work-orders\2026-10-19-overnight\candidates'
 $taskEvidenceRoot = Join-Path $taskRoot 'backups\overnight-2026-10-19'

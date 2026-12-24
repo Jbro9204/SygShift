@@ -30,12 +30,12 @@ export function SupportTicketsPage() {
   const queryInput = useMemo(() => ({ page, pageSize, search, status }), [page, pageSize, search, status])
   const workspaceQuery = useQuery({ enabled: isSupabaseConfigured, queryFn: () => getSupportWorkspace(queryInput), queryKey: ['support', 'workspace', queryInput], refetchInterval: 30_000, refetchOnWindowFocus: true })
   const detailQuery = useQuery({ enabled: isSupabaseConfigured && Boolean(selectedId), queryFn: () => getSupportTicket(selectedId!), queryKey: ['support', 'ticket', selectedId], refetchInterval: 30_000, refetchOnWindowFocus: true })
-  const assigneesQuery = useQuery({ enabled: Boolean(detailQuery.data?.canManage && selectedId), queryFn: () => getSupportTicketAssignees(selectedId!), queryKey: ['support', 'assignees', selectedId] })
+  const ticket = detailQuery.data
+  const assigneesQuery = useQuery({ enabled: Boolean(ticket?.canManage && ticket.id), queryFn: () => getSupportTicketAssignees(ticket!.id), queryKey: ['support', 'assignees', ticket?.id] })
   const refresh = async () => Promise.all([queryClient.invalidateQueries({ queryKey: ['support', 'workspace'] }), queryClient.invalidateQueries({ queryKey: ['support', 'ticket', selectedId] }), queryClient.invalidateQueries({ queryKey: ['my-notifications'] })])
   const replyMutation = useMutation({ mutationFn: (input: ReplyInput) => addSupportTicketMessage(input.ticketId, input.body, input.internal), onSuccess: refresh })
-  const updateMutation = useMutation({ mutationFn: (changes: { status?: SupportTicketStatus; priority?: SupportTicketPriority; assignedTo?: string | null }) => updateSupportTicket(selectedId!, changes), onSuccess: refresh })
+  const updateMutation = useMutation({ mutationFn: (changes: { status?: SupportTicketStatus; priority?: SupportTicketPriority; assignedTo?: string | null }) => updateSupportTicket(ticket!.id, changes), onSuccess: refresh })
   const workspace = workspaceQuery.data
-  const ticket = detailQuery.data
   const lifecycle = ticket ? supportLifecycle(ticket.status) : null
   const { reset: resetReply } = replyMutation
   const { reset: resetUpdate } = updateMutation
@@ -58,6 +58,9 @@ export function SupportTicketsPage() {
   useEffect(() => {
     if (!selectedId && workspace?.tickets[0]) setParams({ ticket: workspace.tickets[0].id }, { replace: true })
   }, [selectedId, setParams, workspace?.tickets])
+  useEffect(() => {
+    if (ticket?.id && selectedId && selectedId !== ticket.id) setParams({ ticket: ticket.id }, { replace: true })
+  }, [selectedId, setParams, ticket?.id])
 
   return <div className="page page--support support-workspace">
     <section className="page-intro support-hero"><div><p className="eyebrow">Help &amp; Support</p><h1>{workspace?.permissions.staffAccess ? 'Support Tickets' : 'My Support Tickets'}</h1><p className="page-summary">{workspace?.permissions.staffAccess ? 'Work the requests routed to your authorized roles. Administrators can access every ticket.' : 'Review your requests, responses, and current status in one place.'}</p></div><div className="support-hero__actions"><button className="secondary-button" onClick={() => void refresh()} type="button"><RefreshCw size={18} />Refresh</button><SupportHelpButton entry="workspace" /></div></section>
@@ -77,7 +80,7 @@ export function SupportTicketsPage() {
           {assigneesQuery.isError && ticket.canManage ? <p className="inline-alert support-update-result" role="alert">Authorized handlers could not be loaded. Refresh to try again.</p> : null}
           <section className="support-original-request"><h3>Original request</h3><p>{ticket.description}</p>{ticket.sourcePath ? <small>Submitted from {ticket.sourcePath}</small> : null}</section>
           <section className="support-conversation" aria-label="Ticket conversation"><h3>Conversation</h3>{ticket.messages.length === 0 ? <p className="support-empty-conversation">No replies yet.</p> : ticket.messages.map((message) => <article className={message.visibility === 'internal' ? 'support-message support-message--internal' : 'support-message'} key={message.id}><header><strong>{message.author.name}</strong><span>{message.visibility === 'internal' ? 'Internal note · ' : ''}{formatOperationalDateTime(message.createdAt)}</span></header><p>{message.body}</p></article>)}</section>
-          {ticket.id === selectedId ? <SupportReply key={`${scopeKey}:${ticket.id}:${ticket.category}:${ticket.confidential}:${ticket.canManage}`} ticket={ticket} replyMutation={replyMutation} /> : null}
+          {ticket ? <SupportReply key={`${scopeKey}:${ticket.id}:${ticket.category}:${ticket.confidential}:${ticket.canManage}`} ticket={ticket} replyMutation={replyMutation} /> : null}
           {ticket.canManage && ticket.events.length > 0 ? <details className="support-history"><summary><Clock3 size={17} />Ticket history</summary>{ticket.events.map((event) => <div key={event.id}><UserRoundCheck size={15} /><span><strong>{statusLabel(event.type)}</strong> by {event.actorName}</span><time>{formatOperationalDateTime(event.createdAt)}</time></div>)}</details> : null}
         </> : null}</div>
       </section>
