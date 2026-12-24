@@ -8,7 +8,7 @@ const teamAttendancePage = readFileSync(join(root, 'src', 'time', 'TimeTeamAtten
 
 describe('timecard current-week defaults', () => {
   it('opens standalone Time Maintenance to the current payroll week', () => {
-    expect(timePage).toContain("import { currentPayrollWeek } from '../time/timeRules'")
+    expect(timePage).toMatch(/import\s*\{[^}]*\bcurrentPayrollWeek\s*(?:,[^}]*)?\}\s*from '\.\.\/time\/timeRules'/)
     expect(timePage).toContain('defaultPeriod ?? currentPayrollWeek()')
     expect(timePage).not.toContain('defaultPeriod ?? completedPayrollPeriod()')
   })
@@ -25,5 +25,7 @@ describe('timecard current-week defaults', () => {
     expect(teamAttendancePage).toContain('defaultPeriod={{ fromDate, throughDate }}')
     expect(timePage).toContain('setFromDate(focusRequest.fromDate)')
     expect(timePage).toContain('setThroughDate(focusRequest.throughDate)')
+    expect(timePage).toContain('const maintenanceFrom = conflictDay ? adjacentOperationalDate(conflictDay, -1) : fromDate')
+    expect(timePage).toContain('const maintenanceThrough = conflictDay ? adjacentOperationalDate(conflictDay, 1) : throughDate')
   })
 })
