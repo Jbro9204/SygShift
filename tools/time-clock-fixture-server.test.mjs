@@ -104,10 +104,11 @@ test('starts one loopback-only Time Clock fixture with an isolated Vite cache an
   assert.equal(calls[0].serverOptions.configFile, join(cwd, 'tests', 'fixtures', 'clock-vite.config.ts'))
   assert.equal(calls[0].serverOptions.cacheDir, join(runtimeDirectory, 'vite-cache'))
   assert.equal(Object.hasOwn(calls[0].serverOptions, 'optimizeDeps'), false)
-  assert.deepEqual(calls[0].serverOptions.server, { host: '127.0.0.1', port: 0, strictPort: true })
-  assert.deepEqual(calls.slice(1, 5), [
+  assert.deepEqual(calls[0].serverOptions.server, { host: '127.0.0.1', hmr: false, port: 0, strictPort: true })
+  assert.deepEqual(calls.slice(1, 6), [
     'listen',
     { warmup: '/tests/fixtures/clock-ui.tsx' },
+    { warmup: '/tests/fixtures/guard-shell.tsx' },
     'idle',
     { probe: { port: 5186 } },
   ])

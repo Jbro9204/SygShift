@@ -1,8 +1,28 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 const fixture = 'http://127.0.0.1:' + (4186 + Number(process.env.PLAYWRIGHT_PORT_OFFSET ?? 0)) + '/tests/fixtures/guard-shell.html'
 const viewports = [{ width: 320, height: 700 }, { width: 360, height: 800 }, { width: 390, height: 844 }, { width: 412, height: 915 }]
 test.use({ timezoneId: 'America/Denver' })
+
+async function openMissingShiftHome(page: Page, theme: string) {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('requestfailed', request => {
+    if (request.resourceType() === 'script') errors.push(new URL(request.url()).pathname + ': ' + request.failure()?.errorText)
+  })
+  const response = await page.goto(fixture + '?theme=' + theme + '&scenario=missing')
+  expect(response?.status()).toBe(200)
+  // Wait for the actual Guard view to finish initializing, separately from
+  // the unchanged five-second assertion on its missing-shift action.
+  try {
+    await page.locator('main .home-page[class*="home-page--"]').waitFor({ state: 'visible' })
+    await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+  } catch (error) {
+    console.error('Guard Home startup:', errors, await page.locator('body').innerText().catch(() => 'unavailable'))
+    throw error
+  }
+  expect(errors).toEqual([])
+}
 
 test('historical event title and coverage show the month once and retain the request status', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 })
@@ -14,8 +34,7 @@ test('historical event title and coverage show the month once and retain the req
 
 test('wide headers keep one clock and no duplicate mobile shortcut', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 })
-  await page.goto(fixture + '?scenario=missing')
-  await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+  await openMissingShiftHome(page, 'light')
   await expect(page.locator('.user-system-time__time')).toBeVisible()
   await expect(page.locator('.sphere-mobile-launcher')).toBeHidden()
   await expect(page.getByRole('link', { name: 'Open My Account' })).toBeInViewport()
@@ -25,8 +44,7 @@ for (const theme of ['light', 'dark']) {
   for (const viewport of viewports) {
     test('Guard Home fits ' + viewport.width + 'px in ' + theme + ' mode with full account controls', async ({ page }) => {
       await page.setViewportSize(viewport)
-      await page.goto(fixture + '?theme=' + theme + '&scenario=missing')
-      await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+      await openMissingShiftHome(page, theme)
       await expect(page.locator('.sphere-mobile-launcher')).toContainText('99+')
       await expect(page.locator('.user-menu__avatar')).toHaveText('TM')
       const layout = await page.evaluate(() => {

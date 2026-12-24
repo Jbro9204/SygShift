@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite'
 const basePort = 4186
 const fixturePath = '/tests/fixtures/clock-ui.html'
 const fixtureEntryPath = '/tests/fixtures/clock-ui.tsx'
+const guardEntryPath = '/tests/fixtures/guard-shell.tsx'
 const fixtureMarker = '<title>Time clock regression fixture</title>'
 const defaultCreateTimeoutMs = 30_000
 const defaultListenTimeoutMs = 30_000
@@ -253,6 +254,7 @@ export async function startTimeClockFixtureServer(options = {}) {
         logLevel: 'error',
         server: {
           host: '127.0.0.1',
+          hmr: false,
           // Let the operating system choose an unused loopback socket. The
           // browser child receives the exact derived offset only after Vite
           // confirms the port it actually bound.
@@ -274,7 +276,7 @@ export async function startTimeClockFixtureServer(options = {}) {
         if (typeof viteServer.warmupRequest !== 'function') {
           throw new Error('Time Clock fixture Vite server does not support request warmup.')
         }
-        return viteServer.warmupRequest(fixtureEntryPath)
+        return Promise.all([viteServer.warmupRequest(fixtureEntryPath), viteServer.warmupRequest(guardEntryPath)])
       }),
       warmupTimeoutMs,
       'Time Clock fixture module warmup did not finish before its deadline.',
