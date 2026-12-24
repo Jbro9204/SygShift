@@ -1,4 +1,6 @@
-import { Navigate, useLocation } from 'react-router-dom'
+import { Navigate, useLocation, useOutletContext } from 'react-router-dom'
+import type { SessionContext } from '../data/auth'
+import { timeToolsDestination } from './timePermissions'
 
 function LegacyTimeRedirect({ destination }: { destination: string }) {
   const location = useLocation()
@@ -6,7 +8,10 @@ function LegacyTimeRedirect({ destination }: { destination: string }) {
 }
 
 export function LegacyTimeToolsRedirect() {
-  return <LegacyTimeRedirect destination="/time/my-time" />
+  const session = useOutletContext<SessionContext | null | undefined>()
+  if (!session) return <p role="status">Checking time access…</p>
+  const destination = timeToolsDestination(session)
+  return destination ? <LegacyTimeRedirect destination={destination} /> : <Navigate replace to="/time" />
 }
 
 export function LegacyTimecardsRedirect() {

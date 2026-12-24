@@ -56,6 +56,19 @@ test('McTester: at the review deadline a missing departure becomes actionable', 
 })
 
 for (const readOnly of [false, true]) {
+  test('McTester: Payroll Time Tools opens Team with the selected dates for a ' + (readOnly ? 'viewer' : 'manager'), async ({ page }) => {
+    await openReview(page, '?scenario=mixed' + (readOnly ? '&readonly' : ''))
+    const tools = page.getByRole('link', { name: 'Time Tools', exact: true })
+    await expect(tools).toHaveAttribute('href', '/time/team?from=2026-12-20&through=2026-12-26')
+    await tools.click()
+    await expect(page.getByRole('heading', { name: 'Team Attendance', exact: true })).toBeVisible()
+    await expect(page.getByLabel('From', { exact: true })).toHaveValue('2026-12-20')
+    await expect(page.getByLabel('Through', { exact: true })).toHaveValue('2026-12-26')
+    await page.getByRole('button', { name: /Test McTester/ }).click()
+    await expect(page.getByRole('button', { name: 'Open Employee Time' })).toHaveCount(readOnly ? 0 : 1)
+    if (readOnly) await expect(page.getByText('View-only access')).toBeVisible()
+  })
+
   test('McTester: active shift and duplicate punches with ' + (readOnly ? 'view only' : 'time management only'), async ({ page }) => {
     await openReview(page, '?scenario=mixed' + (readOnly ? '&readonly' : ''))
     await expect(page.getByRole('heading', { name: /Shifts in progress/i })).toBeVisible()

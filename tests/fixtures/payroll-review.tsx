@@ -1,7 +1,8 @@
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { TimePayrollPage } from '../../src/time/TimePayrollPage'
+import { TimeTeamAttendancePage } from '../../src/time/TimeTeamAttendancePage'
 import { parseTimekeepingReview } from '../../src/data/timekeeping'
 import { setPayrollRefresh } from './scheduler-qa-data'
 import '../../src/index.css'
@@ -136,6 +137,13 @@ client.setQueryData(['session-context'], {
 client.setQueryData(['time-payroll-rules'], null)
 client.setQueryData(['time-payroll-review', day, through], initial)
 client.setQueryData(['time-payroll-accountability', day, through], [])
+client.setQueryData(['time-team-rules'], null)
+client.setQueryData(['time-team-summary', day, through], {
+  rows: [{ ...dayShift('2026-12-24', true), scheduledShiftCount: 1, workedSegmentCount: 0, pendingCorrectionCount: 0 }],
+})
+client.setQueryData(['live-time-roster'], {
+  rows: [{ ...employee, role: 'guard', status: 'working', locationName: 'Site T' }], workingCount: 1, breakCount: 0,
+})
 client.setQueryData(['payroll-export-history'], [])
 client.setQueryData(['time-maintenance-review-summary', focused, focused], { ...review, fromDate: focused, throughDate: focused })
 client.setQueryData(['time-maintenance', from, to, employeeId], {
@@ -150,7 +158,10 @@ for (const key of ['time-maintenance-add-shift-options', 'time-maintenance-shift
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}>
     <MemoryRouter initialEntries={['/payroll/review?from=' + day + '&through=' + through]}>
-      <TimePayrollPage />
+      <Routes>
+        <Route path="/payroll/*" element={<TimePayrollPage />} />
+        <Route path="/time/team" element={<TimeTeamAttendancePage />} />
+      </Routes>
     </MemoryRouter>
   </QueryClientProvider>,
 )

@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/24/2026 - Time Tools navigation
+
+- Payroll opens Team Attendance for authorized staff with the selected period. Guard self-service and separate editing privileges are preserved. See [scope and verification](docs/changelogs/CHANGELOG_2026-12-24_SYGSHIFT_TIME_TOOLS_TEAM.md).
+
 ## 12/23/2026 - Phases 6 to 9 release candidate
 
 - Timekeeping exception targeting, ticket-number links, announcement expiration checks, Action Center HR retry, onboarding name check, overdue first-response inbox notices, Time Off helper notes, and repository metadata cleanup. See [release checks and rollback](docs/changelogs/CHANGELOG_2026-12-23_SYGSHIFT_PHASES_6_TO_9_RELEASE.md). Live migration apply and production acceptance remain separate.

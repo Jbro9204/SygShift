@@ -49,7 +49,7 @@ export const routeAccessPolicies: Readonly<Record<string, RouteAccessPolicy>> = 
   '/scheduler': { anyOf: ['scheduler.view', 'scheduler.manage', 'schedule.manage'] },
   '/events': { anyOf: ['events.view', 'events.manage', 'shift_pool.view', 'shift_pool.manage'] },
   '/time': { anyOf: ['time.self.view', 'time.punch', 'time.view', 'time.manage', 'time.export_payroll'] },
-  '/time/tools': { anyOf: ['time.self.view', 'time.punch', 'time.manage'] },
+  '/time/tools': { anyOf: ['time.self.view', 'time.punch', 'time.view', 'time.manage'] },
   '/time/my-time': { anyOf: ['time.self.view', 'time.punch', 'time.manage'] },
   '/time/team': { anyOf: ['time.view', 'time.manage'] },
   '/time/on-duty': { anyOf: ['time.view', 'time.manage'] },

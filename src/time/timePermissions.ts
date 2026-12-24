@@ -1,4 +1,12 @@
 import type { SessionContext } from '../data/auth'
+import { canAccessRoute } from '../app/accessPolicy'
+
+// Payroll export and exception review alone do not grant access to Team.
+export function timeToolsDestination(session: Pick<SessionContext, 'permissions'> | null | undefined) {
+  if (canAccessRoute('/time/team', session)) return '/time/team'
+  if (canAccessRoute('/time/my-time', session)) return '/time/my-time'
+  return null
+}
 
 export function hasTimePermission(
   session: SessionContext | null | undefined,

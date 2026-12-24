@@ -46,7 +46,7 @@ import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from './timekeepingReviewRetry'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
-import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime } from './timePermissions'
+import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime, timeToolsDestination } from './timePermissions'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
 import { isPayrollRowReady, openShiftReviewAt, payrollExportFileName, payrollReviewStatus, punchConflictGuidance, punchConflictLabel } from './timePayroll'
 import { reviewPunchEvidence } from './exceptionPunchFocus'
@@ -1073,6 +1073,7 @@ export function TimePayrollPage() {
   const exportAllowed = canExportPayroll(sessionQuery.data)
   const manageAllowed = canManageTime(sessionQuery.data)
   const assignmentCorrectionAllowed = canOverridePayrollAssignment(sessionQuery.data)
+  const toolsDestination = timeToolsDestination(sessionQuery.data)
   const rulesAllowed = sessionQuery.data?.role === 'admin'
   const reviewNeeded = activeSection !== 'rules'
   const rulesQuery = useQuery({
@@ -1395,7 +1396,7 @@ export function TimePayrollPage() {
       <TimePageHeader
         actions={<>
           {reviewNeeded && <TimeButton icon={RefreshCw} loading={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()}>Refresh review</TimeButton>}
-          <Link className="time-button time-button--secondary" to="/time/tools"><Timer aria-hidden="true" size={18} /><span>Time Tools</span></Link>
+          {toolsDestination && <Link className="time-button time-button--secondary" to={toolsDestination + workspaceSearch}><Timer aria-hidden="true" size={18} /><span>Time Tools</span></Link>}
         </>}
         eyebrow={workspaceHeading[activeSection].eyebrow}
         summary={workspaceHeading[activeSection].summary}

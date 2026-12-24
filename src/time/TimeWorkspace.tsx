@@ -130,7 +130,7 @@ function StandardTimeWorkspace() {
 
   const tabs = [
     { icon: Gauge, label: 'Overview', path: '/time', visible: true, end: true },
-    { icon: UserRound, label: 'My Time', path: '/time/my-time', visible: ownTimeAllowed },
+    { icon: UserRound, label: 'My Time', path: '/time/my-time', visible: canAccessRoute('/time/my-time', session) },
     { icon: UsersRound, label: 'Team', path: '/time/team', visible: teamAllowed },
     { icon: ListChecks, label: 'Review Queue', path: '/time/review', visible: reviewAllowed },
     { icon: BriefcaseBusiness, label: 'Operations', path: '/time/operations', visible: operationsAllowed },
@@ -244,7 +244,7 @@ function StandardTimeWorkspace() {
       </nav>
 
       <div className="time-workspace-content">
-        <Outlet />
+        <Outlet context={session} />
       </div>
       {earlyClockIn.restriction ? (
         <EarlyClockInWarningDialog
