@@ -1,3 +1,5 @@
+import { shareTheme, workspaceTheme } from './workspaceView'
+
 export const THEME_STORAGE_KEY = 'sygshift.theme'
 
 export type SygShiftTheme = 'light' | 'dark'
@@ -9,6 +11,8 @@ function systemTheme(): SygShiftTheme {
 }
 
 export function getCurrentTheme(): SygShiftTheme {
+  const shared = workspaceTheme()
+  if (shared) return shared
   const documentTheme = document.documentElement.dataset.theme
   if (documentTheme === 'light' || documentTheme === 'dark') return documentTheme
 
@@ -31,6 +35,7 @@ export function applyTheme(theme: SygShiftTheme, persist = true): void {
   )
 
   if (!persist) return
+  shareTheme(theme)
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, theme)
   } catch {

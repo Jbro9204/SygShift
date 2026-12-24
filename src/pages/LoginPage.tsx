@@ -191,7 +191,7 @@ export function LoginPage() {
           <h1 id="login-title">Sign in to your schedule workspace.</h1>
           <p>
             Use the username assigned in the employee directory. Administrators and supervisors
-            will be asked for an authenticator code before protected tools open.
+            can verify with a security key or an authenticator code before protected tools open.
           </p>
         </div>
 

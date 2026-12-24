@@ -3,6 +3,7 @@ import { fetchWithIdentityVerification, supabaseWithIdentityVerification } from 
 import { getSupabaseClient } from '../lib/supabase'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
 import { hasPunchConflict, scopedPayrollNotes } from '../time/payrollEvidence'
+import { validTimeReviewPeriod } from '../time/timekeepingReviewRetry'
 
 const timeEventKindSchema = z.enum(['clock_in', 'break_start', 'break_end', 'clock_out'])
 const timeEventSourceSchema = z.enum(['web', 'mobile_web', 'supervisor', 'import', 'system'])
@@ -580,6 +581,11 @@ const teamAttendanceSummaryRowSchema = z.object({
   workedSegmentCount: z.number().int().nonnegative().default(0),
   pendingCorrectionCount: z.number().int().nonnegative().default(0),
   incompletePunchCount: z.number().int().nonnegative().optional(),
+  activeShift: z.object({
+    shiftId: z.string().uuid().nullable(), clockInId: z.string().uuid(),
+    clockedInAt: z.string(), scheduledEndsAt: z.string().nullable(),
+    timeZone: z.string(), operationalDate: z.string(),
+  }).nullable().optional(),
 })
 
 const teamAttendanceSummarySchema = z.object({
@@ -634,6 +640,11 @@ const teamAttendanceTotalsSchema = z.object({
     workedSegmentCount: z.number().int().nonnegative(),
     pendingCorrectionCount: z.number().int().nonnegative(),
     incompletePunchCount: z.number().int().nonnegative().optional(),
+    activeShift: z.object({
+      shiftId: z.string().uuid().nullable(), clockInId: z.string().uuid(),
+      clockedInAt: z.string(), scheduledEndsAt: z.string().nullable(),
+      timeZone: z.string(), operationalDate: z.string(),
+    }).nullable().optional(),
   })),
 })
 
@@ -1449,6 +1460,9 @@ export async function getTimekeepingReview(input: {
   fromDate: string
   throughDate: string
 }): Promise<TimekeepingReview> {
+  if (!validTimeReviewPeriod(input.fromDate, input.throughDate)) {
+    throw new RangeError('Choose a valid date range of up to 46 days.')
+  }
   const reviewResult = await supabaseWithIdentityVerification(() => getSupabaseClient().rpc('get_timekeeping_review_v2', {
     target_from_date: input.fromDate,
     target_through_date: input.throughDate,
@@ -1457,7 +1471,7 @@ export async function getTimekeepingReview(input: {
   if (error) {
     throw Object.assign(
       new Error(error.message || 'Supervisor time review could not be loaded.'),
-      { code: error.code },
+      { code: error.code, status: reviewResult.status },
     )
   }
   return normalizeTimekeepingReview(data)

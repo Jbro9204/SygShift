@@ -38,6 +38,28 @@ describe('IdentityVerificationModal', () => {
     vi.mocked(securityKeyData.authenticateWithSecurityKey).mockResolvedValue()
   })
 
+  it('offers first-time setup and rechecks without granting access', async () => {
+    vi.mocked(mfaData.listMfaFactors).mockResolvedValueOnce([])
+    const verified = vi.fn()
+    render(<IdentityVerificationModal onCancel={vi.fn()} onVerified={verified} />)
+    expect(await screen.findByRole('link', { name: 'Open Account Security' })).toHaveAttribute('href', '/account-security')
+    expect(screen.getByText(/select Start authenticator setup/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByLabelText('Six-digit code')).toBeVisible()
+    expect(verified).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes failed lookup from unfinished enrollment', async () => {
+    vi.mocked(mfaData.listMfaFactors).mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce([{
+      id: 'pending', friendlyName: 'Unfinished', factorType: 'totp', phone: null, status: 'unverified',
+    }])
+    render(<IdentityVerificationModal onCancel={vi.fn()} onVerified={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not check all')
+    expect(screen.queryByRole('link')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText(/select Restart authenticator setup/)).toBeVisible()
+  })
+
   it('forces authenticator verification and completes the protected action', async () => {
     const verified = vi.fn()
     render(<IdentityVerificationModal onCancel={vi.fn()} onVerified={verified} />)

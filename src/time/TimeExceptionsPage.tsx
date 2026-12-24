@@ -245,8 +245,9 @@ export function TimeExceptionsPage() {
     queryKey: ['time-exceptions-rules'],
   })
 
+  const activePeriod = currentPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
   const completedPeriod = completedPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
-  const { fromDate, throughDate, validPeriod, params: searchParams, setPeriod, updateScope } = useReviewScope(completedPeriod, 45)
+  const { fromDate, throughDate, validPeriod, params: searchParams, setPeriod, updateScope } = useReviewScope(activePeriod, 45)
   const focusedEmployeeId = searchParams.get('employee')
   const filter = exceptionFilterFromSearch(searchParams.get('show'))
 
@@ -343,7 +344,6 @@ export function TimeExceptionsPage() {
   const pendingPageCount = Math.max(1, Math.ceil(matchedPendingCorrections.length / pageSize))
   const safePendingPage = Math.min(pendingPage, pendingPageCount)
   const visiblePendingCorrections = matchedPendingCorrections.slice((safePendingPage - 1) * pageSize, safePendingPage * pageSize)
-  const activePeriod = rulesQuery.data ? currentPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data)) : currentPayrollPeriod()
   const previousPeriod = shiftPayrollPeriod(validPeriod ? { fromDate } : completedPeriod, -1, rulesForPeriod(rulesQuery.data))
   const totalPending = focusedPendingCorrections.length
   const totalExceptions = focusedEmployeeId
@@ -428,7 +428,7 @@ export function TimeExceptionsPage() {
         }
         eyebrow="Review Queue"
         summary={focusedEmployeeId
-          ? 'Reviewing only the selected employee and date range.'
+          ? `Reviewing ${review?.rows.find(row => row.employeeId === focusedEmployeeId)?.employeeName ?? review?.pendingCorrections.find(item => item.employeeId === focusedEmployeeId)?.employeeName ?? 'one employee'} · ${periodLabel({ fromDate, throughDate })}. Use Show all employees to clear this filter.`
           : 'Find and fix the records that can block payroll: missing punches, unscheduled time, bad punch order, and pending correction requests.'}
         title={pageTitle}
       />
@@ -540,7 +540,7 @@ export function TimeExceptionsPage() {
             <p>Checking payroll rows and correction requests.</p>
           </DataStatePanel>
         ) : reviewQuery.isError ? (
-          <DataStatePanel icon={ShieldAlert} title="Exception review unavailable" tone="error"><p>{timekeepingReviewErrorMessage(reviewQuery.error)}</p></DataStatePanel>
+          <DataStatePanel icon={ShieldAlert} title="Exception review unavailable" tone="error"><p>{timekeepingReviewErrorMessage(reviewQuery.error)}</p><TimeButton disabled={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()}>Retry</TimeButton></DataStatePanel>
         ) : unresolvedRows === 0 ? (
           <DataStatePanel icon={CheckCircle2} title="No rows match this exception view">
             <p>{filter === 'all' ? 'No payroll blockers were found in this range.' : 'Change the filter to see other exception types.'}</p>
@@ -776,7 +776,7 @@ export function TimeExceptionsPage() {
 
                 <div className="time-exception-review__footer">
                   <TimeButton onClick={closeExceptionModal} variant="secondary">Leave unresolved</TimeButton>
-                  {manageAllowed && !pendingResolution ? <TimeButton onClick={() => setCorrectionMode(true)} variant="secondary">Correct punches</TimeButton> : null}
+                  {manageAllowed && !pendingResolution ? <TimeButton onClick={() => setCorrectionMode(true)} variant="secondary">Fix blocker</TimeButton> : null}
                 </div>
               </div>
             )}

@@ -12,6 +12,8 @@ import { NotificationsPage } from './NotificationsPage'
 import { HeaderNotificationButton } from '../components/HeaderNotificationButton'
 const id = '10000000-0000-4000-8000-000000000001'
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
   mocks.inbox.mockResolvedValue({ permissions: { canSend: true, canManageDelivery: true }, summary: { unread: 0, requiresAction: 0, urgent: 0 }, notifications: [], page: { total: 0, totalPages: 1 } })
   mocks.center.mockResolvedValue({ summary: { pending: 1, delivered: 0, failed: 0 }, batches: [], page: { total: 0, totalPages: 1 } })
   mocks.process.mockReset()
@@ -30,6 +32,32 @@ it('names the SygShift inbox without changing the bell count, accessible name, o
 })
 
 describe('manual notification delivery outcomes', () => {
+  it.each(['held', 'suppressed', 'no_recipients'])('shows guidance without a retry button for %s', async (status) => {
+    mocks.center.mockResolvedValue({
+      summary: { pending: 0, delivered: 1, failed: 0, held: 1, suppressed: 2, noRecipients: 3 },
+      page: { total: 1, totalPages: 1 },
+      batches: [{ id, status, subject: 'Coverage alert', messageType: 'shift_coverage', recipientCount: 1,
+        channels: ['Email'], createdAt: '2026-12-24T12:00:00Z', guidance: 'Check the source notice.' }],
+    })
+    const user = userEvent.setup()
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={['/notifications?view=delivery']}><NotificationsPage /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByText(/Held for review: 1 · Suppressed: 2 · No recipients: 3/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'View details' }))
+    expect(await screen.findByText('Check the source notice.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Retry/ })).not.toBeInTheDocument()
+    expect(mocks.process).not.toHaveBeenCalled()
+  })
+
+  it('requires explicit confirmation before a bulk retry across filters', async () => {
+    mocks.center.mockResolvedValue({ summary: { pending: 0, delivered: 1, failed: 2 }, page: { total: 0, totalPages: 1 }, batches: [] })
+    const user = userEvent.setup()
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={['/notifications?view=delivery']}><NotificationsPage /></MemoryRouter></QueryClientProvider>)
+    await user.click(await screen.findByRole('button', { name: 'Retry failed' }))
+    expect(await screen.findByText(/including jobs outside the current filters/)).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(mocks.process).not.toHaveBeenCalled()
+  })
   it.each([
     { label: 'held', delivered: [], held: [id], suppressed: [], failed: [], processed: 1, expected: '1 held for review (not automatically resent)' },
     { label: 'accepted', delivered: [id], held: [], suppressed: [], failed: [], processed: 1, expected: '1 delivered' },

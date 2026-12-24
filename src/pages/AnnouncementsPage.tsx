@@ -33,7 +33,7 @@ import {
 } from '../data/announcements'
 import type { AppRole } from '../data/session'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { announcementDisplayText } from '../lib/announcementDisplay'
+import { announcementDisplayText, outerwearSuggestion } from '../lib/announcementDisplay'
 import { formatOperationalDateTime } from '../lib/time'
 
 type WorkspaceTab = 'overview' | 'banners' | 'history'
@@ -140,6 +140,7 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
   const queryClient = useQueryClient()
   const [title, setTitle] = useState(banner?.title ?? '')
   const [message, setMessage] = useState(banner?.message ?? '')
+  const suggestion = outerwearSuggestion(message)
   const [tone, setTone] = useState<AnnouncementBanner['tone']>(banner?.tone ?? 'info')
   const [audience, setAudience] = useState<AnnouncementBannerAudience>(banner?.audience ?? 'all')
   const [roles, setRoles] = useState<AppRole[]>(banner?.audienceRoles ?? [])
@@ -148,6 +149,7 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
   return <ModalDialog busy={mutation.isPending} busyLabel="Saving banner alert…" className="communications-modal communications-modal--banner" description="Set the message, audience, urgency, and expiration in one controlled alert." onClose={onClose} title={banner ? 'Edit banner alert' : 'New banner alert'}>
     <form className="communications-banner-editor" onSubmit={(event) => {
       event.preventDefault()
+      if (suggestion) return
       mutation.mutate({ active: true, audience, audienceRoles: roles, bannerId: banner?.id, expiresAt: toIso(expiresAt), message, title, tone })
     }}>
       <section className="communications-banner-editor__section">
@@ -155,6 +157,10 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
         <div className="communications-form-grid communications-form-grid--banner">
           <label className="span-2"><span>Title</span><input maxLength={120} onChange={(event) => setTitle(event.target.value)} placeholder="Example: Schedule published" required value={title} /></label>
           <label className="span-2"><span>Message</span><textarea maxLength={420} onChange={(event) => setMessage(event.target.value)} placeholder="Write the complete notice employees need to read." required rows={5} value={message} /></label>
+          {suggestion ? <div className="span-2" role="alert">
+            <p>The outer layer is missing a description. Suggested wording: {suggestion}</p>
+            {suggestion.length <= 420 ? <button className="secondary-button" type="button" onClick={() => setMessage(suggestion)}>Use suggestion</button> : <p>Shorten the message to 420 characters before saving.</p>}
+          </div> : null}
           <label><span>Tone</span><select onChange={(event) => setTone(event.target.value as AnnouncementBanner['tone'])} value={tone}><option value="info">Information</option><option value="success">Success</option><option value="warning">Warning</option><option value="urgent">Urgent</option></select><small>Controls the alert color and emphasis.</small></label>
           <label><span>Expires (optional)</span><input onChange={(event) => setExpiresAt(event.target.value)} type="datetime-local" value={expiresAt} /><small>The alert is removed automatically at this time.</small></label>
         </div>
@@ -167,7 +173,7 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
         </div>
       </section>
       {mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}
-      <div className="communications-modal__actions communications-banner-editor__actions"><button className="secondary-button" onClick={onClose} type="button">Cancel</button><button className="primary-action" type="submit">Save banner</button></div>
+      <div className="communications-modal__actions communications-banner-editor__actions"><button className="secondary-button" onClick={onClose} type="button">Cancel</button><button className="primary-action" type="submit" disabled={Boolean(suggestion)}>Save banner</button></div>
     </form>
   </ModalDialog>
 }

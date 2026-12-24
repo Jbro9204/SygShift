@@ -208,7 +208,7 @@ export function DailyAttendanceReviewPage() {
           title="Choose the days to reconcile"
         />
         <div className="time-team-controls__grid">
-          <label><span>From</span><input max={throughDate} onChange={(event) => setPeriod({ fromDate: event.target.value, throughDate })} type="date" value={fromDate} /></label>
+          <label><span>From (includes overnight finishes)</span><input max={throughDate} onChange={(event) => setPeriod({ fromDate: event.target.value, throughDate })} type="date" value={fromDate} /></label>
           <label><span>Through</span><input min={fromDate} onChange={(event) => setPeriod({ fromDate, throughDate: event.target.value })} type="date" value={throughDate} /></label>
           <label>
             <span>Status</span>
@@ -251,7 +251,8 @@ export function DailyAttendanceReviewPage() {
                     {reconciliationNeedsCorrection(row) ? <TimeStatusBadge tone="danger">Punch correction required</TimeStatusBadge> : null}
                   </div>
                   <strong>{locationLabel(row)}</strong>
-                  <span>{formatUsDateKey(row.operationalDate)} · {formatOperationalDateTime(row.startsAt, { timeZone: row.timeZone })} – {formatOperationalDateTime(row.endsAt, { timeZone: row.timeZone })}</span>
+                  <span>{[...new Set([...row.scheduledEmployees, ...row.actualEmployees].map((person) => person.employeeName))].join(', ') || 'Open shift'}</span>
+                  <span>{formatUsDateKey(row.operationalDate)} · {formatOperationalDateTime(row.startsAt, { timeZone: row.timeZone, includeTimeZoneName: true })} – {formatOperationalDateTime(row.endsAt, { timeZone: row.timeZone, includeTimeZoneName: true })}</span>
                 </div>
                 <div className="attendance-review-row__metrics">
                   <span><strong>{row.scheduledEmployeeCount}/{row.headcountRequired}</strong> scheduled</span>
@@ -326,10 +327,10 @@ export function DailyAttendanceReviewPage() {
                       {correctAllowed ? <TimeButton onClick={() => startCorrection(employee.employeeId)} variant="secondary">Correct time</TimeButton> : null}
                       <div className="attendance-review-worker__segments">
                         {employee.workedSegments.map((segment) => (
-                          <span key={segment.segmentNumber}>Segment {segment.segmentNumber}: {formatOperationalDateTime(segment.startsAt, { timeZone: selectedRow.timeZone })} – {segment.endsAt ? formatOperationalDateTime(segment.endsAt, { timeZone: selectedRow.timeZone }) : 'Open'} ({rowHours(segment.paidMinutes)})</span>
+                          <span key={segment.segmentNumber}>Segment {segment.segmentNumber}: {formatOperationalDateTime(segment.startsAt, { timeZone: selectedRow.timeZone, includeTimeZoneName: true })} – {segment.endsAt ? formatOperationalDateTime(segment.endsAt, { timeZone: selectedRow.timeZone, includeTimeZoneName: true }) : 'Open'} ({rowHours(segment.paidMinutes)})</span>
                         ))}
                         {employee.unpaidGaps.map((gap) => (
-                          <span className="attendance-review-worker__gap" key={`${gap.startsAt}-${gap.endsAt}`}>Unpaid gap: {formatOperationalDateTime(gap.startsAt, { timeZone: selectedRow.timeZone })} – {formatOperationalDateTime(gap.endsAt, { timeZone: selectedRow.timeZone })} ({rowHours(gap.minutes)})</span>
+                          <span className="attendance-review-worker__gap" key={`${gap.startsAt}-${gap.endsAt}`}>Unpaid gap: {formatOperationalDateTime(gap.startsAt, { timeZone: selectedRow.timeZone, includeTimeZoneName: true })} – {formatOperationalDateTime(gap.endsAt, { timeZone: selectedRow.timeZone, includeTimeZoneName: true })} ({rowHours(gap.minutes)})</span>
                         ))}
                       </div>
                     </article>

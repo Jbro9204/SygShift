@@ -62,7 +62,10 @@ function transport(role = 'guard', aal = 'aal1') {
     user: { id: employeeId, factors: [], app_metadata: { role }, user_metadata: {} },
     access_token: `synthetic.${btoa(JSON.stringify({ sub: employeeId, session_id: authSessionId, aal }))}.not-a-real-token`,
   } as unknown as Session
-  const rpc = vi.fn(async (_name: string, _parameters: Record<string, unknown>) => ({ data: canonicalPayload() as unknown, error: null as { code: string; message: string } | null }))
+  type Response = { data: unknown; error: { code: string; message: string } | null; status?: number }
+  const rpc = vi.fn(async (_name: string, _parameters: Record<string, unknown>): Promise<Response> => ({
+    data: canonicalPayload(), error: null,
+  }))
   const getSession = vi.fn(async () => ({ data: { session }, error: null }))
   const client = {
     rpc,
@@ -76,6 +79,15 @@ beforeEach(() => clearIdentityVerificationSession())
 afterEach(() => clearIdentityVerificationSession())
 
 describe('canonical own-time access stays separate from protected payroll review', () => {
+  it('rejects invalid review dates before transport and preserves HTTP status and SQLSTATE for valid requests', async () => {
+    const local = transport('admin', 'aal2')
+    await expect(getTimekeepingReview({ fromDate: '', throughDate })).rejects.toThrow('46 days')
+    expect(local.rpc).not.toHaveBeenCalled()
+    local.rpc.mockResolvedValue({ status: 500, data: null, error: { code: '57014', message: 'query canceled' } })
+    await expect(getTimekeepingReview({ fromDate, throughDate })).rejects.toMatchObject({ code: '57014', status: 500 })
+    expect(local.rpc).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['guard', 'supervisor', 'admin'])('loads only the canonical own-time RPC without a checkpoint for %s', async (role) => {
     const local = transport(role, 'aal1')
     const checkpoints: boolean[] = []

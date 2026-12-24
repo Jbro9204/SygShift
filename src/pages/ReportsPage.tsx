@@ -169,7 +169,7 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
         </> : <p>Active role breakdown unavailable.</p>}</article>
         <article><h3>Sites &amp; Posts</h3><dl><div><dt>Active sites</dt><dd>{number(report.sites.activeSites)}</dd></div><div><dt>Active posts</dt><dd>{number(report.posts.activePosts)}</dd></div><div><dt>Armed openings</dt><dd>{number(report.schedule.armedOpenShifts)}</dd></div></dl></article>
         <article><h3>Action queue</h3><dl><div><dt>Time off</dt><dd>{number(report.requests.timeOffPending)}</dd></div><div><dt>Shift requests</dt><dd>{number(report.requests.shiftPending)}</dd></div><div><dt>Call-offs</dt><dd>{number(report.requests.callOffsOpen)}</dd></div></dl></article>
-        <article><h3>Timekeeping posture</h3><dl><div><dt>Time events</dt><dd>{number(report.timekeeping.timeEvents)}</dd></div><div><dt>Corrections</dt><dd>{number(report.timekeeping.pendingCorrections)}</dd></div><div><dt>Notifications failed</dt><dd>{number(report.notifications.failed)}</dd></div></dl></article>
+        <article><h3>Timekeeping posture</h3><dl><div><dt>Time events</dt><dd>{number(report.timekeeping.timeEvents)}</dd></div><div><dt>Corrections</dt><dd>{number(report.timekeeping.pendingCorrections)}</dd></div><div><dt>Notifications failed</dt><dd>{number(report.notifications.failed)}</dd></div>{report.notifications.held !== undefined ? <><div><dt>Held for review</dt><dd>{number(report.notifications.held)}</dd></div><div><dt>Suppressed</dt><dd>{number(report.notifications.suppressed ?? 0)}</dd></div><div><dt>No recipients</dt><dd>{number(report.notifications.noRecipients ?? 0)}</dd></div></> : null}</dl></article>
       </div>
     </section> : null}
 

@@ -3,11 +3,19 @@ import { fetchWithIdentityVerification } from '../lib/identityVerificationCoordi
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
 import { getSupabaseClient } from '../lib/supabase'
 
+const dispositionFields = {
+  held: z.number().int().nonnegative().optional(),
+  suppressed: z.number().int().nonnegative().optional(),
+  noRecipients: z.number().int().nonnegative().optional(),
+}
+const deliveryOutcome = z.enum(['queued','delivered','failed','held','suppressed','no_recipients'])
+
 const notificationCenterSchema = z.object({
   permissions: z.object({
     canManage: z.boolean(),
   }).optional().default({ canManage: false }),
   summary: z.object({
+    ...dispositionFields,
     pending: z.number().int().nonnegative(),
     delivered: z.number().int().nonnegative(),
     failed: z.number().int().nonnegative(),
@@ -24,7 +32,9 @@ const notificationCenterSchema = z.object({
     aggregateType: z.string(),
     aggregateId: z.string().uuid().nullable(),
     subject: z.string(),
-    status: z.enum(['queued', 'delivered', 'failed']),
+    status: deliveryOutcome,
+    outcome: deliveryOutcome.optional(),
+    guidance: z.string().nullable().optional(),
     recipientCount: z.number().int().nonnegative(),
     attemptCount: z.number().int().nonnegative(),
     availableAt: z.string(),
@@ -33,7 +43,7 @@ const notificationCenterSchema = z.object({
     failedAt: z.string().nullable(),
     lastError: z.string().nullable(),
     channels: z.array(z.string()),
-  })),
+  }).transform(batch => ({ ...batch, status: batch.outcome ?? batch.status }))),
 })
 
 const operationsReportSchema = z.object({
@@ -76,6 +86,7 @@ const operationsReportSchema = z.object({
     lockedPayrollBatches: z.number().int().nonnegative(),
   }),
   notifications: z.object({
+    ...dispositionFields,
     pending: z.number().int().nonnegative(),
     delivered: z.number().int().nonnegative(),
     failed: z.number().int().nonnegative(),
@@ -121,7 +132,7 @@ export function notificationProcessSummary(result: NotificationProcessResult): s
 }
 
 export async function getNotificationCenter(input: {
-  status?: 'all' | 'queued' | 'delivered' | 'failed'
+  status?: 'all' | z.infer<typeof deliveryOutcome>
   search?: string
   dateFrom?: string | null
   dateThrough?: string | null

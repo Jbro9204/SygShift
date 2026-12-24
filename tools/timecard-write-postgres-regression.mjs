@@ -107,7 +107,11 @@ const guards = [body('20261223174114_timecard_write_integrity.sql'),body('202612
 const rehearsal = [
   ...base,schema,...install,seed,...guards,scenarios,reconciliationSql(root),
   sourceFunction(root,attendance,'private.attendance_exception_has_current_required_assignment'),
-  read(join(root,'supabase/tests/timecard_automation_integrity.sql')),'rollback;',
+  read(join(root,'supabase/tests/timecard_automation_integrity.sql')),
+  'alter table public.shifts add column requires_armed boolean not null default false;',
+  sourceFunction(root,'20260821175500_set_based_occurrence_identity.sql','private.get_effective_time_events_with_occurrence'),
+  body('20261224214511_shift_time_editor.sql'),
+  read(join(root,'supabase/tests/shift_time_editor.sql')),'rollback;',
 ].join('\n')
 assert.deepEqual(boundaries(rehearsal), ['begin;', 'rollback;'])
 const payroll = [
@@ -146,6 +150,12 @@ try {
   sql('create database sygshift_timecard_write_fixture;', 'postgres')
   const isolation = read(join(root,'supabase/tests/training_account_isolation.sql'))
     .replace('-- Install account boundary here.', () => body('20261224132602_isolate_training_activity.sql'))
+    .replace('rollback;', () => read(join(root, 'supabase/tests/licensing_operational_scope.sql'))
+      .replace('-- Install licensing readers here.', () => [
+        sourceFunction(root,'20260727193000_recruiting_licensing_center.sql','public.get_licensing_center'),
+        sourceFunction(root,'20260924213024_employee_licensing_center_self_service.sql','public.get_licensing_submission_worklist'),
+      ].join('\n'))
+      .replace('-- Scope licensing readers here.', () => body('20261224214518_licensing_operational_scope.sql')) + '\nrollback;')
   assert.deepEqual(boundaries(isolation), ['begin;', 'rollback;'])
   sql(isolation)
   sql(payroll)

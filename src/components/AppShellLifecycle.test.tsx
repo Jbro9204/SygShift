@@ -68,6 +68,13 @@ const shared = vi.hoisted(() => ({
   sendCallOff: vi.fn(),
 }))
 
+const checkCompanyAccount = vi.hoisted(() => vi.fn(async (_account: string) => false))
+const launchCompanyAccount = vi.hoisted(() => vi.fn(() => false))
+vi.mock('../lib/workspaceView', async original => ({
+  ...await original<typeof import('../lib/workspaceView')>(),
+  workspaceMismatch: checkCompanyAccount, returnToVerifiedLaunch: launchCompanyAccount,
+}))
+
 vi.mock('../lib/sharedIdentitySession', () => ({
   clearSharedIdentityServerSession: vi.fn(async () => {
     shared.activeAccessToken = null
@@ -275,6 +282,7 @@ vi.mock('./HeaderNotificationButton', () => ({ HeaderNotificationButton: () => n
 vi.mock('./LiveNotifications', () => ({ LiveNotifications: () => null }))
 
 beforeEach(() => {
+  checkCompanyAccount.mockResolvedValue(false)
   shared.mustChangePassword = false
   shared.activeAccessToken = null
   shared.activationError = null
@@ -335,6 +343,18 @@ function prepareNativeSession() {
 }
 
 describe('AppShell native session continuity', () => {
+  it('checks the saved employee before rendering a different workspace and offers a verified launch', async () => {
+    const session = prepareNativeSession()
+    checkCompanyAccount.mockResolvedValue(true)
+    const { queryClient } = renderShell('/')
+    expect(await screen.findByRole('link', { name: 'Continue through Sygilant' })).toHaveAttribute('href', 'https://sygilant.us/apps/sygshift')
+    expect(checkCompanyAccount).toHaveBeenCalledWith(session.user.id)
+    expect(launchCompanyAccount).toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Sign out of both systems' })).toBeEnabled()
+    expect(screen.queryByText('Platform home')).not.toBeInTheDocument()
+    expect(queryClient.getQueryData(['session-context'])).toBeUndefined()
+  })
+
   it('drops an old workspace on page restore after a sign-out and new login in another tab', async () => {
     prepareNativeSession()
     const { queryClient } = renderShell('/')

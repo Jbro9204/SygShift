@@ -144,7 +144,7 @@ function formatRequestDate(date: string): string {
     month: '2-digit',
     timeZone: OPERATIONAL_TIME_ZONE,
     year: 'numeric',
-  }).format(new Date(`${date}T12:00:00`))
+  }).format(new Date(`${date}T12:00:00Z`))
 }
 
 function formatRequestDateRange(request: Pick<TimeOffRequest, 'starts_on' | 'ends_on'>): string {
@@ -396,6 +396,7 @@ function TimeOffRequestCard({
         <div>
           {manager ? <span className="time-off-record__employee">{employeeName(request.employee)}{request.employee_number ? ` · ${request.employee_number}` : ''}</span> : null}
           <h3>{timeOffTypeLabel(request.request_type)}</h3>
+          {request.status === 'withdrawn' ? <small className="time-off-request-id">Request ID: {request.id}</small> : null}
           <p>{request.earlyReturn || hasReleases ? 'Originally approved: ' : ''}{formatRequestDateRange(request)}{partialTime ? ` · ${partialTime}` : ''}</p>
           {released?.length ? <>
             <p>Released dates: {leavePeriods(released)}</p>
@@ -551,10 +552,12 @@ function TimeOffWorkspace({
 
       {(
         <section className="time-off-workspace__filters" aria-label="Filter time-off requests">
-          <label><span>Search requests</span><div><Search aria-hidden="true" size={18} /><input onChange={(event) => setSearchDraft(event.target.value)} placeholder="Employee, date, type, or reason" type="search" value={searchDraft} /></div></label>
+          <label><span>Search requests</span><div><Search aria-hidden="true" size={18} /><input onChange={(event) => setSearchDraft(event.target.value)} placeholder={manager ? 'Employee, date, type, or reason' : 'Date, type, or reason'} type="search" value={searchDraft} /></div></label>
           <label><span>Status</span><select onChange={(event) => setStatus(event.target.value)} value={status}><option value="all">All statuses</option><option value="pending">Pending review</option><option value="approved">Approved</option><option value="declined">Declined</option><option value="withdrawn">Withdrawn</option><option value="canceled">Canceled</option><option value="ended_early">Ended early</option></select></label>
-          {status !== 'all' || searchDraft ? <button className="secondary-button" onClick={() => { setSearchDraft(''); setStatus('') }} type="button">Clear filters</button> : null}
-          <button className="secondary-button" onClick={() => setRefresh((value) => value + 1)} type="button">Refresh requests</button>
+          <div className="time-off-workspace__filter-actions">
+            {status !== 'all' || searchDraft ? <button className="secondary-button" onClick={() => { setSearchDraft(''); setStatus('') }} type="button">Clear filters</button> : null}
+            <button className="secondary-button" onClick={() => setRefresh((value) => value + 1)} type="button">Refresh requests</button>
+          </div>
         </section>
       )}
       <p className="form-note">Totals cover all authorized requests matching your search, not only the current page. Status filters apply to the lists below.</p>
@@ -595,7 +598,7 @@ function WithdrawTimeOffDialog({
 }: {
   mutation: ReturnType<typeof useRequestAction>
   onClose: () => void
-  onWithdrawn: () => void
+  onWithdrawn: (request: TimeOffRequest) => void
   request: TimeOffRequest
 }) {
   return (
@@ -609,6 +612,7 @@ function WithdrawTimeOffDialog({
       <div className="time-off-withdraw-summary">
         <strong>{timeOffTypeLabel(request.request_type)}</strong>
         <span>{formatRequestDateRange(request)}</span>
+        <small className="time-off-request-id">Request ID: {request.id}</small>
         <small>{request.reason || 'No reason was provided.'}</small>
       </div>
       {mutation.isError ? <div className="inline-alert" role="alert">The request could not be withdrawn. Refresh its status and try again.</div> : null}
@@ -617,7 +621,7 @@ function WithdrawTimeOffDialog({
         <button
           className="primary-action danger-primary"
           disabled={mutation.isPending}
-          onClick={() => mutation.mutate({ kind: 'withdraw-time-off', requestId: request.id }, { onSuccess: onWithdrawn })}
+          onClick={() => mutation.mutate({ kind: 'withdraw-time-off', requestId: request.id }, { onSuccess: () => onWithdrawn(request) })}
           type="button"
         >
           {mutation.isPending ? 'Withdrawing…' : 'Withdraw request'}
@@ -1185,8 +1189,8 @@ export function RequestsPage() {
     setWithdrawRequest(null)
   }
 
-  function finishWithdrawRequest() {
-    setActionMessage('Your time-off request was withdrawn and remains in your history.')
+  function finishWithdrawRequest(request: TimeOffRequest) {
+    setActionMessage(`Your request was withdrawn and remains in your history: ${timeOffTypeLabel(request.request_type)} · ${formatRequestDateRange(request)} · Request ID: ${request.id}`)
     setWithdrawRequest(null)
     setTimeOffRefreshKey((value) => value + 1)
   }

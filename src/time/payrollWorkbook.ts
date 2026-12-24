@@ -1,3 +1,4 @@
+import { isPayrollRowReady, punchConflictLabel } from './timePayroll'
 import {
   payrollCategoryAllocation,
   payrollCategoryLabel,
@@ -14,7 +15,7 @@ import {
 import { formatUsDateKey } from './timeRules'
 import { allocateIntervalByPayrollWeek, getPayrollBatchWeek, payrollDateRangeInstants, payrollWeekStartForDate, shiftDateKey } from './payrollBoundary'
 import { payrollOccurrenceMinutes, payrollWeekAllocationsForRow } from './payrollAllocations'
-import { hasOvertimeEvidence, isPartialPayrollWeek, partialWeekWarning, payrollReviewNotes, scopedPayrollNotes } from './payrollEvidence'
+import { hasOvertimeEvidence, hasPunchConflict, isPartialPayrollWeek, partialWeekWarning, payrollReviewNotes, scopedPayrollNotes } from './payrollEvidence'
 
 type WorkbookCell = string | number | boolean | null | undefined
 
@@ -519,6 +520,18 @@ function hasPaidPayrollAllocation(input: PayrollWorkbookInput, row: TimekeepingR
   return payrollWorkbookAllocationsForRow(input, row).some((allocation) => allocation.paidMinutes > 0)
 }
 
+function payrollBlockerLabels(row: TimekeepingReviewRow): string[] {
+  const labels = new Set<string>()
+  if (hasPunchConflict(row)) labels.add(punchConflictLabel(row))
+  if (row.mixedPayrollCategories) labels.add('Conflicting payroll categories')
+  if (row.mixedWorkTypes) labels.add('Conflicting work types')
+  if (row.payrollCategoryResolved === false) labels.add('Payroll category unresolved')
+  for (const code of row.exceptionCodes) {
+    if (code !== 'invalid_sequence') labels.add(code.replaceAll('_', ' '))
+  }
+  return [...labels]
+}
+
 function occurrenceCategoryMinutes(row: TimekeepingReviewRow) {
   if (
     row.occurrenceRegularCategoryMinutes !== undefined
@@ -604,6 +617,8 @@ function weeklyPayrollSummary(
   const allocatedRows = allocatedRowsForWeek(input, week.weekStartsOn, employeeId)
   const scheduledRows = allocatedRowsForWeek(input, week.weekStartsOn, employeeId, true)
   const rows = allocatedRows.map(({ allocation, row }) => allocatedReviewRow(row, allocation))
+  // Status includes rejected timecards, even when there are no minutes to allocate.
+  const blocked = scheduledRows.filter(({ row }) => !isPayrollRowReady(row))
   const weekEvents = events.filter((event) => event.employeeId === employeeId && payrollWeekForAccountabilityEvent(input, event) === week.weekStartsOn)
   const worked = summarizePayrollRowsByEmployee(rows)[0]
   const accountability = summarizePayrollAccountabilityByEmployee(weekEvents)[0]
@@ -622,11 +637,11 @@ function weeklyPayrollSummary(
     employeeId,
     employeeName: worked?.employeeName ?? accountability?.employeeName ?? sampleRow?.employeeName ?? sampleEvent?.employeeName ?? 'Employee',
     employmentType: worked?.employmentType ?? accountability?.employmentType ?? sampleRow?.employmentType ?? sampleEvent?.employmentType ?? '',
-    exceptionCount: (worked?.exceptionCount ?? 0) + (accountability?.reviewCount ?? 0),
+    exceptionCount: blocked.length + (accountability?.reviewCount ?? 0),
     hasActivity,
     hasWorkedDetail: rows.length > 0,
     locationCount: worked?.locationCount ?? 0,
-    needsReview: rows.some((row) => !row.payrollReady || row.exceptionCodes.length > 0 || row.mixedPayrollCategories)
+    needsReview: blocked.length > 0
       || weekEvents.some((event) => accountabilityEventReviewNote(event) !== ''),
     otherPaidMinutes: accountability?.otherPaidMinutes ?? 0,
     overtimeMinutes: worked?.overtimeMinutes ?? 0,
@@ -920,11 +935,10 @@ function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAcc
           0,
           hours(allocation.paidMinutes),
           allocation.breakMinutes,
-          row.payrollReady && row.exceptionCodes.length === 0 && !row.mixedPayrollCategories ? 'Ready' : 'Needs review',
+          isPayrollRowReady(row) ? 'Ready' : 'Needs review',
           [
             ...(derivedAllocation ? [`Derived payroll-week allocation from one ${hours(occurrence.paidMinutes)}-hour canonical timecard; punches and corrections remain one occurrence.`] : []),
-            ...(row.mixedPayrollCategories ? ['Conflicting payroll categories'] : []),
-            ...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')),
+            ...payrollBlockerLabels(row),
             ...scopedPayrollNotes(row, allocation),
           ].join(' | '),
           `${formatUsDateKey(week.weekStartsOn)} - ${formatUsDateKey(week.weekEndsOn)}`,
@@ -1007,13 +1021,14 @@ function buildWeeklyDetailSheets(input: PayrollWorkbookInput, events: PayrollAcc
 function buildDiscrepancySheet(input: PayrollWorkbookInput, events: PayrollAccountabilityEvent[]): WorkbookSheet {
   const header = ['Employee', 'Date', 'Issue', 'Location', 'Payroll Batch', 'Assignment Source', 'Scheduled', 'Worked', 'Payable', 'Variance', 'Status', 'Shift Notes', 'Review Notes']
   const rowItems = input.review.rows
-    .filter((row) => !row.payrollReady || row.exceptionCodes.length > 0 || payrollReviewNotes(row).length > 0 || row.mixedPayrollCategories)
+    .filter((row) => !isPayrollRowReady(row) || payrollReviewNotes(row).length > 0)
     .map((row) => {
       const scheduled = scheduledMinutesInReview(input, row)
+      const labels = payrollBlockerLabels(row)
       return [
         row.employeeName,
         formatUsDateKey(row.operationalDate),
-        row.exceptionCodes.length > 0 ? row.exceptionCodes.map((code) => code.replaceAll('_', ' ')).join(', ') : 'Payroll review',
+        labels.join(', ') || 'Payroll review',
         locationLabel(row),
         row.payrollBatchWeekStartsOn && row.payrollBatchWeekEndsOn ? `${formatUsDateKey(row.payrollBatchWeekStartsOn)} - ${formatUsDateKey(row.payrollBatchWeekEndsOn)}` : 'Unresolved',
         row.payrollAssignmentSource.replaceAll('_', ' '),
@@ -1021,11 +1036,10 @@ function buildDiscrepancySheet(input: PayrollWorkbookInput, events: PayrollAccou
         hours(row.paidMinutes),
         hours(row.paidMinutes),
         hours(row.paidMinutes - scheduled),
-        row.payrollReady && !row.mixedPayrollCategories ? 'Ready' : 'Needs review',
+        isPayrollRowReady(row) ? 'Ready' : 'Needs review',
         row.shiftNotes ?? '',
         [
-          ...(row.mixedPayrollCategories ? ['Conflicting payroll categories'] : []),
-          ...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')),
+          ...labels,
           ...payrollReviewNotes(row),
         ].join(' | '),
       ]
@@ -1094,7 +1108,7 @@ function buildVarianceSheet(input: PayrollWorkbookInput): WorkbookSheet {
         hours(scheduled),
         hours(row.paidMinutes),
         hours(variance),
-        !row.payrollReady || row.mixedPayrollCategories ? 'Needs review' : Math.abs(variance) >= 15 ? 'Variance noted' : 'Ready',
+        !isPayrollRowReady(row) ? 'Needs review' : Math.abs(variance) >= 15 ? 'Variance noted' : 'Ready',
       ]
     })
     .filter((row) => Math.abs(Number(row[5])) > 0)
@@ -1141,7 +1155,9 @@ function buildSiteSummarySheet(input: PayrollWorkbookInput, events: PayrollAccou
   }>()
 
   for (const row of input.review.rows) {
-    if (row.rowKind === 'time_event' && !hasPaidPayrollAllocation(input, row)) continue
+    const noPaidAllocation = row.rowKind === 'time_event' && !hasPaidPayrollAllocation(input, row)
+    const needsReview = !isPayrollRowReady(row)
+    if (noPaidAllocation && !needsReview) continue
     const key = locationLabel(row)
     const item = sites.get(key) ?? {
       accountabilityItems: 0,
@@ -1162,9 +1178,14 @@ function buildSiteSummarySheet(input: PayrollWorkbookInput, events: PayrollAccou
       truepMinutes: 0,
       vacationPayMinutes: 0,
     }
+    if (needsReview) item.needsReview += 1
+    // A rejected record is a review item, not a worked shift or payable time.
+    if (noPaidAllocation) {
+      sites.set(key, item)
+      continue
+    }
     item.breakMinutes += row.breakMinutes
     item.employees.add(row.employeeName)
-    item.needsReview += row.payrollReady && row.exceptionCodes.length === 0 && !row.mixedPayrollCategories ? 0 : 1
     item.overtimeMinutes += row.overtimeMinutes
     item.paidMinutes += row.paidMinutes
     const categoryMinutes = payrollCategoryAllocation(row)
@@ -1353,11 +1374,10 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
         row.crossesPayrollBoundary ? 'Yes' : 'No',
         row.payrollAssignmentSource.replaceAll('_', ' '),
         row.manualAdjustment ? 'Yes' : 'No',
-        row.payrollReady && !row.mixedPayrollCategories ? 'Ready' : 'Needs review',
+        isPayrollRowReady(row) ? 'Ready' : 'Needs review',
         row.shiftNotes ?? '',
         [
-          ...(row.mixedPayrollCategories ? ['Conflicting payroll categories'] : []),
-          ...row.exceptionCodes.map((code) => code.replaceAll('_', ' ')),
+          ...payrollBlockerLabels(row),
           ...scopedPayrollNotes(row).map((note) => note.startsWith('OT included:') ? 'Selected period — ' + note : note),
         ].join(' | '),
       ]
@@ -1386,7 +1406,7 @@ function buildEmployeeSheets(input: PayrollWorkbookInput, events: PayrollAccount
     const otherPaidMinutes = employeeEvents
       .filter((event) => event.eventType !== 'called_in_sick' && event.eventType !== 'vacation')
       .reduce((total, event) => total + accountabilityEventPayableMinutes(event), 0)
-    const employeeNeedsReview = employeeRows.some((row) => !row.payrollReady || row.mixedPayrollCategories) || employeeEvents.some((event) => accountabilityEventReviewNote(event) !== '')
+    const employeeNeedsReview = employeeRows.some((row) => !isPayrollRowReady(row)) || employeeEvents.some((event) => accountabilityEventReviewNote(event) !== '')
     const weeklyTotals: WorkbookCell[][] = workbookWeeks.map((week) => {
       const summary = weeklyPayrollSummary(input, employeeId, week, events)
       return [

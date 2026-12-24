@@ -135,6 +135,58 @@ const sundayPayrollRules: PayrollRules = {
   weekStartsOnLabel: 'Sunday',
 }
 
+describe('workbook review consistency', () => {
+  type Row = TimekeepingReview['rows'][number]
+  const guard: Row = {
+    ...cleanReview.rows[0], employeeName: 'Test McTester', role: 'guard', username: 'mctester',
+    scheduledStartsAt: cleanReview.rows[0].firstClockIn, scheduledEndsAt: cleanReview.rows[0].lastClockOut,
+  }
+  const blockers: Array<[string, Partial<Row>]> = [
+    ['missing clock out', { exceptionCodes: ['missing_clock_out'] }],
+    ['Invalid punch sequence', { detectedExceptionCodes: ['invalid_sequence'] }],
+    ['Invalid punch sequence', { exceptionDetails: [{ code: 'invalid_sequence', status: 'unresolved', fingerprint: 'a'.repeat(64), policy: 'hard' }] }],
+    ['Possible overlap', { punchConflictReasons: ['overlap'] }],
+    ['Conflicting work types', { mixedWorkTypes: true }],
+    ['Conflicting payroll categories', { mixedPayrollCategories: true }],
+    ['Payroll category unresolved', { payrollCategoryResolved: false }],
+  ]
+
+  it.each(blockers)('shows %s in every applicable sheet despite a stale ready flag', (reason, patch) => {
+    const review = { ...cleanReview, rows: [{ ...guard, ...patch }] }
+    const input = { review, exportType: 'Preview' as const, rules: sundayPayrollRules }
+    const sheets = buildPayrollWorkbookSheets(input)
+    const rows = (name: string) => sheets.find((sheet) => sheet.name === name)!.rows
+    const employeeRow = (name: string) => rows(name).find((row) => row[0] === guard.employeeName)!
+    expect(summarizePayrollWorkbookByWeek(input)[0].summaries[0]).toMatchObject({ paidMinutes: 480, needsReview: true })
+    expect(employeeRow('Payroll Summary').at(-1)).toBe('Needs review')
+    expect(employeeRow('Payroll Review')[2]).toContain(reason)
+    expect(employeeRow('Payroll Review')[10]).toBe('Needs review')
+    expect(employeeRow('Hours Variance')[6]).toBe('Needs review')
+    expect(employeeRow('Week 1 Detail')[24]).toBe('Needs review')
+    expect(employeeRow('Week 1 Detail')[25]).toContain(reason)
+    expect(rows('Site Summary').at(-1)?.[16]).toBe(1)
+    const employee = sheets.find((sheet) => sheet.rows[0][0] === 'Test McTester — Payroll Detail')!
+    expect(employee.rows).toContainEqual(['Review Status', 'Needs review'])
+    expect(employeeRow(employee.name)[24]).toBe('Needs review')
+    expect(employeeRow(employee.name)[26]).toContain(reason)
+  })
+
+  it('counts a zero-pay blocked record for review but not as payable time or a worked shift', () => {
+    const row: Row = {
+      ...guard, paidMinutes: 0, regularMinutes: 0, grossMinutes: 0, breakMinutes: 0, firstClockIn: null,
+      punchConflictReasons: ['duplicate_clock_out'],
+    }
+    const review = { ...cleanReview, rows: [row] }
+    const input = { review, exportType: 'Preview' as const, rules: sundayPayrollRules }
+    const sheets = buildPayrollWorkbookSheets(input)
+    const site = sheets.find((sheet) => sheet.name === 'Site Summary')!.rows.at(-1)!
+    expect([site[2], site[4], site[15], site[16]]).toEqual([0, 0, 0, 1])
+    expect(summarizePayrollWorkbookByWeek(input)[0].summaries[0]).toMatchObject({ paidMinutes: 0, needsReview: true })
+    expect(sheets.find((sheet) => sheet.name === 'Payroll Review')!.rows.at(-1)?.[2]).toBe('Duplicate clock-out')
+    expect(sheets.at(-1)!.rows).toContainEqual(['Review Status', 'Needs review'])
+  })
+})
+
 // Four weekdays plus one Saturday 22:00–Sunday 06:00 Denver shift.
 function verifiedReview(firstFour = [600, 600, 600, 540]) {
   const prior = firstFour.reduce((a, b) => a + b, 0)

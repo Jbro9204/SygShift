@@ -1,4 +1,4 @@
-import { createBrowserRouter } from 'react-router-dom'
+import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { AppShell } from '../components/AppShell'
 import { AccountSecurityPage } from '../pages/AccountSecurityPage'
 import { PasswordRecoveryLinkPage } from '../pages/PasswordRecoveryLinkPage'
@@ -92,6 +92,8 @@ export const router = createBrowserRouter([
     element: <AppShell />,
     errorElement: <RouteErrorPage />,
     children: [
+      { path: 'home', element: <Navigate replace to="/" /> },
+      { path: 'dashboard', element: <Navigate replace to="/" /> },
       { path: 'sygsphere', element: <RouteSuspense><SygSpherePageRoute /></RouteSuspense> },
       { path: 'tasks', element: <RouteSuspense><SygTasksPageRoute /></RouteSuspense> },
       {

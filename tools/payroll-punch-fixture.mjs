@@ -68,6 +68,8 @@ export function payrollPunchSql({ root, schema, seed, install, guards, migration
     body('20261223174140_timecard_reconciliation.sql'),
     body('20261224132602_isolate_training_activity.sql'),
     body('20261224153738_payroll_punch_sequence_review.sql'),
+    body('20261224214511_shift_time_editor.sql'),
+    test('shift_time_editor_conflicts.sql'),
     cases,
   ].join('\n')
 }

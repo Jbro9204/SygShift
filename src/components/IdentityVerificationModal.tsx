@@ -22,6 +22,8 @@ export function IdentityVerificationModal({ actor, context = 'general', onCancel
   const [code, setCode] = useState('')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [securityKeyLookupFailed, setSecurityKeyLookupFailed] = useState(false)
+  const [factorLookupFailed, setFactorLookupFailed] = useState(false)
+  const [lookup, setLookup] = useState(0)
 
   const verifiedAuthenticator = factors.find((factor) => factor.factorType === 'totp' && factor.status === 'verified') ?? null
 
@@ -35,22 +37,16 @@ export function IdentityVerificationModal({ actor, context = 'general', onCancel
       ])
       if (!active) return
 
-      if (factorResult.status === 'fulfilled') setFactors(factorResult.value)
-      if (securityKeyResult.status === 'fulfilled') {
-        setSecurityKeys(securityKeyResult.value.keys)
-      } else {
-        setSecurityKeyLookupFailed(true)
-      }
-
-      if (factorResult.status === 'rejected' && securityKeyResult.status === 'rejected') {
-        setErrorMessage('Your verification methods could not be loaded. Close this window and try again.')
-      }
+      setFactors(factorResult.status === 'fulfilled' ? factorResult.value : [])
+      setFactorLookupFailed(factorResult.status === 'rejected')
+      setSecurityKeys(securityKeyResult.status === 'fulfilled' ? securityKeyResult.value.keys : [])
+      setSecurityKeyLookupFailed(securityKeyResult.status === 'rejected')
       setLoading(false)
     }
 
     void loadMethods()
     return () => { active = false }
-  }, [])
+  }, [lookup])
 
   async function complete(method: VerificationMethod) {
     if (actor && !await identityVerificationActorIsCurrent(actor)) return
@@ -143,10 +139,24 @@ export function IdentityVerificationModal({ actor, context = 'general', onCancel
         ) : null}
 
         {!loading && !hasMethod ? (
-          <div className="inline-alert" role="alert">No verified identity method is available for this account. An administrator must restore your MFA setup before protected documents can be accessed.</div>
+          <section aria-label="Verification options">
+            {securityKeyLookupFailed || factorLookupFailed ? (
+              <p className="inline-alert" role="alert">We could not check all your verification methods. Check again before changing your setup.</p>
+            ) : (
+              <>
+                <strong>{factors.some((factor) => factor.factorType === 'totp') ? 'Finish authenticator setup' : 'Set up an authenticator app'}</strong>
+                <p>{factors.some((factor) => factor.status === 'verified') ? 'This action requires a verified authenticator app or security key. ' : ''}
+                  In Account Security, select {factors.some((factor) => factor.factorType === 'totp') ? 'Restart' : 'Start'} authenticator setup. Follow the steps to verify your app, then return here and select Check again.
+                </p>
+                <a className="primary-action" href="/account-security" target="_blank" rel="noopener noreferrer">Open Account Security</a>
+              </>
+            )}
+            <button className="secondary-button" type="button" onClick={() => { setLoading(true); setLookup((value) => value + 1) }}>Check again</button>
+          </section>
         ) : null}
 
         {!loading && securityKeyLookupFailed && verifiedAuthenticator ? <p className="form-note">Security-key status could not be loaded. Authenticator verification remains available.</p> : null}
+        {!loading && hasMethod ? <p className="form-note">Lost access to all your registered methods? Contact an administrator for account recovery.</p> : null}
         {errorMessage ? <div className="inline-alert" role="alert">{errorMessage}</div> : null}
 
         <div className="modal-actions">

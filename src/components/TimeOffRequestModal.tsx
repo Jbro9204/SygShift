@@ -262,6 +262,7 @@ export function TimeOffRequestModal({
             <div><dt>Dates</dt><dd>{dateLabel(submittedSummary.startsOn)}{submittedSummary.endsOn !== submittedSummary.startsOn ? ` – ${dateLabel(submittedSummary.endsOn)}` : ''}</dd></div>
             <div><dt>Estimated time</dt><dd>{submittedSummary.estimate == null ? 'Calculated during review' : minutesLabel(submittedSummary.estimate)}</dd></div>
             <div><dt>Status</dt><dd>Pending review</dd></div>
+            <div><dt>Request ID</dt><dd className="time-off-request-id">{submittedId}</dd></div>
           </dl>
         ) : null}
         <div className="modal-actions">

@@ -12,6 +12,16 @@ async function exportLock(page: Page) {
   return page.getByRole('button', { name: 'Lock official export' })
 }
 
+test('McTester: a zero-minute conflict next to payable hours blocks all three views', async ({ page }) => {
+  await openReview(page, '?scenario=blocked-with-hours')
+  await expect(page.getByRole('button', { name: 'Fix blocker' }).first()).toBeVisible()
+  await page.getByRole('link', { name: 'Employee Payroll', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Employee Payroll', exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('article').filter({ hasText: 'Test McTester' }).getByText('Needs review', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('article').filter({ hasText: 'Test McTester' }).getByText('Ready', { exact: true })).toHaveCount(0)
+  await expect(await exportLock(page)).toBeDisabled()
+})
+
 test('McTester: a live shift waits for clock-out, not a correction; refresh rechecks the same period', async ({ page }) => {
   await openReview(page, '?scenario=open')
   const active = page.getByRole('heading', { name: /Shifts in progress/i })

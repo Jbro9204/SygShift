@@ -120,6 +120,7 @@ describe("SygSphereCommunicationsRuntimeProvider", () => {
 
     render(
       <SygSphereCommunicationsRuntimeProvider employeeId="employee-a" enabled permissions={[]}>
+        <div id="sygsphere-voice-notice" />
         <div>Scheduling workspace</div>
       </SygSphereCommunicationsRuntimeProvider>,
     );
@@ -132,6 +133,7 @@ describe("SygSphereCommunicationsRuntimeProvider", () => {
     });
 
     const status = await screen.findByRole("status", { name: "SygSphere voice status" });
+    expect(status.parentElement?.id).toBe("sygsphere-voice-notice");
     expect(status).toHaveTextContent("SygSphere voice is unavailable");
     expect(status).not.toHaveTextContent("private provider session 123");
     expect(screen.getByText("Scheduling workspace")).toBeVisible();

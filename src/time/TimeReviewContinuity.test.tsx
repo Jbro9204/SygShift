@@ -105,6 +105,33 @@ beforeEach(() => {
 })
 
 describe('Time review continuity', () => {
+  it('keeps invalid, cleared and reversed dates out of payroll review and loads once on correction', async () => {
+    mount('/payroll/review', 'from=2026-10-01&through=2026-12-20')
+    expect(await screen.findByText(/Choose a valid date range of up to 46 days/)).toBeVisible()
+    const from = screen.getByLabelText('From')
+    fireEvent.change(from, { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Next period' })).toBeDisabled()
+    fireEvent.change(from, { target: { value: '2026-12-21' } })
+    expect(screen.queryByRole('button', { name: 'Refresh review' })).not.toBeInTheDocument()
+    expect(api.review).not.toHaveBeenCalled()
+    fireEvent.change(from, { target: { value: '2026-12-20' } })
+    await waitFor(() => expect(api.review).toHaveBeenCalledExactlyOnceWith({ fromDate: '2026-12-20', throughDate: '2026-12-20' }))
+    expect(api.lock).not.toHaveBeenCalled()
+  })
+
+  it('shows an actionable review failure and retries only the same selected dates', async () => {
+    api.review.mockRejectedValueOnce(Object.assign(new Error('private detail'), { status: 500, code: '57014' }))
+    mount('/payroll/review', scope)
+    expect(await screen.findByText(/took too long to load/)).toBeVisible()
+    expect(screen.queryByText(/private detail/)).not.toBeInTheDocument()
+    expect(api.review).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry review' }))
+    await waitFor(() => expect(screen.queryByText(/took too long to load/)).not.toBeInTheDocument())
+    expect(api.review).toHaveBeenCalledTimes(2)
+    expect(api.review).toHaveBeenLastCalledWith(range)
+    expect(api.lock).not.toHaveBeenCalled()
+  })
+
   it('shows the punch conflict and requires correction even alongside a reviewable exception', async () => {
     api.review.mockResolvedValue({ ...conflictReview, rows: [{
       ...conflict, exceptionCodes: ['invalid_sequence', 'unscheduled'],
@@ -117,7 +144,7 @@ describe('Time review continuity', () => {
     expect(dialog.getByText(/Closing an attendance alert/)).toBeVisible()
     expect(dialog.queryByRole('button', { name: 'Dismiss false positive' })).toBeNull()
     expect(dialog.queryByRole('button', { name: 'Approve valid exception' })).toBeNull()
-    fireEvent.click(dialog.getByRole('button', { name: 'Correct punches' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Fix blocker' }))
     expect(api.focus).toHaveBeenCalledWith(expect.objectContaining({
       employeeId: conflict.employeeId, fromDate: overnightDay, throughDate: overnightDay,
       eventIds: ['automatic'], punchConflictEventIds: conflictIds,
@@ -162,7 +189,7 @@ describe('Time review continuity', () => {
     expect(dialog.getByText(/Segment times do not match/)).toBeVisible()
     expect(dialog.queryByText(/24.00 paid hr/)).toBeNull()
     expect(dialog.queryByRole('button', { name: 'Approve valid exception' })).toBeNull()
-    fireEvent.click(dialog.getByRole('button', { name: 'Correct punches' }))
+    fireEvent.click(dialog.getByRole('button', { name: 'Fix blocker' }))
     expect(api.focus).toHaveBeenCalledWith(expect.objectContaining({
       ...focus, eventIds: [], scheduledStartsAt: start, scheduledEndsAt: end, exceptionCodes: ['missing_clock_in', 'zero_paid_minutes'],
     }))

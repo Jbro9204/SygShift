@@ -559,5 +559,32 @@ try {
   check(sql("select to_regprocedure('private.system_work_email_scope(jsonb,uuid)') is null"), 't', 'System routing rehearsal rolled back')
   check(sql("select to_regprocedure('private.approved_ticket_email_fields(jsonb,uuid,uuid)') is null"), 't', 'Ticket email context rehearsal rolled back')
   check(sql("select to_regprocedure('private.system_notice_fields(jsonb,uuid)') is null"), 't', 'Operational notice context rehearsal rolled back')
+  const priorRoutine = (file, signature) => {
+    const source = read('supabase/migrations/' + file)
+    const start = source.indexOf('create or replace function public.' + signature + '(')
+    const end = source.indexOf('$$;', start)
+    assert(start >= 0 && end > start, 'Missing notification source: ' + signature)
+    return source.slice(start, end + 3)
+  }
+  const communications = read('supabase/migrations/20260829120000_communications_workspaces.sql')
+  const retrySchema = communications.slice(communications.indexOf('create table if not exists private.notification_retry_events ('), communications.indexOf('notification_retry_events_count check (affected_count >= 0)') + 'notification_retry_events_count check (affected_count >= 0)'.length) + ');'
+  const outcomes = read('supabase/migrations/20261224215426_notification_delivery_evidence.sql')
+  assert.match(outcomes, /^begin;[\s\S]*\bcommit;\s*$/iu)
+  const deliveryRegression = [
+    'begin; set local plpgsql.check_asserts=on;',
+    read('supabase/tests/notification_delivery_fixture.sql'), retrySchema,
+    read('supabase/migrations/20260704195500_actionable_schedule_review_counts.sql'),
+    read('supabase/migrations/20260910090000_effective_role_operations_report_access.sql').replace(/^begin;/iu,'').replace(/\bcommit;\s*$/iu,''),
+    priorRoutine('20260829120000_communications_workspaces.sql', 'retry_notification_job'),
+    priorRoutine('20260829120000_communications_workspaces.sql', 'retry_all_failed_notifications'),
+    priorRoutine('20260910110000_time_segments_and_request_notifications.sql', 'get_my_notifications'),
+    priorRoutine('20261005123949_call_off_alert_lifecycle_retirement.sql', 'service_process_shift_coverage_notification_waves'),
+    outcomes.replace(/^begin;/iu,'').replace(/\bcommit;\s*$/iu,''),
+    read('supabase/tests/notification_delivery_evidence.sql'), 'rollback;',
+  ].join('\n')
+  assert.equal((deliveryRegression.match(/^begin;/gimu) ?? []).length, 1)
+  assert.equal((deliveryRegression.match(/^commit;/gimu) ?? []).length, 0)
+  check(sql(deliveryRegression), '', 'Delivery outcomes, guarded retries and localized coverage notices pass in isolation')
+  check(sql("select to_regprocedure('private.delivery_disposition(private.notification_outbox)') is null"), 't', 'Delivery outcome rehearsal rolled back')
   console.log(JSON.stringify({checks,passed:true,workEmailPilotPassed:true,workFirstPassed:true,systemWorkFirstPassed:true,ticketContextPassed:true,noticeContextPassed:true,productionConnections:0,scaleRows:100000,addressLookupMs:{unindexed:beforePlan['Execution Time'],indexed:afterPlan['Execution Time'],workIndexed:workLookup['Execution Time']}}))
 } catch(error) {failure=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError:failure})}

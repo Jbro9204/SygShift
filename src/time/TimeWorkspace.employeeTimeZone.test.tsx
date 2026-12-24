@@ -50,7 +50,7 @@ describe('Time Workspace employee time zone', () => {
   it('shows clock-in shift choices in the employee profile zone instead of the stored site zone', async () => {
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <MemoryRouter initialEntries={['/time']}>
+        <MemoryRouter initialEntries={['/time/my-time']}>
           <TimeWorkspace />
         </MemoryRouter>
       </QueryClientProvider>,

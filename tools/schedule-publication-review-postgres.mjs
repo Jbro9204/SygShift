@@ -30,6 +30,15 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   sql(`begin;\n${migrationBody(migration)}\nrollback;`)
   check(sql("select to_regprocedure('public.get_schedule_publish_impact_v1(uuid,uuid)') is null"),'t','Rehearsal rolls back')
   sql(migration)
+  const enforcement = read('supabase/migrations/20261224214522_enforce_reviewed_publication.sql')
+  sql(`begin;\n${migrationBody(enforcement)}\nrollback;`)
+  sql(enforcement)
+  for (const role of ['anon', 'authenticated', 'service_role']) {
+    for (const endpoint of ['publish_schedule_draft(uuid)', 'publish_employee_schedule_slice(uuid,uuid)']) {
+      check(sql(`select has_function_privilege('${role}','public.${endpoint}','execute')`),'f',
+        `${role} cannot publish without reviewing: ${endpoint}`)
+    }
+  }
   check(acks(),original,'Forward migration does not rewrite review history')
   check(protectedSnapshot(),existing,'Installing does not touch schedules, time, payroll or reports')
   const draft = materialize()
@@ -37,6 +46,8 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   const selected = newShiftFor(draft)
   const impact = (week,person=null) => `public.get_schedule_publish_impact_v1('${week}',${person ? "'"+person+"'" : 'null'})`
   const preview = (week,person=null) => JSON.parse(sql(context()+'select '+impact(week,person)))
+  rejected(context()+`set local role authenticated; perform public.publish_schedule_draft('${draft}');`, '42501')
+  rejected(context()+`set local role authenticated; perform public.publish_employee_schedule_slice('${draft}','${otherGuard}');`, '42501')
   rejected(context(guard)+`perform ${impact(draft)};`,'42501')
   rejected(context(actor,false)+`perform ${impact(draft)};`,'42501')
   const unchanged = preview(draft,otherGuard)
@@ -54,7 +65,7 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   check(acks(),original,'Canceled, stale, wrong-scope and unauthorized reviews cause no changes')
   const unaffected = `employee_id<>'${otherGuard}'`
   const before = acks(unaffected)
-  const next = JSON.parse(sql(context()+`set statement_timeout='8s'; select ${employeePublish(scoped.token)};`))
+  const next = JSON.parse(sql(context()+`set role authenticated; set statement_timeout='8s'; select ${employeePublish(scoped.token)};`))
   check(next.status,'draft','Employee publication returns the rebased working draft')
   check(sql("select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id join public.shift_assignments a on a.shift_id=s.id where w.status='published' and s.canceled_at is null and a.canceled_at is null"),'252','All staffed assignments retained')
   check(sql(`select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id
@@ -65,7 +76,7 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   check(protectedSnapshot(),existing,'Scoped publication leaves evidence, original assignments, punches and payroll intact')
   const final = preview(next.id)
   check([final.affected,final.reviews,final.changed],[1,1,1],'Instruction update still exists in the rebased draft')
-  sql(context()+`select public.publish_schedule_draft_v2('${next.id}','${final.token}');`)
+  sql(context()+`set role authenticated; select public.publish_schedule_draft_v2('${next.id}','${final.token}');`)
   check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${guard}' and status='superseded' and acknowledged_at is not null`),'1','Prior confirmation retained, not transferred to a changed assignment')
   check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${guard}' and status='pending' and acknowledged_at is null`),'1','Changed duty requires exactly one new confirmation')
   const removal = materialize()

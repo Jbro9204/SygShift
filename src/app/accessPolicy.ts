@@ -41,6 +41,8 @@ export const reportRoutePermissions = [
 
 export const routeAccessPolicies: Readonly<Record<string, RouteAccessPolicy>> = {
   '/': { anyOf: [] },
+  '/home': { anyOf: [] },
+  '/dashboard': { anyOf: [] },
   '/account': { anyOf: [] },
   '/account-security': { anyOf: [] },
   '/actions': { anyOf: ['actions.self.view'] },

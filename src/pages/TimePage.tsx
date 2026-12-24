@@ -89,7 +89,7 @@ import { ZonedTimeOccurrenceChoice } from '../time/ZonedDateTimeField'
 import { payrollLockBlocker, workedTimePayrollReview } from '../time/timePayroll'
 import { hasPunchConflict, isPartialPayrollWeek, partialWeekWarning } from '../time/payrollEvidence'
 import { currentPayrollWeek, formatUsDateKey } from '../time/timeRules'
-import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from '../time/timekeepingReviewRetry'
+import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from '../time/timekeepingReviewRetry'
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
 import { TimecardChangePreview, TimecardTimeline } from '../time/TimecardTimeline'
 import { missingEndpoint, previewTimecard, resolveDraftInstant, timecardGroups, timecardShiftId } from '../time/timecardPreview'
@@ -491,20 +491,26 @@ export function TimeMaintenanceWorkbench({
   const [correctionWorkType, setCorrectionWorkType] = useState<WorkType>('post')
   const [correctionPayrollCategory, setCorrectionPayrollCategory] = useState<PayrollCategory>('regular')
   const showOverview = !lockEmployeeFilter && employeeId === ''
+  // A correction drawer needs the employee's ledger, not a second team-wide
+  // review. Keep verified totals available on demand for that exact workday.
+  const validPeriod = validTimeReviewPeriod(fromDate, throughDate)
+  const [requestedTotals, setRequestedTotals] = useState('')
+  const totalsScope = employeeId + ':' + fromDate + ':' + throughDate
+  const showTotals = !focusedDay || requestedTotals === totalsScope
   const overviewSummaryQuery = useQuery({
-    enabled: isSupabaseConfigured,
+    enabled: isSupabaseConfigured && validPeriod && showTotals,
     queryKey: ['time-maintenance-overview', fromDate, throughDate],
     queryFn: () => getTeamAttendanceSummary({ fromDate, throughDate }),
     refetchInterval: 30_000,
   })
   const liveRosterQuery = useQuery({
-    enabled: isSupabaseConfigured && showOverview,
+    enabled: isSupabaseConfigured && validPeriod && showOverview,
     queryKey: ['live-time-roster'],
     queryFn: getLiveTimeRoster,
     refetchInterval: 15_000,
   })
   const overviewReviewQuery = useQuery({
-    enabled: isSupabaseConfigured,
+    enabled: isSupabaseConfigured && validPeriod && showTotals,
     queryKey: ['time-maintenance-review-summary', fromDate, throughDate],
     queryFn: () => getTimekeepingReview({ fromDate, throughDate }),
     retry: shouldRetryTimekeepingReview,
@@ -515,7 +521,7 @@ export function TimeMaintenanceWorkbench({
   const maintenanceFrom = conflictDay ? adjacentOperationalDate(conflictDay, -1) : fromDate
   const maintenanceThrough = conflictDay ? adjacentOperationalDate(conflictDay, 1) : throughDate
   const maintenanceQuery = useQuery({
-    enabled: !lockEmployeeFilter || employeeId !== '',
+    enabled: validPeriod && (!lockEmployeeFilter || employeeId !== ''),
     queryKey: ['time-maintenance', maintenanceFrom, maintenanceThrough, employeeId || null],
     queryFn: () => getTimeMaintenance({ employeeId: employeeId || null, fromDate: maintenanceFrom, throughDate: maintenanceThrough }),
     refetchInterval: 30_000,
@@ -524,12 +530,12 @@ export function TimeMaintenanceWorkbench({
   const targetDay = selectedEvent && correctionMode === 'move' ? moveDay : selectedEvent?.operationalDate ?? addOperationalDate
   const outsideRange = targetDay < maintenanceFrom || targetDay > maintenanceThrough
   const targetQuery = useQuery({
-    enabled: Boolean(employeeId && targetDay && outsideRange),
+    enabled: Boolean(validPeriod && employeeId && targetDay && outsideRange),
     queryKey: ['time-maintenance', targetDay, targetDay, employeeId],
     queryFn: () => getTimeMaintenance({ employeeId, fromDate: targetDay, throughDate: targetDay }),
   })
   const addShiftOptionsQuery = useQuery({
-    enabled: addEmployeeId !== '' && addOperationalDate !== '',
+    enabled: validPeriod && addEmployeeId !== '' && addOperationalDate !== '',
     queryKey: ['time-maintenance-add-shift-options', addOperationalDate, addEmployeeId],
     queryFn: () => getTimeMaintenanceShiftOptions({
       employeeId: addEmployeeId,
@@ -538,7 +544,7 @@ export function TimeMaintenanceWorkbench({
     }),
   })
   const shiftOptionsQuery = useQuery({
-    enabled: selectedEvent !== null && Boolean(targetDay),
+    enabled: validPeriod && selectedEvent !== null && Boolean(targetDay),
     queryKey: ['time-maintenance-shift-options', targetDay, shiftOptionsEmployeeId],
     queryFn: () => getTimeMaintenanceShiftOptions({
       employeeId: shiftOptionsEmployeeId,
@@ -828,7 +834,9 @@ export function TimeMaintenanceWorkbench({
       kind: correctionMode === 'adjust' ? correctionKind : selectedEvent.kind, effectiveAt: correctionAt,
       location: destination?.locationName ?? selectedEvent.locationName,
     }) : null
-  const canCorrect = selectedEvent !== null && !eventChanged && targetReady && !repairError
+  const unchanged = correctionMode === 'adjust' && selectedEvent && correctionKind === selectedEvent.kind
+    && correctionAt && Math.floor(Date.parse(correctionAt) / 60000) === Math.floor(Date.parse(selectedEvent.effectiveAt) / 60000)
+  const canCorrect = !unchanged && selectedEvent !== null && !eventChanged && targetReady && !repairError
     && (!timedCorrection || Boolean(correctionPreview)) && !correctionPreview?.blocker
     && (!needsConfirmation || (confirmedChange && correctionReason.trim().length >= 8))
     && (correctionMode !== 'move' || Boolean(destination?.selectedEmployeeAssigned && destination.scheduleStatus === 'published' && destination.operationalDate === moveDay))
@@ -864,8 +872,8 @@ export function TimeMaintenanceWorkbench({
   }, [initialEmployeeId, focusRequest])
 
   useEffect(() => {
-    onPeriodChange?.({ fromDate, throughDate })
-  }, [fromDate, onPeriodChange, throughDate])
+    if (validPeriod) onPeriodChange?.({ fromDate, throughDate })
+  }, [fromDate, onPeriodChange, throughDate, validPeriod])
 
   const resetDraft = useEffectEvent((date: string) => chooseAddWorkday(date))
   const selectFocusedShift = useEffectEvent((shift: TimeMaintenanceShiftOption) => chooseScheduledShift(shift))
@@ -1018,13 +1026,20 @@ export function TimeMaintenanceWorkbench({
         </div>
       </div>
 
-      {maintenanceQuery.isPending ? (
+      {!validPeriod ? (
+        <p role="alert">Choose a valid date range of up to 46 days.</p>
+      ) : maintenanceQuery.isPending ? (
         <DataStatePanel icon={FileClock} title="Loading time maintenance"><p>Retrieving employee time events and maintenance history.</p></DataStatePanel>
       ) : maintenanceQuery.isError ? (
-        <DataStatePanel icon={ShieldAlert} title="Time maintenance unavailable" tone="error"><p>{maintenanceQuery.error.message}</p></DataStatePanel>
+        <DataStatePanel icon={ShieldAlert} title="Time maintenance unavailable" tone="error">
+          <p>{maintenanceQuery.error.message}</p>
+          <button className="secondary-button" disabled={maintenanceQuery.isFetching} onClick={() => void maintenanceQuery.refetch()} type="button">Retry</button>
+        </DataStatePanel>
       ) : maintenance ? (
         <>
-          <section className="time-review-metrics" aria-label="Time maintenance totals">
+          {!showTotals ? (
+            <button className="secondary-button" onClick={() => setRequestedTotals(totalsScope)} type="button">Show verified totals</button>
+          ) : overviewReviewQuery.isSuccess && overviewSummaryQuery.isSuccess ? <section className="time-review-metrics" aria-label="Time maintenance totals">
             {showOverview ? (
               <>
                 <article><span>People</span><strong>{overviewRows.length}</strong><small>Employees with time or schedule activity</small></article>
@@ -1035,7 +1050,7 @@ export function TimeMaintenanceWorkbench({
             ) : (
               <>
                 <article><span>Scheduled</span><strong>{payrollHours(selectedScheduledMinutes)} hr</strong><small>Published schedule in this range</small></article>
-                <article><span>Worked</span><strong>{selectedWorkedMinutes === undefined ? '—' : `${payrollHours(selectedWorkedMinutes)} hr`}</strong><small>{overviewReviewQuery.isPending ? 'Loading verified worked total…' : overviewReviewQuery.isError ? 'Verified worked total unavailable' : 'Complete paid occurrences owned by a workday in this range'}</small></article>
+                <article><span>Worked</span><strong>{selectedWorkedMinutes === undefined ? '—' : `${payrollHours(selectedWorkedMinutes)} hr`}</strong><small>Complete paid occurrences owned by a workday in this range</small></article>
                 <article className={selectedDifferenceMinutes !== null && selectedDifferenceMinutes !== 0 ? 'import-metric--attention' : ''}>
                   <span>Worked vs schedule</span>
                   <strong>{selectedDifferenceMinutes === null ? '—' : `${selectedDifferenceMinutes > 0 ? '+' : ''}${payrollHours(selectedDifferenceMinutes)} hr`}</strong>
@@ -1056,16 +1071,21 @@ export function TimeMaintenanceWorkbench({
                 </article>
               </>
             )}
-          </section>
+          </section> : !showOverview && (overviewReviewQuery.isPending || overviewSummaryQuery.isPending) ? <p role="status">Loading verified totals…</p> : null}
 
-          {!showOverview && overviewReviewQuery.isError ? (
+          {showTotals && !showOverview && overviewSummaryQuery.isError ? (
+            <DataStatePanel icon={ShieldAlert} title="Scheduled totals unavailable" tone="error">
+              <button className="secondary-button" disabled={overviewSummaryQuery.isFetching} onClick={() => void overviewSummaryQuery.refetch()} type="button">Retry</button>
+            </DataStatePanel>
+          ) : null}
+          {showTotals && !showOverview && overviewReviewQuery.isError ? (
             <DataStatePanel icon={ShieldAlert} title="Verified worked total unavailable" tone="error">
               <p>{timekeepingReviewErrorMessage(overviewReviewQuery.error)}</p>
               <button className="secondary-button" onClick={() => void overviewReviewQuery.refetch()} type="button">Try again</button>
             </DataStatePanel>
           ) : null}
 
-          {!showOverview && overviewReviewQuery.isSuccess ? (
+          {showTotals && !showOverview && overviewReviewQuery.isSuccess ? (
             <details className="time-maintenance-breakdown">
               <summary>View hours breakdown</summary>
               <div className="time-maintenance-breakdown__grid">
@@ -1538,6 +1558,7 @@ export function TimeMaintenanceWorkbench({
               {correctionMutation.isError ? <div className="inline-alert time-correction-editor__error" role="alert">{correctionMutation.error.message}</div> : null}
               <div className="time-correction-editor__actions">
                 <button className="secondary-button" disabled={correctionMutation.isPending} onClick={() => setSelectedEvent(null)} type="button">Cancel</button>
+                {unchanged && <span role="status">Change the punch type or time before saving.</span>}
                 <button className={correctionMode === 'void' ? 'danger-primary' : 'primary-action'} disabled={!canCorrect} type="submit">
                   {correctionMutation.isPending ? 'Saving...' : correctionMode === 'void' ? 'Void punch' : correctionMode === 'move' ? 'Move punch' : correctionMode === 'restore' ? 'Restore punch' : correctionMode === 'site_post' ? 'Save Site/Post' : correctionMode === 'work_type' ? 'Save work type' : correctionMode === 'payroll_category' ? 'Save payroll category' : 'Save corrected punch'}
                 </button>
@@ -1554,10 +1575,12 @@ export function TimeMaintenanceWorkbench({
             ) : overviewSummaryQuery.isError ? (
               <DataStatePanel icon={ShieldAlert} title="Employee summaries unavailable" tone="error">
                 <p>{overviewSummaryQuery.error.message}</p>
+                <button className="secondary-button" disabled={overviewSummaryQuery.isFetching} onClick={() => void overviewSummaryQuery.refetch()} type="button">Retry</button>
               </DataStatePanel>
             ) : overviewReviewQuery.isError ? (
               <DataStatePanel icon={ShieldAlert} title="Worked totals unavailable" tone="error">
                 <p>{timekeepingReviewErrorMessage(overviewReviewQuery.error)}</p>
+                <button className="secondary-button" disabled={overviewReviewQuery.isFetching} onClick={() => void overviewReviewQuery.refetch()} type="button">Retry</button>
               </DataStatePanel>
             ) : liveRosterQuery.isError ? (
               <DataStatePanel icon={ShieldAlert} title="Current clock status unavailable" tone="error">

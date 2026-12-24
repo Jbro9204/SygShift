@@ -192,7 +192,7 @@ function AccountStatusBadge({ user }: { user: AdminUser }) {
 function formatAccountDateTime(value: string | null): string {
   if (!value) return 'Never'
 
-  return formatOperationalDateTime(value)
+  return formatOperationalDateTime(value, { includeTimeZoneName: true })
 }
 
 function AccountActivityPanel({ user }: { user: AdminUser }) {

@@ -86,7 +86,7 @@ function StandardTimeWorkspace() {
     queryKey: ['session-context'],
   })
   const session = sessionQuery.data
-  const ownTimeAllowed = canViewOwnTime(session)
+  const ownTimeAllowed = location.pathname === '/time/my-time' && canViewOwnTime(session)
   const punchAllowed = canUseOwnTimeClock(session)
   const teamAllowed = canAccessRoute('/time/team', session)
   const reviewAllowed = canAccessRoute('/time/review', session)
@@ -151,9 +151,8 @@ function StandardTimeWorkspace() {
     <section className="time-workspace-shell">
       <header className="time-workspace-header">
         <div>
-          <p className="eyebrow">SygShift Time</p>
+          <p className="eyebrow">Sygilant</p>
           <h1>Time &amp; Attendance</h1>
-          <p>Clock, review, correct, and reconcile time from one organized workspace.</p>
         </div>
         {ownTimeAllowed ? (
           <section aria-label="Current time clock" className={`time-workspace-clock time-workspace-clock--${state}`}>

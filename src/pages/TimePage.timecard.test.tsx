@@ -67,6 +67,19 @@ async function editor(buttonName = 'Correct punch') {
 }
 
 describe('Supervisor timecard workflows', () => {
+  it('opens the focused ledger without a second payroll review, keeping verified totals available on demand', async () => {
+    const { client } = mount()
+    const load = await screen.findByRole('button', { name: 'Show verified totals' })
+    const key = ['time-maintenance-review-summary', day, day]
+    expect(client.getQueryState(key)?.fetchStatus).toBe('idle')
+    expect(client.getQueryState(key)?.dataUpdateCount).toBe(0)
+    expect(client.getQueryState(['time-maintenance-overview', day, day])?.dataUpdateCount).toBe(0)
+    expect(screen.queryByLabelText('Time maintenance totals')).not.toBeInTheDocument()
+    fireEvent.click(load)
+    expect(await screen.findByLabelText('Time maintenance totals')).toBeVisible()
+    expect(client.getQueryState(key)?.dataUpdateCount).toBe(1)
+  })
+
   beforeEach(() => {
     HTMLDialogElement.prototype.showModal = vi.fn(function showModal(this: HTMLDialogElement) { this.open = true })
     HTMLDialogElement.prototype.close = vi.fn(function close(this: HTMLDialogElement) { this.open = false })

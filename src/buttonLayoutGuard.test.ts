@@ -289,7 +289,8 @@ describe('button layout guardrails', () => {
 
     const toolbarBlock = topLevelBlockFor('.user-admin-toolbar')
     expect(toolbarBlock).toContain('display: grid')
-    expect(toolbarBlock).toContain('repeat(5, minmax(132px, 1fr))')
+    expect(toolbarBlock).toContain('repeat(auto-fit, minmax(min(100%, 190px), 1fr))')
+    expect(userAdminPage).toContain('All sign-in history')
     expect(userAdminPage).toContain('<span>Sign-in history</span>')
     expect(userAdminPage).toContain('<span>Presence</span>')
 

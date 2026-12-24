@@ -44,7 +44,7 @@ import {
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
-import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from './timekeepingReviewRetry'
+import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from './timekeepingReviewRetry'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime, timeToolsDestination } from './timePermissions'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
@@ -317,7 +317,8 @@ function PeriodControls({
 }) {
   const periodRules = rulesForPeriod(rules)
   const selectedPeriod = { fromDate, throughDate }
-  const partialWeek = isPartialPayrollWeek(fromDate, throughDate, rules?.weekStartsOn)
+  const validPeriod = validTimeReviewPeriod(fromDate, throughDate)
+  const partialWeek = validPeriod && isPartialPayrollWeek(fromDate, throughDate, rules?.weekStartsOn)
   const lastCompleted = completedPayrollPeriod(undefined, periodRules)
   const activePeriod = currentPayrollPeriod(undefined, periodRules)
   const currentSelected = fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate
@@ -330,7 +331,7 @@ function PeriodControls({
         summary="The selected period stays with you across every Payroll page and after a reload."
         title="Selected pay period"
       />
-      <div className="payroll-period-status" aria-label="Selected payroll weeks">
+      {validPeriod ? <div className="payroll-period-status" aria-label="Selected payroll weeks">
         <TimeStatusBadge tone={fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate ? 'good' : 'neutral'}>
           {fromDate === activePeriod.fromDate && throughDate === activePeriod.throughDate ? 'Current open period' : fromDate === lastCompleted.fromDate && throughDate === lastCompleted.throughDate ? 'Last completed period' : 'Custom range'}
         </TimeStatusBadge>
@@ -340,7 +341,7 @@ function PeriodControls({
             {throughDate >= addDateDays(fromDate, 7) ? <span>Week 2 starts {formatUsDateKey(addDateDays(fromDate, 7))}</span> : null}
           </>
         )}
-      </div>
+      </div> : <p role="alert">Choose a valid date range of up to 46 days. No review has been requested for these dates.</p>}
       <div className="payroll-period-controls__fields">
         <label>
           <span>From</span>
@@ -364,8 +365,8 @@ function PeriodControls({
       <div className="payroll-period-controls__actions">
         <TimeButton aria-pressed={completedSelected} onClick={() => onChange(lastCompleted)} variant={completedSelected ? 'primary' : 'secondary'}>Last completed pay period</TimeButton>
         <TimeButton aria-pressed={currentSelected} onClick={() => onChange(activePeriod)} variant={currentSelected ? 'primary' : 'secondary'}>Current open period</TimeButton>
-        <TimeButton onClick={() => onChange(shiftPayrollPeriod(selectedPeriod, -1, periodRules))} variant="secondary">Previous period</TimeButton>
-        <TimeButton onClick={() => onChange(shiftPayrollPeriod(selectedPeriod, 1, periodRules))} variant="secondary">Next period</TimeButton>
+        <TimeButton disabled={!validPeriod} onClick={() => onChange(shiftPayrollPeriod(selectedPeriod, -1, periodRules))} variant="secondary">Previous period</TimeButton>
+        <TimeButton disabled={!validPeriod} onClick={() => onChange(shiftPayrollPeriod(selectedPeriod, 1, periodRules))} variant="secondary">Next period</TimeButton>
       </div>
     </section>
   )
@@ -1050,7 +1051,7 @@ export function TimePayrollPage() {
   const defaultPeriod = currentPayrollPeriod()
   const requestedFromDate = searchParams.get('from')
   const requestedThroughDate = searchParams.get('through')
-  const hasRequestedPeriod = validDateKey(requestedFromDate) && validDateKey(requestedThroughDate) && requestedFromDate <= requestedThroughDate
+  const hasRequestedPeriod = validDateKey(requestedFromDate) && validDateKey(requestedThroughDate)
   const [fromDate, setFromDate] = useState(hasRequestedPeriod ? requestedFromDate : defaultPeriod.fromDate)
   const [throughDate, setThroughDate] = useState(hasRequestedPeriod ? requestedThroughDate : defaultPeriod.throughDate)
   const [rangeTouched, setRangeTouched] = useState(hasRequestedPeriod)
@@ -1075,7 +1076,8 @@ export function TimePayrollPage() {
   const assignmentCorrectionAllowed = canOverridePayrollAssignment(sessionQuery.data)
   const toolsDestination = timeToolsDestination(sessionQuery.data)
   const rulesAllowed = sessionQuery.data?.role === 'admin'
-  const reviewNeeded = activeSection !== 'rules'
+  const validPeriod = validTimeReviewPeriod(fromDate, throughDate)
+  const reviewNeeded = activeSection !== 'rules' && validPeriod
   const rulesQuery = useQuery({
     enabled: isSupabaseConfigured
       && sessionQuery.isSuccess
@@ -1099,7 +1101,7 @@ export function TimePayrollPage() {
     retry: shouldRetryTimekeepingReview,
   })
   const accountabilityQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && reviewAllowed && activeSection === 'export',
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && reviewAllowed && validPeriod && activeSection === 'export',
     queryKey: ['time-payroll-accountability', fromDate, throughDate],
     queryFn: () => getPayrollAccountabilityEvents({ fromDate, throughDate }),
   })
@@ -1395,7 +1397,7 @@ export function TimePayrollPage() {
     <main className="page page--sygshift-time">
       <TimePageHeader
         actions={<>
-          {reviewNeeded && <TimeButton icon={RefreshCw} loading={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()}>Refresh review</TimeButton>}
+          {reviewNeeded && <TimeButton icon={RefreshCw} loading={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()}>{reviewQuery.isError ? 'Retry review' : 'Refresh review'}</TimeButton>}
           {toolsDestination && <Link className="time-button time-button--secondary" to={toolsDestination + workspaceSearch}><Timer aria-hidden="true" size={18} /><span>Time Tools</span></Link>}
         </>}
         eyebrow={workspaceHeading[activeSection].eyebrow}
@@ -1403,7 +1405,7 @@ export function TimePayrollPage() {
         title={workspaceHeading[activeSection].title}
       />
       <PayrollWorkspaceNavigation activeSection={activeSection} search={workspaceSearch} showRules={rulesAllowed} />
-      {exportAllowed && activeSection === 'export' && <TrainingPreview key={workspaceSearch} fromDate={fromDate} throughDate={throughDate} />}
+      {exportAllowed && validPeriod && activeSection === 'export' && <TrainingPreview key={workspaceSearch} fromDate={fromDate} throughDate={throughDate} />}
       {timecardReceipt ? <div className="inline-success" role="status">{timecardReceipt}</div> : null}
 
       {rulesQuery.isError ? (
@@ -1429,7 +1431,7 @@ export function TimePayrollPage() {
           rules={rulesQuery.data}
           throughDate={throughDate}
         />
-        {activeSection === 'overview' ? <section className="time-card payroll-readiness-card">
+        {validPeriod && activeSection === 'overview' ? <section className="time-card payroll-readiness-card">
           <TimeSectionHeader
             eyebrow="Readiness"
             summary="Official exports stay disabled until the review is clean."
@@ -1459,12 +1461,12 @@ export function TimePayrollPage() {
         </section> : null}
       </section>
 
-      {activeSection !== 'rules' && reviewQuery.isPending ? (
+      {reviewNeeded && activeSection !== 'overview' && reviewQuery.isPending ? (
         <DataStatePanel icon={FileClock} title="Loading payroll workspace">
           <p>Calculating worked time, scheduled comparisons, exceptions, and weekly payroll totals.</p>
         </DataStatePanel>
       ) : null}
-      {activeSection !== 'rules' && reviewQuery.isError ? (
+      {reviewNeeded && activeSection !== 'overview' && reviewQuery.isError ? (
         <DataStatePanel icon={ShieldAlert} title="Payroll workspace unavailable" tone="error">
           <p>{timekeepingReviewErrorMessage(reviewQuery.error)}</p>
         </DataStatePanel>
@@ -1594,7 +1596,7 @@ export function TimePayrollPage() {
         </TimeAlertCard>
       ) : null}
 
-      {activeSection === 'rules' ? rulesAllowed ? (
+      {validPeriod && activeSection === 'rules' ? rulesAllowed ? (
         <PayrollRulesSummary period={{ fromDate, throughDate }} rules={rulesQuery.data} />
       ) : (
         <DataStatePanel icon={ShieldAlert} title="Payroll rules are restricted" tone="error">

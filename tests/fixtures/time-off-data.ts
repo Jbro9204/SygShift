@@ -1,5 +1,8 @@
 // Real Time Off components with deterministic, isolated fixture data. No live account is used.
+import { z } from 'zod'
+
 export const isSupabaseConfigured = true
+export const timeOffPageStatusSchema = z.enum(['all', 'pending', 'approved', 'declined', 'withdrawn', 'canceled', 'ended_early'])
 
 const params = new URLSearchParams(location.search)
 const managerEmployeeId = '10000000-0000-4000-8000-000000000001'
@@ -233,6 +236,7 @@ export async function getTimeOffReviewContext(requestId: string) {
 export async function submitTimeOffRequestV2() { return '60000000-0000-4000-8000-000000000001' }
 export async function decideTimeOffRequestV2() {}
 export async function withdrawTimeOff() {}
+export async function releaseApprovedLeaveDates() { throw new Error('No approved dates are selected in this fixture.') }
 export async function cancelApprovedTimeOff(requestId: string, note: string) {
   if (requestId !== approvedRequestId || params.get('viewer') !== 'manager' || !note.trim()) throw new Error('Cancellation could not be confirmed.')
   approvedCancellation = { canceledAt: '2026-11-05T18:00:00Z', canceledByName: 'Morgan Manager', note: note.trim() }

@@ -125,7 +125,9 @@ function periodReview(state: string) {
 }
 
 const readOnly = params.has('readonly')
-const initial = scenario === 'mixed'
+const initial = scenario === 'blocked-with-hours'
+  ? { ...review, rows: [row, periodReview('closed').rows[0]], summary: { ...review.summary, rowCount: 2, readyCount: 1, exceptionCount: 1 } }
+  : scenario === 'mixed'
   ? { ...review, rows: [row, periodReview('open').rows[1]], summary: { rowCount: 2, exceptionCount: 2 } }
   : scenario ? periodReview(scenario) : review
 if (scenario === 'open') setPayrollRefresh(periodReview('closed'))

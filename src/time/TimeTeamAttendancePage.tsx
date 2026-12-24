@@ -219,7 +219,7 @@ export function TimeTeamAttendancePage() {
     setSearchParams(nextSearchParams, { replace: true })
   }
 
-  function focusEmployee(employeeId: string, date?: string) {
+  function focusEmployee(employeeId: string, date?: string, target?: Pick<TimeMaintenanceFocusRequest, 'eventIds' | 'shiftId'>) {
     const nextPeriod = {
       fromDate: date ?? fromDate,
       throughDate: date ?? throughDate,
@@ -227,6 +227,7 @@ export function TimeTeamAttendancePage() {
     setSelectedEmployeeId(employeeId)
     setDetailPeriod(nextPeriod)
     setFocusRequest({
+      ...target,
       employeeId,
       fromDate: nextPeriod.fromDate,
       requestId: Date.now(),
@@ -352,6 +353,7 @@ export function TimeTeamAttendancePage() {
           <div className="time-team-list">
             {visibleRows.map((row) => {
               const expanded = expandedEmployeeId === row.employeeId
+              const active = summaryQuery.data?.rows.find((entry) => entry.employeeId === row.employeeId)?.activeShift
               const incompletePunchCount = incompletePunchCountByEmployee.get(row.employeeId)
               const reviewState = teamAttendanceReviewState({
                 hasSelectedRangeSummary: row.hasSelectedRangeSummary,
@@ -369,6 +371,7 @@ export function TimeTeamAttendancePage() {
                     <span className="time-team-person__identity">
                       <strong>{row.employeeName}</strong>
                       <small>@{row.username} · {row.role} · {row.employmentType}</small>
+                      {active && <small>On shift (in progress) · {formatOperationalDateTime(active.clockedInAt, { timeZone: active.timeZone, includeTimeZoneName: true })}</small>}
                     </span>
                     <TimeStatusBadge tone={statusTone(row.state)}>{statusLabel(row.state)}</TimeStatusBadge>
                     <span className="time-team-person__location"><MapPin aria-hidden="true" size={16} /><span>{row.currentLocation}</span></span>
@@ -384,11 +387,12 @@ export function TimeTeamAttendancePage() {
                       <dl>
                         <div><dt>Scheduled</dt><dd>{row.scheduledSummary}</dd></div>
                         <div><dt>First clock-in for selected workdays</dt><dd>{row.firstClockIn ? formatOperationalDateTime(row.firstClockIn, { includeTimeZoneName: true }) : 'No punch in range'}</dd></div>
-                        <div><dt>Last completed clock-out for selected workdays</dt><dd>{row.lastClockOut ? formatOperationalDateTime(row.lastClockOut, { includeTimeZoneName: true }) : row.firstClockIn ? 'Clock-out not recorded' : 'No punch in range'}</dd></div>
+                        <div><dt>Last completed clock-out for selected workdays</dt><dd>{row.lastClockOut ? formatOperationalDateTime(row.lastClockOut, { includeTimeZoneName: true }) : active ? 'Shift in progress' : row.firstClockIn ? 'Clock-out not recorded' : 'No punch in range'}</dd></div>
                         <div><dt>Break / OT</dt><dd>{payrollHours(row.breakMinutes)} hr break · {payrollHours(row.overtimeMinutes)} hr OT</dd></div>
                         <div><dt>Selected-range review</dt><dd>{reviewState.label}</dd></div>
                       </dl>
                       <div className="time-team-person__actions">
+                        {manageAllowed && active && <TimeButton onClick={() => focusEmployee(row.employeeId, active.operationalDate, { shiftId: active.shiftId, eventIds: [active.clockInId] })}>View active shift</TimeButton>}
                         {manageAllowed ? <TimeButton onClick={() => focusEmployee(row.employeeId)} variant="primary">Open Employee Time</TimeButton> : <span>View-only access</span>}
                         {(incompletePunchCount ?? 0) > 0 && reviewQueueAllowed ? <Link className="time-button time-button--secondary" to={incompletePunchReviewPath({ employeeId: row.employeeId, fromDate, throughDate })}><AlertTriangle aria-hidden="true" size={18} /><span>Review Incomplete Punch</span></Link> : null}
                         {row.pendingCorrectionCount > 0 && reviewQueueAllowed ? <Link className="time-button time-button--secondary" to={timeCorrectionReviewPath({ employeeId: row.employeeId, fromDate, throughDate })}><AlertTriangle aria-hidden="true" size={18} /><span>Review Requests</span></Link> : null}

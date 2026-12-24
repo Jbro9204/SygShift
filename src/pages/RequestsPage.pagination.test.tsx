@@ -6,11 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TimeOffRequest, TimeOffPageCursor, TimeOffPageStatus, TimeOffPageBucket } from '../data/requests'
 import { RequestsPage } from './RequestsPage'
 
-const mocks = vi.hoisted(() => ({ page: vi.fn(), center: vi.fn(), session: vi.fn(), cancel: vi.fn(), end: vi.fn() }))
+const mocks = vi.hoisted(() => ({ page: vi.fn(), center: vi.fn(), session: vi.fn(), cancel: vi.fn(), end: vi.fn(), withdraw: vi.fn() }))
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
 vi.mock('../data/auth', () => ({ getSessionContextWithSignal: mocks.session }))
 vi.mock('../data/requests', async (original) => ({ ...await original<typeof import('../data/requests')>(),
-  getTimeOffRequestPage: mocks.page, getRequestCenter: mocks.center, cancelApprovedTimeOff: mocks.cancel, endApprovedTimeOffNow: mocks.end }))
+  getTimeOffRequestPage: mocks.page, getRequestCenter: mocks.center, cancelApprovedTimeOff: mocks.cancel, endApprovedTimeOffNow: mocks.end, withdrawTimeOff: mocks.withdraw }))
 const viewer = '10000000-0000-4000-8000-000000000001'
 const otherViewer = '10000000-0000-4000-8000-000000000002'
 const employee = '20000000-0000-4000-8000-000000000001'
@@ -61,6 +61,21 @@ beforeEach(() => {
 })
 
 describe('complete time-off history discovery', () => {
+  it('shows the dates, leave type and exact ID when withdrawing the guard’s own request', async () => {
+    const user = userEvent.setup()
+    mocks.session.mockResolvedValue({ employeeId: employee, accessGeneration: 1, timeZone: 'America/Denver', permissions: [] })
+    mocks.withdraw.mockResolvedValue(undefined)
+    records = [{ ...row(1), status: 'pending' }]
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: 'Withdraw request' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Request ID: ' + records[0].id)).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Withdraw request' }))
+    expect(await screen.findByText(/history: Unpaid time off · 12\/01\/2099 – 12\/02\/2099/)).toHaveTextContent(records[0].id)
+    expect(mocks.withdraw).toHaveBeenCalledWith(records[0].id)
+    expect(screen.getByRole('searchbox', { name: 'Search requests' })).toHaveAttribute('placeholder', 'Date, type, or reason')
+  })
+
   it('shows server totals for 121 records and finds future approved leave beyond the old 100-row cap', async () => {
     const user = userEvent.setup()
     renderPage()

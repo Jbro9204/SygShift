@@ -48,6 +48,7 @@ import { getMaintenanceStatus, maintenanceFeatureForPath } from '../data/mainten
 import { deriveSystemServiceStatus, getSystemReadiness } from '../data/systemStatus'
 import { getMyAccount, getMyAccountPhoto, type MyAccount } from '../data/myAccount'
 import { applyTheme, getCurrentTheme, type SygShiftTheme } from '../lib/theme'
+import { returnToVerifiedLaunch, workspaceMismatch, workspaceTheme } from '../lib/workspaceView'
 import { SystemStatusIndicator } from './SystemStatusIndicator'
 import { SupportHelpButton } from './SupportHelpButton'
 import { SygSphereLauncher, SygSphereMobileLauncher } from './SygSphereLauncher'
@@ -349,6 +350,7 @@ export function AppShell() {
   const [sessionContext, setSessionContext] = useState<SessionContext | null>(null)
   const [authSessionId, setAuthSessionId] = useState<string | null>(null)
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured)
+  const [differentWorkspace, setDifferentWorkspace] = useState(false)
   const [authMessage, setAuthMessage] = useState<string | null>(null)
   const [authRecoveryRequired, setAuthRecoveryRequired] = useState(false)
   const [authRecoveryRetrying, setAuthRecoveryRetrying] = useState(false)
@@ -616,6 +618,15 @@ export function AppShell() {
     applyTheme(theme, false)
   }, [theme])
 
+  useEffect(() => {
+    const follow = () => {
+      const value = workspaceTheme()
+      if (value) setTheme(value)
+    }
+    window.addEventListener('focus', follow)
+    return () => window.removeEventListener('focus', follow)
+  }, [])
+
   function handleInternalBack() {
     const currentHref = internalHref(location.pathname, location.search, location.hash)
     const result = previousInternalLocation(internalHistoryRef.current, currentHref)
@@ -692,6 +703,7 @@ export function AppShell() {
       state: SessionLoadFlightState
     } | null = null
     let sessionContextRecoveryAttempt = 0
+    let accountMismatch = false
     let sessionContextRecoveryTimer: number | undefined
     let sharedIdentityRecoveryAttempt = 0
     let sharedIdentityRecoveryTimer: number | undefined
@@ -976,6 +988,21 @@ export function AppShell() {
       }
 
       const nativeScope = getSharedIdentitySessionScope() ? null : sessionScope(data.session, 'native')
+      // Check cold restores before rendering a cached employee. Never interrupt a running shift or form.
+      if ((accountMismatch || (restoreSharedSession && showLoading)) && getSharedIdentitySessionScope() !== 'sygsphere') {
+        const mismatch = await workspaceMismatch(data.session.user?.id ?? '')
+        if (!isCurrentSessionGeneration(generation)) return
+        accountMismatch = mismatch
+        setDifferentWorkspace(mismatch)
+        if (mismatch) {
+          verifiedNativeSession = null
+          clearSessionScopedQueryCaches(queryClient)
+          setSessionContext(null)
+          if (returnToVerifiedLaunch()) return
+          setAuthLoading(false)
+          return
+        }
+      }
       if (verifiedNativeSession && verifiedNativeSession.scope !== nativeScope) {
         // The active session can change between the browser event and getSession.
         verifiedNativeSession = null
@@ -1403,6 +1430,15 @@ export function AppShell() {
     )
   }
 
+  if (isSupabaseConfigured && differentWorkspace && !sessionContext) {
+    return <main className="security-page"><section className="security-card security-card--compact" role="alert">
+      <h1>Open the right account</h1>
+      <p>The saved account differs from the one in Sygilant. Confirm your account before opening employee records.</p>
+      <a className="primary-action" href="https://sygilant.us/apps/sygshift">Continue through Sygilant</a>
+      <button type="button" className="secondary-button" onClick={() => void handleSignOut()}>Sign out of both systems</button>
+    </section></main>
+  }
+
   if (isSupabaseConfigured && !sessionContext) {
     return <Navigate to="/login" replace state={{ from: location }} />
   }
@@ -1629,6 +1665,7 @@ export function AppShell() {
         <MaintenanceNotice active={activeMaintenance} completed={completedMaintenance} upcoming={upcomingMaintenance} />
 
         <WorkspaceAlertStrip entries={workspaceAlerts} />
+        <div id="sygsphere-voice-notice" />
         {sessionContext ? (
           <EmergencyAccessRevocationListener
             onRevoked={handleEmergencyAccessRevoked}

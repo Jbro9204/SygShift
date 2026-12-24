@@ -285,7 +285,7 @@ export function SygSphereCommunicationsRuntimeProvider({
           connection={globalVoiceConnection}
           onReconnect={globalVoiceConnection === "failed" ? () => void run((activeController) => activeController.start(state.accountKey!)) : undefined}
         />,
-        document.body,
+        document.getElementById("sygsphere-voice-notice") ?? document.body,
       ) : null}
       {remoteAudio.length > 0 && typeof document !== "undefined" ? createPortal(
         <GlobalCommunicationsAudio tracks={remoteAudio} />,

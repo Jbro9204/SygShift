@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { announcementDisplayText } from '../lib/announcementDisplay'
+import { announcementDisplayText, outerwearSuggestion } from '../lib/announcementDisplay'
 import { bannerAudienceLabel, emptyFields, recipientSummary, type AnnouncementTemplate } from './announcements'
 
 const template: AnnouncementTemplate = {
@@ -16,6 +16,15 @@ const template: AnnouncementTemplate = {
 }
 
 describe('announcement template helpers', () => {
+  it('marks an editorial clarification without silently changing the alert text', () => {
+    const original = 'Outside layer should be your Guardianship Security to stay compliant.'
+    expect(announcementDisplayText(original)).toBe('Outside layer should be your Guardianship Security [outerwear] to stay compliant.')
+    expect(outerwearSuggestion(original)).toBe('Outside layer should be your Guardianship Security outerwear to stay compliant.')
+    const authored = 'Outside layer should be your Guardianship Security jacket to stay compliant.'
+    expect(outerwearSuggestion(authored)).toBeNull()
+    expect(announcementDisplayText(authored)).toBe(authored)
+  })
+
   it('removes duplicate month prefixes only before dates with matching month names', () => {
     expect(announcementDisplayText('Dec December 10 and Sept. September 9')).toBe('December 10 and September 9')
     for (const text of ['Nov December 10', 'Dec December event', 'Dec 10', 'Dec\nDecember 10', 'December 10', 'Dec December 101']) {

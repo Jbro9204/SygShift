@@ -451,6 +451,17 @@
   box-shadow: 0 14px 38px rgba(8, 15, 15, 0.24);
   font-family: inherit;
 }
+#sygsphere-voice-notice:empty { display: none; }
+#sygsphere-voice-notice .sphere-comms-runtime-status {
+  position: static;
+  width: auto;
+  margin: 10px clamp(16px, 4vw, 54px) 0;
+  box-shadow: none;
+}
+@media (max-width: 520px) {
+  #sygsphere-voice-notice .sphere-comms-runtime-status { grid-template-columns: 38px minmax(0, 1fr); }
+  #sygsphere-voice-notice .sphere-comms-runtime-status button { grid-column: 1 / -1; }
+}
 .sphere-comms-runtime-status > span { display: grid; width: 38px; height: 38px; place-items: center; color: #8b661d; border-radius: 50%; background: #f3ead6; }
 .sphere-comms-runtime-status > div { display: grid; min-width: 0; gap: 2px; }
 .sphere-comms-runtime-status strong { font-size: 0.82rem; }
