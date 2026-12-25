@@ -22,7 +22,18 @@ test('supervisor timecard: overnight date, elapsed time, mobile actions and canc
       await expect(button).toBeInViewport({ ratio: 0.99 })
     }
   }
-  await editor.getByRole('button', { name: 'Cancel' }).click()
+  const cancel = editor.getByRole('button', { name: 'Cancel' })
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('Discard unsaved punch changes?')
+    await dialog.dismiss()
+  })
+  await cancel.click()
+  await expect(time).toHaveValue('05:45')
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('Discard unsaved punch changes?')
+    await dialog.accept()
+  })
+  await cancel.click()
   await expect(editor).toHaveCount(0)
   await correct.click()
   await expect(time).toHaveValue('06:00')
