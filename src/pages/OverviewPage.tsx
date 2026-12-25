@@ -219,7 +219,13 @@ export function OverviewPage() {
     retry: false,
   })
   const punchMutation = useMutation({
-    mutationFn: (input: { kind: TimeEventKind; shiftId?: string | null }) => recordTimeEvent(input),
+    // Reject offline punches now; never let reconnect submit at a different time.
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (input: { kind: TimeEventKind; shiftId?: string | null }) => {
+      if (navigator.onLine === false) throw new Error('You are offline. No punch was sent. Reconnect and check your time before trying again.')
+      return recordTimeEvent(input)
+    },
     onError: earlyClockIn.handleMutationError,
     onSuccess: (event) => {
       earlyClockIn.clearForRecordedPunch()

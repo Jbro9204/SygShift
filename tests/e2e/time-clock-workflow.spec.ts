@@ -87,6 +87,22 @@ for (const surface of ['home', 'workspace']) {
       await expect(page.locator('#clock-fixture-records')).toHaveText('0 attempts · 0 punches')
     })
   }
+  test(`${surface}: McTester must deliberately retry after a network disconnect`, async ({ page, context }) => {
+    await page.goto(`${fixture}?surface=${surface}&scenario=ready`)
+    const clockIn = page.getByRole('button', { name: 'Clock in', exact: true })
+    await expect(clockIn).toBeEnabled()
+    await context.setOffline(true)
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false)
+    await clockIn.click()
+    await expect(page.getByText(/You are offline. No punch was sent/)).toBeVisible()
+    await expect(page.locator('#clock-fixture-records')).toHaveText('0 attempts · 0 punches')
+    await context.setOffline(false)
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true)
+    await expect(clockIn).toBeEnabled()
+    await expect(page.locator('#clock-fixture-records')).toHaveText('0 attempts · 0 punches')
+    await clockIn.click()
+    await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 1 punches')
+  })
   test(`${surface}: McTester gets the active assignment instead of the last ended segment`, async ({ page }) => {
     await page.goto(`${fixture}?surface=${surface}&scenario=prior-current`)
     await page.getByRole('button', { name: 'Clock in', exact: true }).click()
