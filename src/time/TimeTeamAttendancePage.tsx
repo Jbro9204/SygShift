@@ -23,7 +23,7 @@ import {
   payrollHours,
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatOperationalDateTime } from '../lib/time'
+import { dateKeyInTimeZone, formatOperationalDateTime } from '../lib/time'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { currentPayrollWeek, formatUsDateKey, type TimePeriod } from './timeRules'
 import { canManageTime, canViewTeamTime } from './timePermissions'
@@ -144,6 +144,8 @@ export function TimeTeamAttendancePage() {
     queryKey: ['live-time-roster'],
     refetchInterval: 15_000,
   })
+  const serverTime = Date.parse(summaryQuery.data?.serverTimestamp ?? '')
+  const futureRange = Number.isFinite(serverTime) && fromDate > dateKeyInTimeZone(new Date(serverTime))
   const teamRows = useMemo(
     () => buildTeamRows(summaryQuery.data?.rows ?? [], liveRosterQuery.data?.rows ?? []),
     [liveRosterQuery.data?.rows, summaryQuery.data?.rows],
@@ -332,7 +334,7 @@ export function TimeTeamAttendancePage() {
         ) : liveRosterQuery.isError ? (
           <DataStatePanel icon={ShieldAlert} title="Current clock status unavailable" tone="error"><p>{liveRosterQuery.error.message}</p><TimeButton onClick={() => void liveRosterQuery.refetch()} variant="secondary">Try again</TimeButton></DataStatePanel>
         ) : filteredRows.length === 0 ? (
-          <DataStatePanel icon={CheckCircle2} title="No employees match this view">
+          <DataStatePanel icon={CheckCircle2} title={futureRange && !summaryQuery.data?.rows.length ? 'No time recorded for these dates yet.' : 'No employees match this view'}>
             <p>Change the filter or date range to review team attendance.</p>
           </DataStatePanel>
         ) : (
@@ -362,7 +364,7 @@ export function TimeTeamAttendancePage() {
                     <TimeStatusBadge tone={statusTone(row.state)}>{statusLabel(row.state)}</TimeStatusBadge>
                     <span className="time-team-person__location"><MapPin aria-hidden="true" size={16} /><span>{row.currentLocation}</span></span>
                     <span className="time-team-person__hours">
-                      <strong>{row.hasSelectedRangeSummary ? `${payrollHours(row.paidMinutes)} hr` : 'No work in range'}</strong>
+                      <strong>{row.hasSelectedRangeSummary ? `${payrollHours(row.paidMinutes)} hr` : futureRange ? 'No time recorded for these dates yet.' : 'No work in range'}</strong>
                       <small>{row.hasSelectedRangeSummary ? `${row.workedSegmentCount} worked segment${row.workedSegmentCount === 1 ? '' : 's'}` : 'Current live status only'}</small>
                     </span>
                     <TimeStatusBadge tone={reviewState.tone}>{reviewState.label}</TimeStatusBadge>

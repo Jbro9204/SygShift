@@ -65,6 +65,8 @@ describe('scheduler behavior guardrails', () => {
     expect(schedulePage).toContain('publishEmployeeScheduleMutation')
     expect(schedulePage).toContain('Publish ${selectedEmployeeWeekRow.name} only')
     expect(schedulePage).toContain('The rest of the week remains in draft.')
+    expect(schedulePage).toContain("updatedSchedule.status === 'published'")
+    expect(schedulePage).toContain('No unpublished changes remain.')
     expect(schedulePage).toContain('Publish full week')
     expect(employeeScopedPublishMigration).toContain('public.publish_employee_schedule_slice')
     expect(employeeScopedPublishMigration).toContain('rebased_draft_schedule_id')

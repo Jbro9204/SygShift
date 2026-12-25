@@ -55,6 +55,7 @@ import { canUseOwnTimeClock, canViewOwnTime } from '../time/timePermissions'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from '../time/timeQuerySync'
 import { useEarlyClockInRestriction } from '../time/useEarlyClockInRestriction'
 import { ClockInAvailability } from '../time/ClockInAvailability'
+import { LiveClockDurations } from '../time/LiveClockDurations'
 import {
   boundedHomeItems,
   dateKeyInTimeZone,
@@ -270,6 +271,7 @@ export function OverviewPage() {
         <TimeStatusStrip
           activeShift={activeShift}
           dashboard={timekeepingQuery.data}
+          receivedAt={timekeepingQuery.dataUpdatedAt}
           displayTimeZone={displayTimeZone}
           error={punchMutation.isError && !isEarlyClockInBlockedError(punchMutation.error)
             ? punchMutation.error instanceof Error ? punchMutation.error.message : 'The time action could not be completed.'
@@ -385,7 +387,8 @@ function HomeGreeting({ displayTimeZone, mode, session }: { displayTimeZone: str
   )
 }
 
-function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPunch, onRetry, pending, plan, punchAllowed, scheduleAllowed, showPersonalLinks, state, timeAction, unavailable }: {
+function TimeStatusStrip({ activeShift, dashboard, receivedAt, displayTimeZone, error, onPunch, onRetry, pending, plan, punchAllowed, scheduleAllowed, showPersonalLinks, state, timeAction, unavailable }: {
+  receivedAt: number
   activeShift: TimekeepingShift | null
   dashboard: TimekeepingDashboard | undefined
   displayTimeZone: string
@@ -428,6 +431,7 @@ function TimeStatusStrip({ activeShift, dashboard, displayTimeZone, error, onPun
           {plan && state === 'off_clock' && punchAllowed && !unavailable ? (
             <ClockInAvailability plan={plan} timeZone={displayTimeZone} refused={Boolean(error)} />
           ) : null}
+          {dashboard && !unavailable && state !== 'off_clock' && <LiveClockDurations dashboard={dashboard} receivedAt={receivedAt} />}
         </div>
       </div>
       <div className="home-time-strip__actions" role="group" aria-label="Time clock actions">

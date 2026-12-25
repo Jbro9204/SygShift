@@ -66,6 +66,19 @@ describe('McTester personal feeds on a rolling upgrade', () => {
     expect(document.body.textContent).not.toMatch(/Private Employee|Private information|Private text/)
   })
 
+  it('distinguishes pages from the total and updates a stale bell without treating action as read', async () => {
+    mock.rpc.mockResolvedValueOnce({ data: {
+      permissions: { canSend: false, canManageDelivery: false }, summary: { unread: 17, requiresAction: 1, urgent: 0 },
+      page: { number: 1, size: 10, total: 22, totalPages: 3 },
+      notifications: [notice, { ...notice, id: otherId, readAt: '2026-12-25T16:00:00Z' }],
+    } })
+    const client = openPage('/notifications')
+    expect(await screen.findByText(/1 unread on this page · 17 unread across all pages/)).toBeVisible()
+    expect(screen.getAllByRole('button', { name: 'Mark read' })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Show all unread' })).toBeVisible()
+    expect(client.getQueryData(['my-notifications', 'badge'])).toMatchObject({ unread: 17, requiresAction: 1 })
+  })
+
   it('redacts live toasts while preserving the guided personal route and unrelated notices', async () => {
     const direct = { ...notice, sourceType: 'direct', title: 'Personal message' }
     mock.rpc.mockResolvedValueOnce({ data: {

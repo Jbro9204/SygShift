@@ -1,4 +1,5 @@
 import { consumeWorkspaceLogout, signalWorkspaceLogout } from "./workspaceLogout"
+import { clearWorkspaceEntry } from './workspaceEntry'
 
 // An origin-local logout barrier, never a credential or a grant of access.
 // A new explicit login can open it; silent refresh and visibility events cannot.
@@ -18,6 +19,7 @@ export function browserSignedOut(): boolean {
 }
 
 function writeStamp(value: string) {
+  if (value.startsWith('out:')) clearWorkspaceEntry()
   try {
     localStorage.setItem(key, value)
     fallback = null
@@ -48,7 +50,10 @@ export function watchBrowserSignOut(invalidate: () => void) {
     const missedLogout = current?.startsWith('in:') && current !== localLogin
       && current.slice(3) !== observed?.split(':')[1]
     observed = current
-    if (current?.startsWith('out:') || missedLogout) invalidate()
+    if (current?.startsWith('out:') || missedLogout) {
+      clearWorkspaceEntry()
+      invalidate()
+    }
   }
   function onStorage(event: StorageEvent) {
     if (event.key === key) check()

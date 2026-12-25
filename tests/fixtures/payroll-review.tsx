@@ -142,6 +142,7 @@ client.setQueryData(['time-payroll-review', day, through], initial)
 client.setQueryData(['time-payroll-accountability', day, through], [])
 client.setQueryData(['time-team-rules'], null)
 client.setQueryData(['time-team-summary', day, through], {
+  fromDate: day, throughDate: through, operationalTimeZone: 'America/Denver', serverTimestamp,
   rows: [{ ...dayShift('2026-12-24', true), scheduledShiftCount: 1, workedSegmentCount: 0, pendingCorrectionCount: 0 }],
 })
 client.setQueryData(['live-time-roster'], {

@@ -158,7 +158,9 @@ describe('Supervisor timecard workflows', () => {
 
   it('requires an assigned destination and explicit confirmation before moving one punch', async () => {
     mount()
+    expect(await screen.findByText('#start')).toHaveStyle({ userSelect: 'all' })
     const dialog = await editor()
+    expect(dialog.getByText(/Event #start/)).toBeVisible()
     fireEvent.click(dialog.getByLabelText('Move to assigned shift'))
     const destination = await dialog.findByLabelText(/^Assigned destination shift/)
     await waitFor(() => expect(destination).toBeEnabled())

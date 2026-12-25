@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { deriveSystemServiceStatus, type SystemReadiness } from './systemStatus'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { deriveSystemServiceStatus, getSystemReadiness, type SystemReadiness } from './systemStatus'
 
 const ready: SystemReadiness = {
   checks: {
@@ -23,6 +23,21 @@ const ready: SystemReadiness = {
   },
   status: 'ready',
 }
+
+describe('live service readiness', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+  it('rejects green bodies on a failed HTTP check and retains degraded diagnoses', async () => {
+    const degraded = { ...ready, ready: false, status: 'degraded' }
+    const probe = vi.fn().mockResolvedValueOnce(Response.json(ready, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(degraded, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ...ready, status: 'degraded' }))
+    vi.stubGlobal('fetch', probe)
+    await expect(getSystemReadiness()).rejects.toThrow('did not confirm')
+    await expect(getSystemReadiness()).resolves.toMatchObject(degraded)
+    await expect(getSystemReadiness()).rejects.toThrow('did not confirm')
+    expect(probe.mock.calls[0][1].signal).toBeDefined()
+  })
+})
 
 function baseInput() {
   return {

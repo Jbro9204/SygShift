@@ -1,5 +1,6 @@
 import { ShieldCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { clearWorkspaceEntry, finishWorkspaceEntry } from '../lib/workspaceEntry'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { activateSharedIdentitySupabaseSession, deactivateSharedIdentitySupabaseSession } from '../lib/supabase'
 import { publishSharedIdentityBrowserEvent } from '../lib/sharedIdentityBrowserSync'
@@ -61,9 +62,10 @@ export function SharedIdentityCallbackPage() {
           payload.scope,
         )
         publishSharedIdentityBrowserEvent('updated')
-        navigate(payload.destination, { replace: true })
+        navigate(finishWorkspaceEntry(payload.destination), { replace: true })
       } catch (callbackError) {
         if (stamp === signOutStamp()) {
+          clearWorkspaceEntry()
           await clearSharedIdentityServerSession()
           if (stamp === signOutStamp()) deactivateSharedIdentitySupabaseSession()
         }

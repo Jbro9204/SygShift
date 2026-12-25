@@ -1,11 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { beginWorkspaceEntry, finishWorkspaceEntry } from '../lib/workspaceEntry'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { LoginPage } from './LoginPage'
 
 const loginMocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getSessionContext: vi.fn(),
+  signIn: vi.fn(),
   signOut: vi.fn(),
   transientError: new Error('connection pool timeout'),
 }))
@@ -17,6 +19,7 @@ vi.mock('../data/auth', async () => {
     getSessionContext: loginMocks.getSessionContext,
     isTransientSessionContextError: vi.fn((error: unknown) => error === loginMocks.transientError),
     signOut: loginMocks.signOut,
+    signInWithUsername: loginMocks.signIn,
   }
 })
 
@@ -40,9 +43,42 @@ describe('LoginPage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    sessionStorage.clear()
+    loginMocks.signIn.mockResolvedValue(undefined)
     loginMocks.getSession.mockResolvedValue({ data: { session: null } })
     loginMocks.getSessionContext.mockResolvedValue({})
     loginMocks.signOut.mockResolvedValue(undefined)
+  })
+
+  it('restores Team once after a direct login fallback, not during a failed attempt', async () => {
+    expect(beginWorkspaceEntry('/time/team')).toBe(true)
+    loginMocks.signIn.mockRejectedValueOnce(new Error('Sign-in failed.'))
+    render(<MemoryRouter initialEntries={['/login']}><Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/time/team" element={<p>Authorized team route</p>} />
+    </Routes></MemoryRouter>)
+    const submit = screen.getByRole('button', {name: 'Sign in'})
+    await waitFor(() => expect(submit).toBeEnabled())
+    fireEvent.change(screen.getByLabelText('Username'), {target: {value: 'McTester'}})
+    fireEvent.change(screen.getByLabelText('Password'), {target: {value: 'test-only'}})
+    fireEvent.click(submit)
+    expect(await screen.findByText('Sign-in failed.')).toBeVisible()
+    expect(screen.queryByText('Authorized team route')).toBeNull()
+    fireEvent.click(submit)
+    expect(await screen.findByText('Authorized team route')).toBeVisible()
+    expect(finishWorkspaceEntry('/')).toBe('/')
+  })
+
+  it('uses a newer local path over a pending handoff after confirming the existing session', async () => {
+    expect(beginWorkspaceEntry('/time/team')).toBe(true)
+    loginMocks.getSession.mockResolvedValue({ data: { session: { access_token: 'active-session' } } })
+    render(<MemoryRouter initialEntries={[{ pathname: '/login', state: { from: {pathname: '/actions'} } }]}><Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/actions" element={<p>Authorized actions route</p>} />
+    </Routes></MemoryRouter>)
+    expect(await screen.findByText('Authorized actions route')).toBeVisible()
+    expect(loginMocks.getSessionContext).toHaveBeenCalledOnce()
+    expect(finishWorkspaceEntry('/')).toBe('/')
   })
 
   it('reserves the natural logo ratio before the sign-in image loads', () => {

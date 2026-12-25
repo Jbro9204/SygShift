@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { clockInWindowOpensAt, type selfClockInPlan } from '../data/timekeeping'
 import { formatOperationalDateTime } from '../lib/time'
 import { shiftDisplayTitle } from '../lib/shiftDisplay'
@@ -26,7 +27,9 @@ export function ClockInAvailability({ plan, timeZone, refused = false }: {
           ) : null}
         </>
       ) : null}
-      <a className="secondary-button" href="https://sygilant.us/report-missing-shift" target="_blank" rel="noopener noreferrer">Report Missing Shift</a>
+      <span>Due to work but not on the schedule?</span>
+      <a className="secondary-button" href="https://sygilant.us/report-missing-shift" target="_blank" rel="noopener noreferrer">Report missing assignment</a>
+      <span>Already worked? <Link to="/time/my-time?request=missing-time">Request missing time</Link>.</span>
     </span>
   )
 }

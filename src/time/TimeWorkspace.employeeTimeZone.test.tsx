@@ -58,7 +58,9 @@ describe('Time Workspace employee time zone', () => {
 
     const selector = await screen.findByRole('combobox', { name: 'Shift for clock in' })
     const option = within(selector).getByRole('option')
-    expect(option).toHaveTextContent('Employee Time — Eastern: 9:00 AM (09:00) – 5:00 PM (17:00)')
-    expect(option).toHaveTextContent('Site Time — Mountain: 7:00 AM (07:00) – 3:00 PM (15:00)')
+    expect(option).toHaveTextContent('9:00 AM–5:00 PM EDT')
+    expect(option.title).toContain('Employee Time — Eastern: 9:00 AM (09:00) – 5:00 PM (17:00)')
+    expect(option.title).toContain('Site Time — Mountain: 7:00 AM (07:00) – 3:00 PM (15:00)')
+    expect(screen.getByText(/Employee Time — Eastern:/)).toHaveTextContent('Site Time — Mountain:')
   })
 })

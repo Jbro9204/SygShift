@@ -43,7 +43,7 @@ import {
   type TimekeepingReviewRow,
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatOperationalDateTime } from '../lib/time'
+import { dateKeyInTimeZone, formatOperationalDateTime } from '../lib/time'
 import { selectedReviewDates, shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from './timekeepingReviewRetry'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime, timeToolsDestination } from './timePermissions'
@@ -1415,6 +1415,10 @@ export function TimePayrollPage() {
         </TimeAlertCard>
       ) : null}
 
+      {validPeriod && reviewQuery.isSuccess && review && !review.rows.length && !review.pendingCorrections.length
+        && Number.isFinite(Date.parse(review.serverTimestamp))
+        && fromDate > dateKeyInTimeZone(new Date(review.serverTimestamp))
+        ? <p role="status">No time recorded for these dates yet.</p> : null}
       <section className={activeSection === 'overview' ? 'payroll-command-grid' : 'payroll-command-grid payroll-command-grid--period-only'}>
         <PeriodControls
           fromDate={fromDate}

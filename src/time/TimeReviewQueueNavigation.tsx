@@ -43,6 +43,8 @@ export function TimeReviewQueueNavigation({
     <nav aria-label="Review Queue views" className="time-review-queue-navigation">
       {visibleDestinations.map((destination) => {
         const Icon = destination.icon
+        const path = period ? reviewPath(destination.path, period, searchParams.get('employee')) : destination.path
+        const training = searchParams.get('scope') === 'training' && destination.path.startsWith('/time/review')
         const active = destination.label === 'Daily Reconciliation'
           ? location.pathname === '/time/daily-review'
           : destination.label === 'Correction Requests'
@@ -53,7 +55,7 @@ export function TimeReviewQueueNavigation({
           <NavLink
             className={active ? 'time-review-queue-navigation__item is-active' : 'time-review-queue-navigation__item'}
             key={destination.label}
-            to={period ? reviewPath(destination.path, period, searchParams.get('employee')) : destination.path}
+            to={training ? path + (path.includes('?') ? '&' : '?') + 'scope=training' : path}
           >
             <Icon aria-hidden="true" size={19} />
             <span>

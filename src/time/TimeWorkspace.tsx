@@ -33,8 +33,9 @@ import {
   type TimekeepingShift,
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
+import { compactShiftOption, shiftLabel } from './liveClock'
 import { formatDualTimeRange, formatOperationalDate } from '../lib/time'
+import { LiveClockDurations } from './LiveClockDurations'
 import { continentalUsTimeZoneShortLabel } from '../lib/usTimeZones'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from './timeQuerySync'
 import { useEarlyClockInRestriction } from './useEarlyClockInRestriction'
@@ -53,8 +54,8 @@ const actionLabels: Record<TimeEventKind, string> = {
   clock_out: 'Clock out',
 }
 
-function shiftLabel(shift: TimekeepingShift): string {
-  return [shift.siteName, shiftDisplayTitle(shift, ''), shiftRequirementLabel(shift.requiresArmed)].filter(Boolean).join(' · ')
+function shiftDetails(shift: TimekeepingShift, employeeTimeZone: string) {
+  return `${shiftLabel(shift)} · ${formatOperationalDate(new Date(shift.startsAt), employeeTimeZone)} · ${employeeShiftTimeLabel(shift, employeeTimeZone)}`
 }
 
 function employeeShiftTimeLabel(shift: TimekeepingShift, employeeTimeZone: string): string {
@@ -178,17 +179,19 @@ function StandardTimeWorkspace() {
                 <span>Clock into</span>
                 <select
                   aria-label="Shift for clock in"
+                  title={plan.target ? shiftDetails(plan.target, employeeTimeZone) : 'Choose shift'}
                   disabled={punchMutation.isPending}
                   onChange={(event) => setSelectedShiftId(event.target.value || null)}
                   value={plan.target?.shiftId ?? ''}
                 >
                   {plan.choices.shifts.length > 1 ? <option value="">Choose shift</option> : null}
                   {plan.choices.shifts.map((shift) => (
-                    <option key={shift.assignmentId} value={shift.shiftId}>
-                      {shiftLabel(shift)} · {formatOperationalDate(new Date(shift.startsAt), employeeTimeZone)} · {employeeShiftTimeLabel(shift, employeeTimeZone)}
+                    <option key={shift.assignmentId} value={shift.shiftId} title={shiftDetails(shift, employeeTimeZone)}>
+                      {compactShiftOption(shift, employeeTimeZone)}
                     </option>
                   ))}
                 </select>
+                {plan.target && <small className="clock-shift-details">{shiftDetails(plan.target, employeeTimeZone)}</small>}
               </label>
             ) : plan?.missing && employeeTimeZone && punchAllowed && !dashboardQuery.isError ? (
               <ClockInAvailability plan={plan} timeZone={employeeTimeZone} />
@@ -208,6 +211,7 @@ function StandardTimeWorkspace() {
                 </TimeButton>
               ))}
             </div>
+            {dashboard && !dashboardQuery.isError && state !== 'off_clock' && <LiveClockDurations dashboard={dashboard} receivedAt={dashboardQuery.dataUpdatedAt} />}
           </section>
         ) : null}
       </header>

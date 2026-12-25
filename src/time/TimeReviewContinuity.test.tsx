@@ -8,11 +8,12 @@ import { TimeExceptionsPage } from './TimeExceptionsPage'
 import { TimePayrollPage } from './TimePayrollPage'
 
 const api = vi.hoisted(() => ({
+  permissions: ['time.manage', 'time.resolve_exceptions', 'time.export_payroll'], decision: vi.fn(),
   daily: vi.fn(), review: vi.fn(), resolve: vi.fn(), focus: vi.fn(), training: vi.fn(), lock: vi.fn(),
 }))
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
 vi.mock('../data/auth', () => ({
-  getSessionContext: async () => ({ permissions: ['time.manage', 'time.resolve_exceptions', 'time.export_payroll'] }),
+  getSessionContext: async () => ({ permissions: api.permissions, employeeId: 'reviewer' }),
 }))
 vi.mock('../data/timekeeping', async (load) => ({
   ...await load<typeof import('../data/timekeeping')>(),
@@ -20,6 +21,7 @@ vi.mock('../data/timekeeping', async (load) => ({
   getPayrollAccountabilityEvents: async () => [],
   getPayrollExportHistory: async () => [],
   getTrainingPayrollPreview: api.training,
+  reviewTimeEventCorrection: api.decision,
   createPayrollExportBatch: api.lock,
   getDailyAttendanceReview: api.daily,
   getTimekeepingReview: api.review,
@@ -101,10 +103,50 @@ beforeEach(() => {
   api.resolve.mockReset().mockResolvedValue({})
   api.focus.mockReset()
   api.training.mockReset().mockResolvedValue(conflictReview)
+  api.permissions = ['time.manage', 'time.resolve_exceptions', 'time.export_payroll']
+  api.decision.mockReset().mockResolvedValue({})
   api.lock.mockReset()
 })
 
 describe('Time review continuity', () => {
+  it('keeps test requests separate across navigation and sends the exact McTester correction for review', async () => {
+    api.review.mockResolvedValue({ ...review, exceptionResolutionHistory: [] })
+    api.training.mockResolvedValue({ ...review, rows: [], exceptionResolutionHistory: [], pendingCorrections: [{
+      ...person, employeeName: 'Test McTester', username: 'mctester', id: 'be0f0476-1234', kind: 'clock_in',
+      recordedAt: start, replacementTime: end, voided: false, reason: 'Correct test punch',
+    }] })
+    mount()
+    const toggle = await screen.findByRole('checkbox', { name: 'Review test accounts' })
+    expect(toggle).not.toBeChecked()
+    expect(api.training).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    expect(await screen.findByText('Request #be0f0476')).toBeVisible()
+    expect(api.training).toHaveBeenCalledWith(range)
+    expect(screen.getByRole('link', { name: /Correction Requests/ }).getAttribute('href')).toContain('scope=training')
+    expect(screen.queryByText('Test Worker')).toBeNull()
+    fireEvent.change(screen.getByLabelText('Decision note'), { target: { value: 'Verified test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(api.decision).toHaveBeenCalledWith({ approved: true, correctionId: 'be0f0476-1234', note: 'Verified test' }))
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Review test accounts' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Review test accounts' }))
+    expect(screen.queryByText('Request #be0f0476')).toBeNull()
+    expect(api.lock).not.toHaveBeenCalled()
+  })
+
+  it('denies a training deep link without payroll access instead of silently switching to official records', async () => {
+    api.permissions = ['time.manage']
+    mount('/time/review', scope + '&scope=training')
+    expect(await screen.findByText('Test account review is not available')).toBeVisible()
+    expect(api.review).not.toHaveBeenCalled()
+    expect(api.training).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes future empty payroll from completed zero-hour payroll', async () => {
+    api.review.mockResolvedValue({ ...review, rows: [] })
+    mount('/payroll/review', 'from=2027-01-01&through=2027-01-05')
+    expect(await screen.findByText('No time recorded for these dates yet.')).toBeVisible()
+    expect(api.lock).not.toHaveBeenCalled()
+  })
   it.each(['from=&through=', 'from=nonsense&through=2026-12-20', 'from=2026-12-20', 'from=2026-12-20&through=2026-12-20&through=2026-12-23'])(
     'does not silently review or lock the current payroll period for %s', async query => {
       mount('/payroll/review',query)

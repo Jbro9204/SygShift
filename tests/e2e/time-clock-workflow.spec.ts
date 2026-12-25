@@ -56,7 +56,7 @@ for (const surface of ['home', 'workspace']) {
       await expect(dialog).toHaveCount(0)
       await expect(page.getByText('Notice acknowledged')).toBeVisible()
       if (scenario === 'empty') {
-        await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+        await expect(page.getByRole('link', { name: 'Report missing assignment' })).toBeVisible()
         await expect(page.getByRole('button', { name: 'Clock in', exact: true })).toBeDisabled()
         await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 0 punches')
         return
@@ -72,8 +72,9 @@ for (const surface of ['home', 'workspace']) {
   for (const scenario of ['missing', 'ended', 'distant']) {
     test(`${surface}: McTester cannot accidentally clock in · ${scenario} shift`, async ({ page }) => {
       await page.goto(`${fixture}?surface=${surface}&scenario=${scenario}`)
-      const link = page.getByRole('link', { name: 'Report Missing Shift' })
+      const link = page.getByRole('link', { name: 'Report missing assignment' })
       await expect(link).toHaveAttribute('href', 'https://sygilant.us/report-missing-shift')
+      await expect(page.getByRole('link', { name: 'Request missing time' })).toHaveAttribute('href', '/time/my-time?request=missing-time')
       await expect(link).toBeVisible()
       const bounds = await link.boundingBox()
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width)
@@ -150,7 +151,7 @@ for (const surface of ['home', 'workspace']) {
     await page.getByRole('button', { name: 'Clock in', exact: true }).click()
     await expect(page.getByText('No active published shift is assigned for clock-in.', { exact: false })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Clock in', exact: true })).toBeDisabled()
-    await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Report missing assignment' })).toBeVisible()
     await expect(page.getByRole('alert').filter({ hasText: 'No active published shift is assigned for clock-in.' })).toBeVisible()
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
     await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 0 punches')

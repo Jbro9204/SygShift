@@ -46,13 +46,20 @@ export type SystemServiceStatus = {
 export async function getSystemReadiness(): Promise<SystemReadiness> {
   const response = await fetch('/api/v1/ready', {
     cache: 'no-store',
+    signal: AbortSignal.timeout(10000),
     headers: { accept: 'application/json' },
   })
   const payload: unknown = await response.json()
-  return systemReadinessSchema.parse(payload)
+  const readiness = systemReadinessSchema.parse(payload)
+  // Preserve diagnostic details for known degraded responses, never a cached green result on failure.
+  if (readiness.ready !== (readiness.status === 'ready') || (!response.ok && (response.status !== 503 || readiness.ready))) {
+    throw new Error('The service did not confirm readiness. Refresh the checks.')
+  }
+  return readiness
 }
 
 export function deriveSystemServiceStatus(input: {
+  mailIssue?: SystemServiceIssue
   configured: boolean
   readiness?: SystemReadiness
   readinessPending: boolean
@@ -62,6 +69,7 @@ export function deriveSystemServiceStatus(input: {
   maintenanceError: boolean
 }): SystemServiceStatus {
   const issues: SystemServiceIssue[] = []
+  if (input.mailIssue) issues.push(input.mailIssue)
 
   if (!input.configured) {
     issues.push({

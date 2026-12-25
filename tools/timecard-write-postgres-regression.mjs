@@ -104,9 +104,22 @@ const base = [
 ]
 const install = [...definitions,canonicalFixture,body(correctionPermissionMigration)]
 const guards = [body('20261223174114_timecard_write_integrity.sql'),body('20261223183121_timecard_boundary_integrity.sql')]
+const mailHealth = [
+  ...base,schema,...install,seed,
+  sourceFunction(root,'20260825190000_maintenance_release_controls.sql','private.require_maintenance_admin'),
+  body('20261225160300_microsoft_mail_health.sql'),
+  read(join(root,'supabase/tests/microsoft_mail_health.sql')),
+  'rollback;',
+].join('\n')
+assert.deepEqual(boundaries(mailHealth), ['begin;', 'rollback;'])
 const rehearsal = [
-  ...base,schema,...install,seed,...guards,body('20261225010000_manual_pair_controls.sql'),scenarios,
-  read(join(root,'supabase/tests/manual_pair_void.sql')),reconciliationSql(root),
+  ...base,schema,...install,seed,...guards,body('20261225010000_manual_pair_controls.sql'),
+  sourceFunction(root,'20260910110000_time_segments_and_request_notifications.sql','private.route_request_workflow_notification'),
+  read(join(root,'supabase/tests/time_request_notice_routing.sql')).replace('-- Install routing here.', () => [
+    body('20261225160000_time_request_notice_routing.sql'),scenarios,
+    read(join(root,'supabase/tests/manual_pair_void.sql')),
+  ].join('\n')),
+  reconciliationSql(root),
   sourceFunction(root,attendance,'private.attendance_exception_has_current_required_assignment'),
   read(join(root,'supabase/tests/timecard_automation_integrity.sql')),
   'alter table public.shifts add column requires_armed boolean not null default false;',
@@ -121,6 +134,10 @@ const rehearsal = [
   body('20260824230000_time_maintenance_canonical_occurrence_display.sql'),
   body('20261225000500_punch_edit_history.sql'),
   read(join(root,'supabase/tests/punch_edit_history.sql')),
+  read(join(root,'supabase/tests/manual_entry_employee_time.sql')).replace('-- Install workspace here.', () => [
+    sourceFunction(root,'20261005123949_call_off_alert_lifecycle_retirement.sql','public.get_timekeeping_operations_workspace'),
+    body('20261225160100_manual_entry_employee_time.sql'),
+  ].join('\n')),
   'rollback;',
 ].join('\n')
 assert.deepEqual(boundaries(rehearsal), ['begin;', 'rollback;'])
@@ -173,6 +190,8 @@ try {
       .replace('-- Scope licensing readers here.', () => body('20261224214518_licensing_operational_scope.sql')) + '\nrollback;')
   assert.deepEqual(boundaries(isolation), ['begin;', 'rollback;'])
   sql(isolation)
+  sql(mailHealth)
+  console.log('Microsoft mail health admin access and aggregate-only status passed in isolated PostgreSQL. All fixture data rolled back.')
   sql(payroll)
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.time_events') is null and to_regnamespace('private') is null;"), 't')

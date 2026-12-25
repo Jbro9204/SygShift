@@ -261,7 +261,7 @@ function EmployeeTimeOverview({
         <div className="time-action-panel__actions">
           <Link className="time-button time-button--primary" to="/time/my-time"><ArrowRight aria-hidden="true" size={18} /><span>Open My Time</span></Link>
           <Link className="time-button time-button--secondary" to="/time/my-time?report=call-off"><ShieldAlert aria-hidden="true" size={18} /><span>Report Sick / Call-Off</span></Link>
-          <Link className="time-button time-button--secondary" to="/time/my-time?request=missing-time"><FileClock aria-hidden="true" size={18} /><span>Request Missing Time</span></Link>
+          <Link className="time-button time-button--secondary" to="/time/my-time?request=missing-time"><FileClock aria-hidden="true" size={18} /><span>Request missing time</span></Link>
         </div>
       </section>
     </>

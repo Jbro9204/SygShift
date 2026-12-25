@@ -2,6 +2,14 @@ import { expect, test, type Page } from '@playwright/test'
 
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact:true})
 const mcTester = 'bb88e823-ecf5-4ac1-b33e-000000000000'
+async function verifyPastStart(page:Page, saveLabel = 'Save draft shift') {
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('A shift starts in the past.')
+  const confirm = dialog.getByLabel('I verified the start dates and durations.')
+  await expect(confirm).not.toBeChecked()
+  await expect(button(page,saveLabel)).toBeDisabled()
+  await confirm.check()
+}
 const checks = (page: Page) => page.evaluate(() => (Reflect.get(window,'fixtureCalls') as string[])
   .filter(name => name === 'get_scheduler_roster_v1' || name.startsWith('get_scheduled_overtime_')).length)
 const site = async (page: Page) => {
@@ -24,6 +32,36 @@ async function checkFixture(page: Page) {
 test.afterEach(async ({context}) => {
   expect(context.pages().length).toBeGreaterThan(0)
   for (const page of context.pages()) await checkFixture(page)
+})
+test('McTester: shift editor reflows at effective 125%, 150% and 200% zoom without saving', async ({page}, info) => {
+  // Both mandatory projects load different themes. Use effective CSS viewport
+  // sizes so the responsive breakpoints also change, unlike pinch zoom.
+  await expect(page.locator('html')).toHaveAttribute('data-theme', info.project.name === 'mobile' ? 'dark' : 'light')
+  await button(page,'Add shift or event').click()
+  const dialog = page.getByRole('dialog')
+  const post = dialog.getByLabel('Site and post')
+  const date = dialog.locator('input[type=date]').first()
+  await post.selectOption({label:'TEST - Site T / Front Gate'})
+  await dialog.locator('select').nth(2).selectOption(mcTester)
+  await verifyPastStart(page)
+  const save = button(page,'Save draft shift')
+  for (const zoom of [1.25, 1.5, 2]) {
+    await page.setViewportSize({width:Math.floor(1920/zoom), height:Math.floor(1072/zoom)})
+    await expect(save).toBeEnabled()
+    for (const control of [post,date,dialog.locator('input[type=time]').first(),save]) {
+      await control.scrollIntoViewIfNeeded()
+      await expect(control).toBeInViewport({ratio:0.9})
+      await control.click({trial:true})
+    }
+    const bounds = await dialog.evaluate(el => {
+      const outside = [...el.querySelectorAll('*')].filter(item => item.getBoundingClientRect().right > el.getBoundingClientRect().right + 1)
+      return {width: el.clientWidth, overflow:el.scrollWidth-el.clientWidth, elements:outside.slice(0,12).map(item => [item.tagName,item.className,item.parentElement?.className,item.clientWidth])}
+    })
+    expect(bounds.overflow, JSON.stringify({zoom,...bounds})).toBeLessThanOrEqual(1)
+    await checkFixture(page)
+  }
+  const calls:string[] = await page.evaluate(() => Reflect.get(window,'fixtureCalls'))
+  expect(calls.filter(name => name.startsWith('save_'))).toEqual([])
 })
 test('Revision 11 counts the full week and remaining seats separately across Denver midnight', async ({page}) => {
   await page.clock.install()
@@ -152,6 +190,7 @@ test('McTester: changing a Site T requirement clears stale choices and keeps exp
   const employee=d.locator('select').nth(2)
   await post.selectOption({label:'TEST - Site T / Front Gate'})
   await employee.selectOption(mcTester)
+  await verifyPastStart(page)
   await expect(button(page,'Save draft shift')).toBeEnabled()
   await post.selectOption({label:'TEST - Site T / Armed Gate'})
   await expect(d).toContainText('Selection cleared. This position requires an armed credential.')
@@ -160,6 +199,7 @@ test('McTester: changing a Site T requirement clears stale choices and keeps exp
   await expect(button(page,'Save open draft shift')).toBeDisabled()
   await button(page,'Show all').click()
   await employee.selectOption(mcTester)
+  await verifyPastStart(page)
   await expect(d).toContainText('Armed credential override required')
   await expect(button(page,'Save draft shift')).toBeDisabled()
   await d.getByLabel(/I understand there is no armed/).check()
@@ -172,6 +212,7 @@ test('McTester: changing a Site T requirement clears stale choices and keeps exp
   await expect(employee).toHaveValue('')
   await expect(button(page,'Save open draft shift')).toBeDisabled()
   await button(page,'Leave open for requests').click()
+  await verifyPastStart(page,'Save open draft shift')
   await expect(button(page,'Save open draft shift')).toBeEnabled()
 })
 test('McTester: cross-zone assignment and overnight creation require separate confirmations tied to the times',async({page})=>{
@@ -185,6 +226,7 @@ test('McTester: cross-zone assignment and overnight creation require separate co
   const overnight=d.getByLabel(/Confirm overnight/)
   const save=button(page,'Save draft shift')
   await expect(d).toContainText('employee time (America/Denver)')
+  await verifyPastStart(page)
   await expect(save).toBeDisabled()
   await zone.check()
   await expect(save).toBeEnabled()
@@ -192,6 +234,7 @@ test('McTester: cross-zone assignment and overnight creation require separate co
   await d.locator('input[type=time]').last().fill('05:00')
   await expect(zone).not.toBeChecked()
   await zone.check()
+  await verifyPastStart(page)
   await expect(save).toBeDisabled()
   await overnight.check()
   await expect(save).toBeEnabled()
@@ -207,6 +250,8 @@ test('McTester: overnight edit requires a fresh confirmation for the selected da
   const d=page.getByRole('dialog')
   await d.locator('[name=employeeId]').selectOption({index:1})
   await d.locator('[name=endTime]').fill('07:00')
+  await expect(d).toContainText('A shift lasts at least 16 hours.')
+  await d.getByLabel('I verified the start date and duration.').check()
   await expect(button(page,'Save draft shift')).toBeDisabled()
   await d.getByLabel(/Confirm overnight/).check()
   await expect(button(page,'Save draft shift')).toBeEnabled()
@@ -258,6 +303,7 @@ test('Add recovers from a failed hours check without losing the employee or note
   await button(page,'Retry hours').click()
   await expect(d).toContainText('36h + 8h = 44h')
   await expect(d.getByLabel('Notes for supervisors')).toHaveValue('Keep me')
+  await verifyPastStart(page)
   await expect(button(page,'Save draft shift')).toBeDisabled()
   await d.getByLabel('Approval note').fill('Test scheduler authorized overtime')
   await expect(button(page,'Save draft shift')).toBeEnabled()
@@ -271,6 +317,7 @@ test('Multi-day shift count skips McTester assignments at Site T and matches the
   const repeat=d.getByRole('region',{name:'Multiple-day shift creation'})
   await repeat.getByLabel('Add this same shift to multiple days this week').check()
   await repeat.getByText('Mon',{exact:true}).click()
+  await verifyPastStart(page,'Save 2 open draft shifts')
   await expect(button(page,'Save 2 open draft shifts')).toBeEnabled()
   await d.locator('select').nth(2).selectOption('bb88e823-ecf5-4ac1-b33e-000000000000')
   await expect(repeat).toContainText('Skipping 2 already assigned dates: 01/06/2030, 01/07/2030.')
@@ -279,6 +326,7 @@ test('Multi-day shift count skips McTester assignments at Site T and matches the
   await repeat.getByText('Tue',{exact:true}).click()
   await expect(repeat).toContainText('This will create 1 shift: 01/08/2030.')
   await expect(d).toContainText('32h + 8h = 40h')
+  await expect(d.getByText('A shift starts in the past.')).toHaveCount(0)
   await expect(button(page,'Save draft shift')).toBeEnabled()
   await repeat.getByText('Wed',{exact:true}).click()
   await expect(repeat).toContainText('This will create 2 shifts: 01/08/2030, 01/09/2030.')

@@ -176,8 +176,13 @@ export function MyTimePage() {
     setSelectionOwnerId(activeSelectionOwnerId)
     saveViewDateSelection(activeSelectionOwnerId, 'my-time', nextRange)
 
-    if (requestedFromDate !== nextRange.fromDate || requestedThroughDate !== nextRange.throughDate) {
+    const requestTime = searchParams.get('request') === 'missing-time'
+    if (requestTime || requestedFromDate !== nextRange.fromDate || requestedThroughDate !== nextRange.throughDate) {
       const nextParams = new URLSearchParams(searchParams)
+      if (requestTime) {
+        nextParams.delete('request')
+        if (!ownerChanged) setMissingTimeRequestOpen(true)
+      }
       nextParams.set('from', nextRange.fromDate)
       nextParams.set('through', nextRange.throughDate)
       setSearchParams(nextParams, { replace: true })
@@ -244,6 +249,10 @@ export function MyTimePage() {
     .filter((request) => request.employeeId === dashboard?.employee.id), [dashboard?.employee.id, missingTimeWorkspaceQuery.data?.requests])
   const correctionsUnavailable = reviewQuery.isError || missingTimeWorkspaceQuery.isError
   const correctionsLoading = reviewQuery.isPending || missingTimeWorkspaceQuery.isPending
+  const pendingRequestIds = [
+    ...(reviewQuery.data?.pendingCorrections ?? []),
+    ...selfMissing.filter((request) => request.status === 'submitted' || request.status === 'under_review'),
+  ].map((request) => 'Request #' + request.id.slice(0, 8))
   const totals = useMemo(() => {
     const payrollToday = periodQuery.data
       ? dateKeyInTimeZone(new Date(periodQuery.data.serverTimestamp), periodQuery.data.timeZone)
@@ -380,7 +389,7 @@ export function MyTimePage() {
             <TimeMetricCard detail="Paid time for the current week." icon={CalendarDays} label="This Week" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.week)} hrs`} />
             <TimeMetricCard detail={totals.overtime ? `Includes ${payrollHours(totals.overtime)} hrs overtime.` : 'Paid time in the selected pay period.'} icon={FileClock} label="Selected Period" value={reviewQuery.isPending ? 'Loading…' : reviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.payPeriod)} hrs`} />
             <TimeMetricCard
-              detail={correctionsUnavailable ? 'Retry in Correction Status below.' : 'Correction requests waiting for review.'}
+              detail={correctionsUnavailable ? 'Retry in Correction Status below.' : pendingRequestIds.length ? 'Pending: ' + pendingRequestIds.join(' · ') : 'Correction requests waiting for review.'}
               icon={AlertTriangle}
               label="Needs Review"
               tone={correctionsUnavailable ? 'warning' : correctionsLoading ? 'neutral' : totals.pendingCorrections > 0 ? 'warning' : 'good'}

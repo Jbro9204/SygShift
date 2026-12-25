@@ -104,6 +104,21 @@ describe('My Time pay-period history', () => {
     window.sessionStorage.clear()
   })
 
+  it('opens the worked-shift request once from the clock link and allows cancel without changing punches', async () => {
+    HTMLDialogElement.prototype.showModal = vi.fn(function showModal(this: HTMLDialogElement) { this.open = true })
+    HTMLDialogElement.prototype.close = vi.fn(function close(this: HTMLDialogElement) { this.open = false })
+    mocks.review.mockResolvedValue(reviewWindow())
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/time/my-time?request=missing-time']}><MyTimePage /></MemoryRouter>
+    </QueryClientProvider>)
+    const dialog = await screen.findByRole('dialog', { name: 'Request missing time' })
+    expect(dialog).toHaveTextContent('entire worked shift')
+    expect(within(dialog).getByRole('button', { name: 'Submit for review' })).toBeDisabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(mocks.requestCorrection).not.toHaveBeenCalled()
+  })
+
   it('does not show a zero or an all-clear when missing requests failed; retry restores the employee-only total', async () => {
     mocks.review.mockResolvedValue(reviewWindow())
     mocks.missingWorkspace.mockRejectedValue(new Error('Temporary failure'))
@@ -120,6 +135,8 @@ describe('My Time pay-period history', () => {
     fireEvent.click(retry)
     expect(mocks.missingWorkspace).toHaveBeenCalledTimes(2)
     expect(await screen.findByText('Request #test-001')).toBeVisible()
+    expect(metric).toHaveTextContent('Pending: Request #test-001')
+    expect(metric).not.toHaveTextContent('test-002')
     expect(screen.queryByText('Request #test-002')).not.toBeInTheDocument()
     expect(metric.querySelector('strong')).toHaveTextContent(/^1$/)
     expect(screen.queryByText('Correction status unavailable')).not.toBeInTheDocument()

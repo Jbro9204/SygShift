@@ -8,6 +8,7 @@ import {
   Clock3,
   Database,
   History,
+  Mail,
   Plus,
   RefreshCw,
   Server,
@@ -29,6 +30,8 @@ import {
   type MaintenanceWindow,
 } from '../data/maintenance'
 import { deriveSystemServiceStatus, getSystemReadiness } from '../data/systemStatus'
+import { getSessionContext } from '../data/auth'
+import { canCheckMailHealth, getMicrosoftMailHealth, microsoftMailIssue } from '../data/mailHealth'
 import { defaultMaintenanceWindow, fromOperationalDateTimeInput, toOperationalDateTimeInput } from '../lib/operationalDateTime'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
@@ -157,6 +160,16 @@ export function SystemOperationsPage() {
     queryKey: ['system-readiness'],
     refetchInterval: 30_000,
   })
+  const session = useQuery({ queryKey: ['session-context'], queryFn: getSessionContext, enabled: isSupabaseConfigured })
+  const mailAllowed = isSupabaseConfigured && workspaceQuery.isSuccess && session.isSuccess && canCheckMailHealth(session.data)
+  const mail = useQuery({
+    queryKey: ['microsoft-mail-health', session.data?.employeeId],
+    queryFn: getMicrosoftMailHealth,
+    enabled: mailAllowed,
+    refetchInterval: 60_000,
+    retry: false,
+  })
+  const mailIssue = mailAllowed && !mail.isPending ? microsoftMailIssue(mail.isError ? undefined : mail.data) : undefined
   const saveMutation = useMutation({
     mutationFn: saveMaintenanceWindow,
     onSuccess: (workspace) => {
@@ -184,6 +197,7 @@ export function SystemOperationsPage() {
   const activeWindows = currentWindows.filter((window) => window.status === 'active')
   const scheduledWindows = currentWindows.filter((window) => window.status === 'scheduled')
   const serviceStatus = deriveSystemServiceStatus({
+    mailIssue,
     configured: isSupabaseConfigured,
     maintenanceAccessModes: activeWindows.map((window) => window.accessMode),
     maintenanceError: workspaceQuery.isError,
@@ -193,7 +207,7 @@ export function SystemOperationsPage() {
     readinessPending: readinessQuery.isPending,
   })
   const lastCheckedAt = Math.max(readinessQuery.dataUpdatedAt, workspaceQuery.dataUpdatedAt)
-  const refreshingHealth = readinessQuery.isFetching || workspaceQuery.isFetching
+  const refreshingHealth = readinessQuery.isFetching || workspaceQuery.isFetching || (mailAllowed && mail.isFetching)
   const groupedFeatures = useMemo(() => Object.entries(
     MAINTENANCE_FEATURES.reduce<Record<string, typeof MAINTENANCE_FEATURES[number][]>>((groups, feature) => {
       groups[feature.group] ??= []
@@ -262,6 +276,7 @@ export function SystemOperationsPage() {
               onClick={() => {
                 void readinessQuery.refetch()
                 void workspaceQuery.refetch()
+                if (mailAllowed) void mail.refetch()
               }}
               type="button"
             >
@@ -273,20 +288,29 @@ export function SystemOperationsPage() {
         <div className="system-health-grid">
           <article>
             <Server aria-hidden="true" size={21} />
-            <div><span>Application delivery</span><strong>{readinessQuery.data?.checks.assetsBinding ? 'Operational' : 'Attention needed'}</strong><small>Application assets and the production runtime</small></div>
+            <div><span>Application delivery</span><strong>{!readinessQuery.isError && readinessQuery.data?.checks.assetsBinding ? 'Operational' : 'Attention needed'}</strong><small>Application assets and the production runtime</small></div>
           </article>
           <article>
             <Database aria-hidden="true" size={21} />
-            <div><span>Data & authentication</span><strong>{readinessQuery.data?.checks.supabaseUrl && readinessQuery.data?.checks.supabasePublishableKey && workspaceQuery.data ? 'Connected' : 'Attention needed'}</strong><small>Employee authentication and operational records</small></div>
+            <div><span>Data & authentication</span><strong>{!readinessQuery.isError && readinessQuery.data?.checks.supabaseUrl && !readinessQuery.isError && readinessQuery.data?.checks.supabasePublishableKey && !workspaceQuery.isError && workspaceQuery.data ? 'Connected' : 'Attention needed'}</strong><small>Employee authentication and operational records</small></div>
           </article>
           <article>
             <ShieldCheck aria-hidden="true" size={21} />
-            <div><span>Protected integrations</span><strong>{readinessQuery.data?.checks.supabaseServiceRoleKey ? 'Configured' : 'Attention needed'}</strong><small>Server-only administrative operations</small></div>
+            <div><span>Protected integrations</span><strong>{!readinessQuery.isError && readinessQuery.data?.checks.supabaseServiceRoleKey ? 'Configured' : 'Attention needed'}</strong><small>Server-only administrative operations</small></div>
           </article>
           <article>
             <Wrench aria-hidden="true" size={21} />
             <div><span>Safe release controls</span><strong>{activeWindows.length > 0 ? `${activeWindows.length} active` : scheduledWindows.length > 0 ? `${scheduledWindows.length} scheduled` : 'No restrictions'}</strong><small>Feature-specific maintenance access controls</small></div>
           </article>
+          {mailAllowed && <article>
+            <Mail aria-hidden="true" size={21} />
+            <div>
+              <span>Microsoft 365 mail</span>
+              <strong>{mail.isPending ? 'Checking…' : mail.isError ? 'Check unavailable' : mailIssue ? 'Attention needed' : 'Connected'}</strong>
+              {mail.isSuccess && <small>{mail.data.active} active · {mail.data.actionRequired} need attention · {mail.data.other} other</small>}
+              <small>Connection records only. <a href="https://sygilant.us/communications" target="_blank" rel="noopener noreferrer">Open Communications</a></small>
+            </div>
+          </article>}
         </div>
         {serviceStatus.issues.length > 0 ? (
           <section

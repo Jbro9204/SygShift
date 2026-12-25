@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     getSessionContext: vi.fn(),
     getSchedulerWeek: vi.fn(),
     getWeeklySchedule: vi.fn(),
+    getEmployeeActionCenter: vi.fn(),
     downloadScheduleCalendar: vi.fn(),
     rpc: vi.fn(),
     removeChannel: vi.fn(),
@@ -23,6 +24,10 @@ const mocks = vi.hoisted(() => {
   }
 })
 
+vi.mock('../data/actionCenter', async (load) => ({
+  ...await load<typeof import('../data/actionCenter')>(),
+  getEmployeeActionCenter: mocks.getEmployeeActionCenter,
+}))
 vi.mock('../lib/supabase', () => ({
   getSupabaseClient: () => ({
     channel: vi.fn(() => mocks.channel),
@@ -104,6 +109,7 @@ describe('Schedule date retention', () => {
     mocks.sessionPermissions = []
     mocks.getSessionContext.mockReset()
     mocks.getSessionContext.mockImplementation(async () => sessionContext())
+    mocks.getEmployeeActionCenter.mockReset().mockResolvedValue({ schedules: [] })
     mocks.downloadScheduleCalendar.mockReset()
     mocks.rpc.mockReset()
     const publishedWeek = async (weekStartsOn: string) => ({
@@ -117,6 +123,18 @@ describe('Schedule date retention', () => {
     mocks.getWeeklySchedule.mockReset().mockImplementation(publishedWeek)
     mocks.getSchedulerWeek.mockReset().mockImplementation(publishedWeek)
     mocks.removeChannel.mockReset()
+  })
+
+  it.each(['pending', 'viewed'])('shows only McTester’s %s schedule action in the selected range', async status => {
+    mocks.sessionPermissions = ['schedule.self.view', 'actions.self.view']
+    const item = { id: 'my-action', weekStartsOn: '2026-10-11', scheduleRevision: 29, status }
+    mocks.getEmployeeActionCenter.mockResolvedValue({ schedules: [
+      item, { ...item, id: 'done', status: 'acknowledged' }, { ...item, id: 'outdated', status: 'superseded' },
+      { ...item, id: 'other-week', weekStartsOn: '2026-09-06' },
+    ] })
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/schedule']}><SchedulePage /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByRole('region', { name: 'Schedule acknowledgment' })).toHaveTextContent('Revision 29')
+    expect(screen.getByRole('link', { name: 'Review in Actions' })).toHaveAttribute('href', status === 'viewed' ? '/actions?tab=in_progress' : '/actions')
   })
 
   it('shows McTester’s published card in employee time with the recorded shift date alongside', async () => {

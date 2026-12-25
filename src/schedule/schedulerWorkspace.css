@@ -89,6 +89,11 @@
   max-height: max(360px, calc(100dvh - 132px));
 }
 
+/* The editor can be narrower than the viewport even on a wide screen. */
+.schedule-builder--modal .schedule-builder-coverage-mix {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+
 @media (min-width: 1200px) {
   .page--scheduler[data-grid-focus] .scheduler-location-list {
     max-height: max(320px, calc(100dvh - 260px));

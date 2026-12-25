@@ -8,6 +8,7 @@ import { ModalDialog } from '../components/ModalDialog'
 import { CoverageWorkflowDialog } from '../pages/RequestsPage'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { getSessionContext } from '../data/auth'
+import { continentalUsTimeZoneShortLabel, isContinentalUsTimeZone } from '../lib/usTimeZones'
 import { getPendingTimeEventCorrections, reviewTimeEventCorrection, type PendingCorrection } from '../data/timekeeping'
 import {
   acknowledgeOperationalAlert,
@@ -452,6 +453,14 @@ function warningText(message: string) {
   return warningDisclosed(message) ? message.replaceAll('_', ' ') : message
 }
 
+function ManualTimeBasis({ zone }: { zone?: string | null }) {
+  return isContinentalUsTimeZone(zone)
+    ? <p>Enter employee times in {continentalUsTimeZoneShortLabel(zone)} time ({zone}). Only completed time can be entered.</p>
+    : <p role="alert">Refresh to verify the employee’s time zone before entering time.</p>
+}
+
+const patrolPostHelp = 'Choose the exact Site/Post where the employee worked. Use a general Patrol post only for a general patrol assignment.'
+
 function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: ManualTimeEntry; onClose: () => void; onSaved: () => Promise<unknown>; workspace: TimeOperationsWorkspace }) {
   const queryClient = useQueryClient()
   const [confirmWarnings, setConfirmWarnings] = useState(false)
@@ -472,23 +481,21 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
   const current = workspace.manualEntries.find((row) => row.id === entry.id)
   const changed = mutation.error?.message === manualEntryChangedMessage || !current
     || current.clockInAt !== entry.clockInAt || current.clockOutAt !== entry.clockOutAt
-    || current.lastEditedAt !== entry.lastEditedAt
+    || current.lastEditedAt !== entry.lastEditedAt || current.shiftId !== entry.shiftId
+    || current.employeeId !== entry.employeeId || current.employeeTimeZone !== entry.employeeTimeZone
+    || current.postId !== entry.postId || current.linkedShiftAvailable !== entry.linkedShiftAvailable
   const error = changed && !mutation.isPending ? manualEntryChangedMessage : formError || mutation.error?.message
   const linkedShift = workspace.shifts.find((shift) => shift.employeeId === entry.employeeId && shift.shiftId === entry.shiftId)
-  const timeZone = linkedShift?.timeZone ?? workspace.posts.find((post) => post.id === postId)?.timeZone ?? 'America/Denver'
-  const originalTimeZone = linkedShift?.timeZone
-    ?? workspace.posts.find((post) => post.id === entry.postId)?.timeZone ?? 'America/Denver'
+  const timeZone = entry.employeeTimeZone ?? workspace.employees.find((row) => row.id === entry.employeeId)?.timeZone
+  const siteZone = entry.linkedShiftTimeZone ?? linkedShift?.timeZone ?? workspace.posts.find((post) => post.id === postId)?.timeZone
+  const shiftUnavailable = Boolean(entry.shiftId && !(entry.linkedShiftAvailable ?? Boolean(linkedShift)))
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting.current || changed || !confirmWarnings) return
+    if (submitting.current || changed || !confirmWarnings || shiftUnavailable || !isContinentalUsTimeZone(timeZone)) return
     const data = new FormData(event.currentTarget)
     setFormError('')
-    if (entry.shiftId && !linkedShift) {
-      setFormError('The linked shift is unavailable. Verify the shift before editing this entry.')
-      return
-    }
     try {
-      const clockOutAt = resolveZonedFormDateTime(data, 'clockOutAt', timeZone, entry.clockOutAt, originalTimeZone)
+      const clockOutAt = resolveZonedFormDateTime(data, 'clockOutAt', timeZone, entry.clockOutAt, timeZone)
       checkManualClockOut(clockOutAt, workspace.serverTimestamp)
       submitting.current = true
       mutation.mutate(withDisclosedWarnings({
@@ -496,7 +503,7 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
         expectedClockInAt: entry.clockInAt,
         expectedClockOutAt: entry.clockOutAt,
         expectedLastEditedAt: entry.lastEditedAt,
-        clockInAt: resolveZonedFormDateTime(data, 'clockInAt', timeZone, entry.clockInAt, originalTimeZone),
+        clockInAt: resolveZonedFormDateTime(data, 'clockInAt', timeZone, entry.clockInAt, timeZone),
         clockOutAt,
         shiftId: entry.shiftId,
         postId: linkedShift ? linkedShift.postId : (postId || null),
@@ -516,33 +523,35 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
           if (warningDisclosed(mutation.error?.message)) mutation.reset()
         }
       }}>
-        <p>Enter times in {timeZone}. Only completed time can be entered.</p>
+        <ManualTimeBasis zone={timeZone} />
         <label>
           <span>Related scheduled shift</span>
           <select disabled value={entry.shiftId ?? ''}>
             <option value={entry.shiftId ?? ''}>{linkedShift
-              ? `${zonedTimestamp(linkedShift.startsAt, linkedShift.timeZone)} · ${linkedShift.location}`
-              : entry.shiftId ? 'Original shift unavailable' : 'No related shift'}</option>
+              ? `${zonedTimestamp(linkedShift.startsAt, timeZone ?? linkedShift.timeZone)} · ${linkedShift.location}`
+              : entry.shiftId ? `Original #${entry.shiftId.slice(0, 8)}${entry.linkedShiftStart && timeZone ? ' · ' + zonedTimestamp(entry.linkedShiftStart, timeZone) : ''}` : 'No related shift'}</option>
           </select>
         </label>
-        <p className="field-help">{entry.shiftId
+        {shiftUnavailable ? <p role="alert">The original shift was canceled or could not be verified. Ask Payroll to review the pair before voiding and replacing it.</p> : <p className="field-help">{entry.shiftId
           ? 'This pair stays on its original shift. You can correct the times here. For a wrong assignment, ask Payroll to review both punches.'
-          : 'This pair stays unlinked. You can correct the times and Site/Post here without assigning a shift.'}</p>
+          : 'This pair stays unlinked. You can correct the times and Site/Post here without assigning a shift.'}</p>}
         <label>
           <span>Site / post</span>
           <select disabled={Boolean(entry.shiftId)} onChange={(event) => setPostId(event.target.value)} required={!entry.shiftId} value={linkedShift ? (linkedShift.postId ?? '') : postId}>
             <option value="">{linkedShift && !linkedShift.postId ? 'Event location comes from the linked shift' : 'Choose site / post'}</option>
             {workspace.posts.map((post) => <option key={post.id} value={post.id}>{formatTimeOperationsPostLabel(post)}</option>)}
           </select>
-          <small className="field-help">For patrol time, choose the exact client/accounting Site/Post, such as MG Properties, PERA, or Patrol Libraries and Elevon. Use a general Patrol post only when that was the actual assignment.</small>
+          <small className="field-help">{patrolPostHelp}</small>
         </label>
-        <div className="time-workflow-form__two"><ZonedDateTimeField label="Clock-in" name="clockInAt" originalInstant={entry.clockInAt} originalTimeZone={originalTimeZone} required showError={false} timeZone={timeZone} /><ZonedDateTimeField label="Clock-out" name="clockOutAt" originalInstant={entry.clockOutAt} originalTimeZone={originalTimeZone} required showError={false} timeZone={timeZone} /></div>
+        {isContinentalUsTimeZone(timeZone) && <div className="time-workflow-form__two">
+          <ZonedDateTimeField label="Clock-in" name="clockInAt" originalInstant={entry.clockInAt} required timeZone={timeZone} sitePreviewTimeZone={siteZone} />
+          <ZonedDateTimeField label="Clock-out" name="clockOutAt" originalInstant={entry.clockOutAt} required timeZone={timeZone} sitePreviewTimeZone={siteZone} />
+        </div>}
         <label><span>Edit reason</span><input maxLength={200} name="reason" required /></label>
         <label><span>Notes</span><textarea defaultValue={entry.notes ?? ''} maxLength={1000} name="notes" rows={3} /></label>
         <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>{warningDisclosed(mutation.error?.message) ? 'I authorize the warnings shown below.' : 'I verified the corrected times and location.'}</span></label>
         {error ? <div className="inline-alert" role="alert">{warningText(error)}</div> : null}
-        {entry.shiftId && !linkedShift ? <p role="alert">The linked shift is unavailable. Verify the original shift before editing.</p> : null}
-        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={!confirmWarnings || changed || Boolean(entry.shiftId && !linkedShift)} loading={mutation.isPending} type="submit" variant="primary">Save correction</TimeButton></div>
+        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={!confirmWarnings || changed || shiftUnavailable || !isContinentalUsTimeZone(timeZone)} loading={mutation.isPending} type="submit" variant="primary">Save correction</TimeButton></div>
       </form>
     </ModalDialog>
   )
@@ -631,7 +640,8 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
   const submitting = useRef(false)
   const shifts = workspace.shifts.filter((shift) => shift.employeeId === employeeId)
   const linkedShift = shifts.find((shift) => shift.shiftId === shiftId)
-  const timeZone = linkedShift?.timeZone ?? workspace.posts.find((post) => post.id === postId)?.timeZone ?? 'America/Denver'
+  const timeZone = workspace.employees.find((row) => row.id === employeeId)?.timeZone
+  const siteZone = linkedShift?.timeZone ?? workspace.posts.find((post) => post.id === postId)?.timeZone
   const eligible = workspace.canResolveExceptions && linkedShift ? workspace.exceptions.filter((item) =>
     item.status === 'unresolved' && item.exceptionCode === 'missing_clock_in' && item.employeeId === employeeId
     && item.shiftId === linkedShift.shiftId && dateKeyInTimeZone(new Date(item.scheduledStartAt)) === workDate) : []
@@ -664,6 +674,7 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
         || (shiftId && !linkedShift) || (!linkedShift && !workspace.posts.some((post) => post.id === postId))) {
         throw new Error('The employee, shift or post is no longer available. Review the selection.')
       }
+      if (!isContinentalUsTimeZone(timeZone)) throw new Error('Refresh to verify the employee’s time zone.')
       const clockInAt = resolveZonedFormDateTime(data, 'clockInAt', timeZone)
       const clockOutAt = resolveZonedFormDateTime(data, 'clockOutAt', timeZone)
       if (Date.parse(clockOutAt) <= Date.parse(clockInAt)) throw new Error('Clock-out must follow clock-in. Check both dates for overnight work.')
@@ -706,7 +717,7 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
             <option value="">{linkedShift && !linkedShift.postId ? 'Event location comes from the linked shift' : 'Choose site / post'}</option>
             {workspace.posts.map((post) => <option key={post.id} value={post.id}>{formatTimeOperationsPostLabel(post)}</option>)}
           </select>
-          <small className="field-help">For patrol time, choose the exact client/accounting Site/Post, such as MG Properties, PERA, or Patrol Libraries and Elevon. Use a general Patrol post only when that was the actual assignment.</small>
+          <small className="field-help">{patrolPostHelp}</small>
         </label>
         <label><span>Work date</span><input name="workDate" onChange={(event) => { setWorkDate(event.target.value); setExceptionId(''); setConfirmWarnings(false) }} readOnly={Boolean(linkedShift)} required type="date" value={workDate} /></label>
         {eligible.length || exceptionId ? <label><span>Exception being resolved</span>
@@ -716,8 +727,11 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
             {exceptionId && !eligible.some((item) => item.id === exceptionId) ? <option disabled value={exceptionId}>No longer available — review selection</option> : null}
           </select>
         </label> : null}
-        <div className="time-workflow-form__two"><ZonedDateTimeField label="Clock-in" name="clockInAt" required showError={false} timeZone={timeZone} /><ZonedDateTimeField label="Clock-out" name="clockOutAt" required showError={false} timeZone={timeZone} /></div>
-        <p>Enter times in {timeZone}. Only completed time can be entered.</p>
+        {employeeId && <ManualTimeBasis zone={timeZone} />}
+        <div className="time-workflow-form__two">
+          <ZonedDateTimeField label="Clock-in" name="clockInAt" required disabled={!isContinentalUsTimeZone(timeZone)} showError={false} timeZone={timeZone ?? undefined} sitePreviewTimeZone={siteZone} />
+          <ZonedDateTimeField label="Clock-out" name="clockOutAt" required disabled={!isContinentalUsTimeZone(timeZone)} showError={false} timeZone={timeZone ?? undefined} sitePreviewTimeZone={siteZone} />
+        </div>
         <label><span>Entry reason</span><input maxLength={200} name="reason" required /></label>
         <label><span>Notes</span><textarea maxLength={1000} name="notes" rows={3} /></label>
         <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>{warningDisclosed(mutation.error?.message) ? 'I authorize the warnings shown below.' : 'I verified both punches are missing, the employee, times and location.'}</span></label>

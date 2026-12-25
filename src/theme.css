@@ -502,3 +502,27 @@ html[data-theme='dark'] .auth-notice--success {
     flex-basis: 40px;
   }
 }
+
+@media (max-width: 399px) {
+  .topbar .user-menu, .topbar .theme-switcher { gap: 6px; }
+  .topbar .user-menu__divider { display: none; }
+  .topbar .user-menu :is(.theme-switcher__button, .user-menu__icon-button) > span { width: 32px; height: 32px; }
+  .topbar .user-menu :is(.theme-switcher__button, .user-menu__icon-button, .header-notification) {
+    min-width: 32px;
+    width: 32px;
+    flex-basis: 32px;
+    padding-inline: 0;
+  }
+  .time-workspace-shell :is(.time-workspace-header, .time-workspace-clock, .time-workspace-content, .time-workspace-clock__actions, .time-workspace-tabs),
+  .page--people-handoff .page-intro { min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .time-workspace-shell .time-workspace-header, .page--people-handoff { padding-inline: 12px; }
+  .time-workspace-shell .time-workspace-tabs { grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); padding-inline: 6px; }
+  .time-workspace-shell .time-workspace-tab {
+    font-size: .78125rem;
+    gap: 4px;
+    padding-inline: 2px;
+    word-break: keep-all;
+    hyphens: none;
+    overflow-wrap: normal;
+  }
+}

@@ -57,7 +57,7 @@ beforeEach(() => {
     adjustmentRequestActions: [], adjustmentRequests: [], alerts: [], callOffReports: [],
     canCreateManualEntry: true, canEditManualEntry: true, canReportCallOff: true,
     canResolveExceptions: false, canReviewAdjustments: true, canViewOperations: true,
-    employees: [{ id: employeeId, name: 'DST Test Guard', username: 'dst-test', employmentType: 'hourly' }],
+    employees: [{ id: employeeId, name: 'DST Test Guard', username: 'dst-test', employmentType: 'hourly', timeZone: 'America/Denver' }],
     exceptions: [], manualEntries: [],
     posts: [{ id: postId, siteId: postId, postName: 'Test post', siteName: 'DST Test Site', siteCode: 'DST', timeZone: 'America/Denver' }],
     serverTimestamp: '2026-11-01T13:30:47.125Z',
@@ -205,6 +205,38 @@ describe('Time Operations manual DST boundaries', () => {
       target_reason: `Verified change: ${change}.`, target_notes: null, target_confirm_warnings: false,
     }))
     expect(await screen.findByText(/Manual time correction saved/)).toBeVisible()
+  })
+
+  it('edits a historical pair missing from the picker in employee time, with an updating site preview and retained link', async () => {
+    state.workspace.shifts = []
+    state.workspace.manualEntries = [{ ...manualEntry, employeeTimeZone: 'America/Denver',
+      linkedShiftAvailable: true, linkedShiftTimeZone: 'America/Chicago', linkedShiftStart: manualEntry.clockInAt }]
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(/Mountain time \(America\/Denver\)/)).toBeVisible()
+    expect(dialog.getByLabelText('Related scheduled shift')).toHaveValue(shiftId)
+    expect(dialog.getByLabelText('Clock-out')).toHaveValue('2026-11-01T03:30')
+    fireEvent.change(dialog.getByLabelText('Clock-out'), { target: { value: '2026-11-01T04:30' } })
+    expect(dialog.getByText(/Site time: .*5:30.*CST/)).toBeVisible()
+    fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: 'Verified historical shift' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Save correction' }))
+    await waitFor(() => expect(state.rpc).toHaveBeenCalledWith('edit_manual_time_entry_checked', expect.objectContaining({
+      target_shift_id: shiftId, target_clock_in_at: manualEntry.clockInAt, target_clock_out_at: '2026-11-01T11:30:00.000Z',
+    })))
+  })
+
+  it('does not submit a canceled historical pair or detach the original shift', async () => {
+    state.workspace.shifts = []
+    state.workspace.manualEntries = [{ ...manualEntry, linkedShiftAvailable: false }]
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByRole('alert')).toHaveTextContent('Ask Payroll')
+    fireEvent.click(dialog.getByRole('checkbox'))
+    expect(dialog.getByRole('button', { name: 'Save correction' })).toBeDisabled()
+    expect(state.rpc).not.toHaveBeenCalled()
   })
 
   it('blocks retry of a stale pair and opens fresh values without carrying the discarded edit forward', async () => {

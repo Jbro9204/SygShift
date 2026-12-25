@@ -16,7 +16,7 @@ async function openMissingShiftHome(page: Page, theme: string) {
   // the unchanged five-second assertion on its missing-shift action.
   try {
     await page.locator('main .home-page[class*="home-page--"]').waitFor({ state: 'visible' })
-    await expect(page.getByRole('link', { name: 'Report Missing Shift' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Report missing assignment' })).toBeVisible()
   } catch (error) {
     console.error('Guard Home startup:', errors, await page.locator('body').innerText().catch(() => 'unavailable'))
     throw error
@@ -87,4 +87,29 @@ for (const theme of ['light', 'dark']) {
       await shortcut.click({ trial: true })
     })
   }
+}
+
+for (const theme of ['light', 'dark']) {
+  test('Mobile ' + theme + ': time tabs and HR handoff fit with full header controls', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    for (const path of ['/time/my-time', '/time/team', '/hr/onboarding']) {
+      await page.goto(fixture + '?theme=' + theme + '&scenario=missing&path=' + path)
+      await expect(page.locator('.header-notification')).toBeVisible()
+      await expect(page.locator('.user-menu__divider').first()).toBeHidden()
+      if (path === '/time/team') {
+        const label = page.getByText('Accountability', { exact: true })
+        await expect(label).toBeVisible()
+        const lines = await label.evaluate(el => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          return range.getClientRects().length
+        })
+        expect(lines).toEqual(1)
+      } else if (path.startsWith('/hr')) {
+        await expect(page.getByRole('link', { name: 'Open People & HR' })).toHaveAttribute('href', 'https://sygilant.us/hr')
+      } else await expect(page.locator('.time-workspace-tabs')).toBeVisible()
+      await page.evaluate(() => document.fonts.ready)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBe(320)
+    }
+  })
 }

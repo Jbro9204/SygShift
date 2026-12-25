@@ -1,3 +1,5 @@
+import { PeopleHandoff } from './PeopleHandoff'
+import { isPeopleHandoff } from '../lib/peopleHandoff'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { type QueryClient, useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -56,6 +58,7 @@ import { SygilantLauncher } from './SygilantLauncher'
 import { SygTasksLauncher } from './SygTasksLauncher'
 import { SygTasksAlarmHost } from './SygTasksAlarmHost'
 import { OperationalTimeHeader } from './OperationalTimeHeader'
+import { WorkspaceEntry } from './WorkspaceEntry'
 import { HeaderNotificationButton } from './HeaderNotificationButton'
 import { LiveNotifications } from './LiveNotifications'
 import { PlatformPresenceReporter } from './PlatformPresenceReporter'
@@ -490,7 +493,7 @@ export function AppShell() {
     .map((group) => ({
       ...group,
       items: group.items.filter((item) => {
-        if (!canOpenNavigationItem(item, sessionContext)) return false
+        if (isPeopleHandoff(routePathFromHref(item.path)) || !canOpenNavigationItem(item, sessionContext)) return false
         if (!requiredActionCheckpointActive) return true
         return ['/actions', '/my-documents'].includes(routePathFromHref(item.path))
       }),
@@ -1441,7 +1444,7 @@ export function AppShell() {
   }
 
   if (isSupabaseConfigured && !sessionContext) {
-    return <Navigate to="/login" replace state={{ from: location }} />
+    return <WorkspaceEntry />
   }
 
   if (isSupabaseConfigured && !sharedIdentityScopePermitsRoute) {
@@ -1678,7 +1681,7 @@ export function AppShell() {
 
         <main id="main-content" tabIndex={-1}>
           {requiredActionCheckpoint ? <RequiredActionsCheckpointNotice checkpoint={requiredActionCheckpoint} /> : null}
-          {unavailableRouteWindow ? <MaintenanceUnavailablePanel window={unavailableRouteWindow} /> : <Outlet />}
+          {unavailableRouteWindow ? <MaintenanceUnavailablePanel window={unavailableRouteWindow} /> : isPeopleHandoff(location.pathname) ? <PeopleHandoff /> : <Outlet />}
         </main>
       </div>
       </div>

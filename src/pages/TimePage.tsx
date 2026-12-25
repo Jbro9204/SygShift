@@ -1372,7 +1372,7 @@ export function TimeMaintenanceWorkbench({
               busy={correctionMutation.isPending}
               busyLabel="Saving time correction..."
               className="modal-dialog--time-workflow modal-dialog--time-correction"
-              description={`${selectedEvent.employeeName} · Workday ${formatDateOnly(selectedEvent.operationalDate)} · Punch ${formatOperationalDateTime(selectedEvent.effectiveAt, { includeTimeZoneName: true })}`}
+              description={`${selectedEvent.employeeName} · Workday ${formatDateOnly(selectedEvent.operationalDate)} · Punch ${formatOperationalDateTime(selectedEvent.effectiveAt, { includeTimeZoneName: true, timeZone: selectedEvent.timeZone })} · Event #${selectedEvent.id.slice(0, 8)}`}
               onClose={closeCorrection}
               title="Correct punch"
             >
@@ -1695,6 +1695,7 @@ export function TimeMaintenanceWorkbench({
                       <td>
                         <strong>{maintenanceEventLabel(event)}</strong>
                         <span>{event.source.replaceAll('_', ' ')}</span>
+                        <small title={event.id} style={{ userSelect: 'all' }}>#{event.id.slice(0, 8)}</small>
                         {event.recordedKind && event.recordedKind !== event.kind ? <small>Originally: {eventLabels[event.recordedKind]}</small> : null}
                         {event.workType === 'training' ? <small>Paid training</small> : null}
                         <small>Payroll: {event.payrollCategoryLabel}</small>

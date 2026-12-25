@@ -7,6 +7,7 @@ const employeeSchema = z.object({
   name: z.string(),
   username: z.string(),
   employmentType: z.string(),
+  timeZone: z.string().nullish(),
 })
 
 const postSchema = z.object({
@@ -113,6 +114,10 @@ const manualEntryHistorySchema = z.object({
 const manualEntrySchema = z.object({
   id: z.string().uuid(),
   employeeId: z.string().uuid(),
+  employeeTimeZone: z.string().nullish(),
+  linkedShiftAvailable: z.boolean().nullish(),
+  linkedShiftTimeZone: z.string().nullish(),
+  linkedShiftStart: z.string().nullish(),
   employeeName: z.string(),
   workDate: z.string(),
   clockInAt: z.string(),

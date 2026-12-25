@@ -53,6 +53,30 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   sql(`begin;\n${migrationBody(windows)}\nrollback;`)
   check(sql("select to_regprocedure('private.publication_windows_v1(jsonb,jsonb)') is null"),'t','Window migration rehearsal rolls back')
   sql(windows)
+  const sequence = read('supabase/migrations/20261225160200_schedule_publication_sequence.sql')
+  const loadRoutine = (file, signature, delimiter) => {
+    const raw = read('supabase/migrations/' + file + '.sql')
+    const from = raw.indexOf(signature)
+    const to = raw.indexOf(delimiter + ';', from)
+    if (from < 0 || to < from) throw new Error('Missing publication fixture routine: ' + signature)
+    return raw.slice(from, to + delimiter.length + 1)
+  }
+  sql([
+    loadRoutine('20260925175035_explicit_employee_time_zone_and_misty_repair','create or replace function public.get_weekly_schedule_payload(', '$function$')
+      .replace('public.get_weekly_schedule_payload(', 'public.get_weekly_schedule_payload_unversioned_20261026('),
+    loadRoutine('20261222183424_schedule_published_view','create function private.published_weekly_schedule_payload(', '$function$'),
+    loadRoutine('20260802103000_scheduler_manual_notifications_and_week_copy','create or replace function public.queue_schedule_published_notification(', '$$'),
+    loadRoutine('20260909220000_employee_writeup_and_signature_delivery','create or replace function public.service_claim_notification_batch(', '$$')
+      .replace('public.service_claim_notification_batch(', 'private.service_claim_notification_batch_pre_call_off('),
+    loadRoutine('20261221164001_scheduled_overtime_alignment','create or replace function public.get_scheduled_overtime_forecast(', '$$'),
+    'alter table public.schedules add constraint schedules_week_revision_unique unique(week_starts_on,revision);',
+  ].join('\n'))
+  sql(`begin;\n${migrationBody(sequence)}\nrollback;`)
+  check(sql("select to_regprocedure('private.schedule_draft_content_v1(uuid)') is null"), 't', 'Sequence rehearsal rolls back')
+  sql(sequence)
+  check(sql("select count(*) from public.schedules where publication_revision is not null"),'0','No historical renumbering')
+  check(acks(),original,'Sequence migration leaves pending and completed reviews alone')
+  check(sql("select array_length(string_to_array(prosrc,'coalesce(schedule.publication_revision,schedule.revision)'),1) from pg_proc where oid='private.service_claim_notification_batch_pre_call_off(integer)'::regprocedure"),'3','Both text and HTML notices use the public revision')
   check(sql(`select count(*) from public.time_events where employee_id='${otherGuard}' and shift_id='${id(51)}'`),'6','Edited guard has a break and two completed time segments')
   // Exercise the real conflict lookup on every copied assignment in both
   // publication and rebase. The isolated cluster has no production triggers.
@@ -112,6 +136,8 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   const before = acks(unaffected)
   const next = JSON.parse(sql(context()+`set role authenticated; set statement_timeout='8s'; select ${employeePublish(scoped.token)};`))
   check(next.status,'draft','Employee publication returns the rebased working draft')
+  check(sql("select publication_revision from public.schedules where status='published'"),'2','Employee publish increments the publication number by one')
+  check(sql(`select schedule_revision from public.schedule_acknowledgments where status='pending' and employee_id='${otherGuard}'`),'2','McTester receives the sequential publication number')
   check(sql("select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id join public.shift_assignments a on a.shift_id=s.id where w.status='published' and s.canceled_at is null and a.canceled_at is null"),'252','All staffed assignments retained')
   check(sql(`select count(*) from public.shifts s join public.schedules w on w.id=s.schedule_id
     where w.status='published' and s.canceled_at is null and s.is_open and s.ends_at=(select ends_at from public.shifts where id='${id(51)}')`),'1','Scoped move keeps the prior coverage window open until the team publishes coverage')
@@ -121,10 +147,11 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   check(protectedSnapshot(),existing,'Scoped publication leaves evidence, original assignments, punches and payroll intact')
   rejected(context()+`perform ${employeePublish(scoped.token)};`,'23514')
   check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${otherGuard}' and status='pending'`),'1','Retry does not create another pending acknowledgment')
-  sql('drop trigger validate_fixture_overlap on public.shift_assignments; alter table public.time_events drop column kind;')
+  sql('drop trigger validate_fixture_overlap on public.shift_assignments;')
   const final = preview(next.id)
   check([final.affected,final.reviews,final.changed],[1,1,1],'Instruction update still exists in the rebased draft')
   sql(context()+`set role authenticated; select public.publish_schedule_draft_v2('${next.id}','${final.token}');`)
+  check(sql("select publication_revision from public.schedules where status='published'"),'3','Full publish also advances by one')
   check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${guard}' and status='superseded' and acknowledged_at is not null`),'1','Prior confirmation retained, not transferred to a changed assignment')
   check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${guard}' and status='pending' and acknowledged_at is null`),'1','Changed duty requires exactly one new confirmation')
   const removal = materialize()
@@ -133,4 +160,22 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   check([removalPlan.removed,removalPlan.reviews],[1,0],'Removing the last assignment requires no acknowledgment of a missing shift')
   sql(context()+`select public.publish_schedule_draft_v2('${removal}','${removalPlan.token}');`)
   check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${otherGuard}' and status<>'superseded'`),'0','No stranded review after final removal')
+  const identical = materialize()
+  const unchangedAcks = acks()
+  const sameToken = preview(identical,guard).token
+  const closed = JSON.parse(sql(context()+`set role authenticated; select public.publish_employee_schedule_slice_v2('${identical}','${guard}','${sameToken}');`))
+  check(closed.status,'published','An identical working rebase closes immediately')
+  check(closed.publication_revision,5,'Copies never consume a publication number')
+  check(sql("select count(*) from public.schedules where status='draft'"),'0','No dangling working draft')
+  check(acks(),unchangedAcks,'Unchanged assignments do not replace existing acknowledgments')
+  const openDraft = materialize()
+  sql(`insert into public.shifts(schedule_id,post_id,starts_at,ends_at,time_zone,created_by,is_open)
+    values('${openDraft}','${postA}',now()+interval '4 days',now()+interval '4 days 1 hour','America/Denver','${actor}',true)`)
+  const openToken = preview(openDraft,guard).token
+  const retained = JSON.parse(sql(context()+`set role authenticated; select public.publish_employee_schedule_slice_v2('${openDraft}','${guard}','${openToken}');`))
+  check(retained.status,'draft','New unassigned coverage is a real unpublished change')
+  check(sql(`select count(*) from public.shifts where schedule_id='${retained.id}' and is_open and canceled_at is null`)>0,true,'The open block remains editable')
+  check(acks(),unchangedAcks,'Unrelated open coverage cannot reset employee acknowledgments')
+  check(protectedSnapshot(),existing,'Repeated publications leave historical evidence, punches and payroll intact')
+  sql('alter table public.time_events drop column kind;')
 }

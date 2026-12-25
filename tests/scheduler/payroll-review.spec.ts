@@ -12,7 +12,7 @@ test('McTester: the Guard clock and tabs fit a 320 px phone without a scroll str
   await page.goto('/tests/fixtures/payroll-review.html?guard-clock')
   await expect(page.getByText('SygShift Time')).toBeVisible()
   await expect(page.getByRole('button', {name:'Clock in'})).toBeDisabled()
-  await expect(page.getByRole('link', {name:'Report Missing Shift'})).toBeVisible()
+  await expect(page.getByRole('link', {name:'Report missing assignment'})).toBeVisible()
   for (const selector of ['body','.time-workspace-tabs','.time-workspace-clock','.time-workspace-header']) {
     expect(await page.locator(selector).evaluate(el => el.scrollWidth-el.clientWidth),selector).toBeLessThanOrEqual(1)
   }

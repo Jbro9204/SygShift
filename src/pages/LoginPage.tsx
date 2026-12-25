@@ -13,6 +13,7 @@ import {
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase'
 import { beginLoginSound, cancelLoginSound } from '../lib/notificationSounds'
 import { browserSignedOut, signOutStamp, watchBrowserSignOut } from '../lib/browserSignOut'
+import { clearWorkspaceEntry, finishWorkspaceEntry } from '../lib/workspaceEntry'
 
 type LoginLocationState = {
   from?: {
@@ -23,6 +24,13 @@ type LoginLocationState = {
   message?: string
 }
 
+function signedInDestination(localReturn: string | null) {
+  // Cross-origin sign-in cannot preserve router state. Only restore a known
+  // workspace after authentication; a newer local navigation takes priority.
+  const pending = finishWorkspaceEntry('/')
+  return localReturn ?? pending
+}
+
 export function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -30,7 +38,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [checkingSession, setCheckingSession] = useState(isSupabaseConfigured)
-  const [alreadySignedIn, setAlreadySignedIn] = useState(false)
+  const [signedInPath, setSignedInPath] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [sessionCheckVersion, setSessionCheckVersion] = useState(0)
   const [sessionRetryAvailable, setSessionRetryAvailable] = useState(false)
@@ -41,6 +49,7 @@ export function LoginPage() {
 
   const returnPath = useMemo(() => {
     const state = location.state as LoginLocationState | null
+    if (!state) return null
     const from = state?.from
     return `${from?.pathname ?? '/'}${from?.search ?? ''}${from?.hash ?? ''}`
   }, [location.state])
@@ -50,13 +59,14 @@ export function LoginPage() {
     let active = true
     const stamp = signOutStamp()
     const unsubscribe = watchBrowserSignOut(() => {
-      setAlreadySignedIn(false)
+      setSignedInPath(null)
       setSessionRetryAvailable(false)
       setCheckingSession(false)
     })
 
     async function checkSession() {
       if (!isSupabaseConfigured || browserSignedOut()) {
+        clearWorkspaceEntry()
         setCheckingSession(false)
         return
       }
@@ -74,7 +84,7 @@ export function LoginPage() {
         await getSessionContext()
         if (active && stamp === signOutStamp()) {
           setSessionRetryAvailable(false)
-          setAlreadySignedIn(true)
+          setSignedInPath(signedInDestination(returnPath))
         }
       } catch (error) {
         if (!active || stamp !== signOutStamp()) return
@@ -99,7 +109,7 @@ export function LoginPage() {
       active = false
       unsubscribe()
     }
-  }, [sessionCheckVersion])
+  }, [returnPath, sessionCheckVersion])
 
   function retrySessionCheck() {
     setErrorMessage(null)
@@ -116,7 +126,7 @@ export function LoginPage() {
 
     try {
       await signInWithUsername(username, password)
-      navigate(returnPath, { replace: true })
+      navigate(signedInDestination(returnPath), { replace: true })
     } catch (error) {
       cancelLoginSound()
       setErrorMessage(error instanceof Error ? error.message : 'The sign-in request failed.')
@@ -174,8 +184,8 @@ export function LoginPage() {
     setRecoveryMode(null)
   }
 
-  if (alreadySignedIn) {
-    return <Navigate to={returnPath} replace />
+  if (signedInPath) {
+    return <Navigate to={signedInPath} replace />
   }
 
   return (

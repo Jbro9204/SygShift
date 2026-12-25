@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import { getSessionContext } from '../data/auth'
 import {
   getPayrollRules,
   getTimekeepingReview,
+  getTrainingPayrollPreview,
   payrollHours,
   resolveTimekeepingException,
   reviewTimeEventCorrection,
@@ -30,7 +31,7 @@ import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from './t
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
-import { canManageTime, canResolveTimeExceptions, canViewTeamTime } from './timePermissions'
+import { canExportPayroll, canManageTime, canResolveTimeExceptions, canViewTeamTime } from './timePermissions'
 import { punchConflictGuidance, punchConflictLabel, workedTimePayrollReview } from './timePayroll'
 import { hasPunchConflict } from './payrollEvidence'
 import { reviewPunchEvidence } from './exceptionPunchFocus'
@@ -112,6 +113,7 @@ function rowWindow(row: TimekeepingReviewRow): string {
 }
 
 const timeReviewRefreshKeys = [
+  'payroll-training-preview',
   'time-exceptions-review', 'time-payroll-review', 'timekeeping-review', 'time-command-review',
   'time-command-attendance-summary', 'time-team-review', 'time-team-summary', 'time-maintenance',
   'timekeeping-dashboard', 'time-event-correction-queue', 'time-operations-workspace',
@@ -211,6 +213,13 @@ function PendingCorrectionCard({
 }
 
 export function TimeExceptionsPage() {
+  const [params] = useSearchParams()
+  const training = params.get('scope') === 'training'
+  // Never carry pending decisions, selected punches or receipts across scopes.
+  return <ScopedExceptions key={training ? 'training' : 'official'} training={training} />
+}
+
+function ScopedExceptions({ training }: { training: boolean }) {
   const queryClient = useQueryClient()
   const [focusRequest, setFocusRequest] = useState<TimeMaintenanceFocusRequest | null>(null)
   const [selection, setSelection] = useState<TimekeepingReviewRow | null>(null)
@@ -234,6 +243,7 @@ export function TimeExceptionsPage() {
     queryKey: ['session-context'],
   })
   const teamAllowed = canViewTeamTime(sessionQuery.data)
+  const trainingAllowed = teamAllowed && canExportPayroll(sessionQuery.data)
   const manageAllowed = canManageTime(sessionQuery.data)
   const resolveAllowed = canResolveTimeExceptions(sessionQuery.data)
   const teamRouteAllowed = canAccessRoute('/time/team', sessionQuery.data)
@@ -252,9 +262,11 @@ export function TimeExceptionsPage() {
   const filter = exceptionFilterFromSearch(searchParams.get('show'))
 
   const reviewQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && teamAllowed && validPeriod,
-    queryFn: () => getTimekeepingReview({ fromDate, throughDate }),
-    queryKey: ['time-exceptions-review', fromDate, throughDate],
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && teamAllowed && validPeriod && (!training || trainingAllowed),
+    queryFn: () => training ? getTrainingPayrollPreview({ fromDate, throughDate }) : getTimekeepingReview({ fromDate, throughDate }),
+    queryKey: training
+      ? ['time-exceptions-review', fromDate, throughDate, 'training', sessionQuery.data?.employeeId]
+      : ['time-exceptions-review', fromDate, throughDate],
     refetchInterval: 60_000,
     retry: shouldRetryTimekeepingReview,
   })
@@ -292,7 +304,9 @@ export function TimeExceptionsPage() {
     },
   })
 
-  const review = useMemo(() => workedTimePayrollReview(reviewQuery.data), [reviewQuery.data])
+  const review = useMemo(() => validPeriod && !reviewQuery.isError && (!training || trainingAllowed)
+    ? workedTimePayrollReview(reviewQuery.data) : undefined,
+  [validPeriod, reviewQuery.isError, reviewQuery.data, training, trainingAllowed])
   const focusedRows = useMemo(
     () => filterRowsForEmployee(review?.rows ?? [], focusedEmployeeId),
     [focusedEmployeeId, review?.rows],
@@ -332,7 +346,7 @@ export function TimeExceptionsPage() {
   const matchedPendingCorrections = useMemo(() => {
     const normalizedSearch = searchQuery.trim().toLocaleLowerCase()
     return focusedPendingCorrections
-      .filter((correction) => !normalizedSearch || [correction.employeeName, correction.username, correction.reason, correction.kind]
+      .filter((correction) => !normalizedSearch || [correction.employeeName, correction.username, correction.reason, correction.kind, '#' + correction.id]
         .some((value) => value.toLocaleLowerCase().includes(normalizedSearch)))
       .sort((left, right) => sortOrder === 'employee'
         ? left.employeeName.localeCompare(right.employeeName)
@@ -417,13 +431,21 @@ export function TimeExceptionsPage() {
     )
   }
 
+  if (training && !trainingAllowed) {
+    return <main className="page page--sygshift-time">
+      <DataStatePanel icon={ShieldAlert} title="Test account review is not available" tone="error">
+        <p>Payroll review access and verification are required.</p>
+        <TimeButton onClick={() => updateScope({ scope: null, employee: null })}>Return to employee review</TimeButton>
+      </DataStatePanel>
+    </main>
+  }
   return (
     <main className="page page--sygshift-time">
       <TimePageHeader
         actions={
           <>
             {teamRouteAllowed && validPeriod ? <Link className="time-button time-button--secondary" to={reviewPath('/time/team', { fromDate, throughDate })}><UserRoundCheck aria-hidden="true" size={18} /><span>Team Attendance</span></Link> : null}
-            {payrollRouteAllowed && validPeriod ? <Link className="time-button time-button--secondary" to={reviewPath('/time/payroll', { fromDate, throughDate })}><FileClock aria-hidden="true" size={18} /><span>Payroll</span></Link> : null}
+            {payrollRouteAllowed && validPeriod && !training ? <Link className="time-button time-button--secondary" to={reviewPath('/time/payroll', { fromDate, throughDate })}><FileClock aria-hidden="true" size={18} /><span>Payroll</span></Link> : null}
           </>
         }
         eyebrow="Review Queue"
@@ -433,7 +455,15 @@ export function TimeExceptionsPage() {
         title={pageTitle}
       />
 
-      <TimeReviewQueueNavigation canAccessDailyReview={dailyReviewRouteAllowed} canAccessExceptions period={validPeriod ? { fromDate, throughDate } : undefined} />
+      <TimeReviewQueueNavigation canAccessDailyReview={dailyReviewRouteAllowed && !training} canAccessExceptions period={validPeriod ? { fromDate, throughDate } : undefined} />
+      {trainingAllowed && <section className="time-card" aria-label="Account scope">
+        <label className="time-workflow-confirm">
+          <input type="checkbox" checked={training} disabled={decisionMutation.isPending || resolutionMutation.isPending}
+            onChange={() => updateScope({ scope: training ? null : 'training', employee: null })} />
+          <span>Review test accounts</span>
+        </label>
+        <p>{training ? 'Test accounts only. Decisions affect test records, never official payroll.' : 'Employee review excludes test accounts.'}</p>
+      </section>}
       {receipt ? <p className="inline-success" role="status">{receipt}</p> : null}
       {selection && !selectedExceptionRow && !resolutionMutation.isPending ? <p role="status">The time record changed. Reopen the latest blocker if it still needs attention.</p> : null}
 
@@ -506,12 +536,12 @@ export function TimeExceptionsPage() {
         </div>
       </section>
 
-      <section className="time-command-grid time-command-grid--exception-summary" aria-label="Exception summary">
+      {review && <section className="time-command-grid time-command-grid--exception-summary" aria-label="Exception summary">
         <TimeMetricCard detail="Worked rows currently blocking payroll readiness." icon={AlertTriangle} label="Blocked Rows" tone={totalExceptions > 0 ? 'danger' : 'good'} value={totalExceptions} />
         <TimeMetricCard detail="Employee correction requests waiting for action." icon={FileClock} label="Pending Requests" tone={totalPending > 0 ? 'warning' : 'good'} value={totalPending} />
         <TimeMetricCard detail="Unscheduled rows need Site/Post correction or a manual label." icon={ShieldAlert} label="Unscheduled" tone={countException(focusedRows, 'unscheduled') > 0 ? 'warning' : 'good'} value={countException(focusedRows, 'unscheduled')} />
         <TimeMetricCard detail="Paid hours across worked-time rows in this range." icon={CheckCircle2} label="Paid Hours" value={`${payrollHours(focusedPaidMinutes)} hr`} />
-      </section>
+      </section>}
 
       <section className="time-card time-exception-reference" aria-label="Exception meanings">
         <TimeSectionHeader
@@ -543,7 +573,7 @@ export function TimeExceptionsPage() {
           <DataStatePanel icon={ShieldAlert} title="Exception review unavailable" tone="error"><p>{timekeepingReviewErrorMessage(reviewQuery.error)}</p><TimeButton disabled={reviewQuery.isFetching} onClick={() => void reviewQuery.refetch()}>Retry</TimeButton></DataStatePanel>
         ) : unresolvedRows === 0 ? (
           <DataStatePanel icon={CheckCircle2} title="No rows match this exception view">
-            <p>{filter === 'all' ? 'No payroll blockers were found in this range.' : 'Change the filter to see other exception types.'}</p>
+            <p>{totalPending ? 'Review the pending employee requests below.' : filter === 'all' ? 'No payroll blockers were found in this range.' : 'Change the filter to see other exception types.'}</p>
           </DataStatePanel>
         ) : (
           <div className="time-exception-card-list">
@@ -589,7 +619,7 @@ export function TimeExceptionsPage() {
         <section className="time-card time-team-panel" aria-labelledby="pending-correction-review-title">
           <TimeSectionHeader
             eyebrow="Employee requests"
-            summary="Approve or decline employee-submitted correction requests before payroll can be locked."
+            summary={training ? 'These corrections apply to test accounts only.' : 'Approve or decline employee-submitted correction requests before payroll can be locked.'}
             title="Pending correction requests"
           />
           <div className="time-exception-card-list time-exception-card-list--pending">

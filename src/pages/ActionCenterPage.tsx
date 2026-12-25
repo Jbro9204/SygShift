@@ -465,7 +465,8 @@ function TrainingEditor({ onClose, onPublished }: { onClose: () => void; onPubli
 
 export function ActionCenterPage() {
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<ActionWorkspaceTab>('attention')
+  const [tab, setTab] = useState<ActionWorkspaceTab>(() =>
+    new URLSearchParams(window.location.search).get('tab') === 'in_progress' ? 'in_progress' : 'attention')
   const [trainingOpen, setTrainingOpen] = useState(false)
   const [selectedHrTask, setSelectedHrTask] = useState<HrAutomationTask | null>(null)
   const [selectedCorrectiveAction, setSelectedCorrectiveAction] = useState<EmployeeCorrectiveAction | null>(null)
