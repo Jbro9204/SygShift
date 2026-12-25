@@ -140,6 +140,28 @@ for (const theme of ['light', 'dark']) {
     }
   })
 
+  test('Team navigation keeps Accountability whole across phone and zoom breakpoints in ' + theme, async ({ page }) => {
+    await page.goto(fixture + '?theme=' + theme + '&scenario=missing&path=/time/team')
+    const label = page.getByText('Accountability', { exact: true })
+    await expect(label).toBeVisible()
+    await page.evaluate(() => document.fonts.ready)
+    for (const width of [320, 399, 400, 402, 426, 502, 524, 640, 720, 721]) {
+      await page.setViewportSize({ width, height: width >= 640 ? 400 : 568 })
+      const result = await label.evaluate(el => {
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        const link = el.closest('a')!
+        return {
+          lines: range.getClientRects().length,
+          fits: link.scrollWidth <= link.clientWidth + 1,
+          scrolls: document.documentElement.scrollWidth > innerWidth + 1,
+        }
+      })
+      expect(result, 'Team tabs at ' + width + 'px').toEqual({ lines: 1, fits: true, scrolls: false })
+      await page.getByRole('link', { name: 'Accountability', exact: true }).click({ trial: true })
+    }
+  })
+
   test('Mobile ' + theme + ': time tabs and HR handoff fit with full header controls', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     for (const path of ['/time/my-time', '/time/team', '/hr/onboarding']) {

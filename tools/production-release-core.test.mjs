@@ -254,6 +254,25 @@ test('runs pnpm commands without a Windows shell or cmd shim', async () => {
   assert.equal('detached' in invocation.options, false)
 })
 
+test('names only public verification stages on failure without exposing arguments or output', async () => {
+  const runner = createCommandRunner({
+    packageManagerCli: () => 'pnpm.cjs',
+    spawn: () => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() })
+      queueMicrotask(() => {
+        child.stdout.emit('data', 'private output')
+        child.stderr.emit('data', 'private diagnostics')
+        child.emit('close', 1)
+      })
+      return child
+    },
+  })
+  for (const step of ['check', 'build', 'test:e2e:time-clock']) {
+    await assert.rejects(runner([step]), { message: 'The release command (' + step + ') failed with exit code 1.' })
+  }
+  await assert.rejects(runner(['exec', 'private argument']), { message: 'The release command failed with exit code 1.' })
+})
+
 test('terminates a command that exceeds its deadline', async () => {
   const stdout = new EventEmitter()
   const stderr = new EventEmitter()

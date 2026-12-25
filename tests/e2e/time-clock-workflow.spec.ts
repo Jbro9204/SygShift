@@ -213,40 +213,42 @@ test('Home prevents rapid duplicate submissions and keeps My Time in sync', asyn
   await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 1 punches')
 })
 
-test('populated personal hours: dates, actions, periods and all seven punch days fit a narrow phone', async ({ page }) => {
-  await page.setViewportSize({ width: 320, height: 700 })
-  await page.goto(new URL('personal-hours.html', fixture).href)
-  const rows = page.locator('.my-time-row')
-  const tabs = page.locator('.recent-punch-day-tab')
-  const period = page.getByLabel('Pay period', { exact: true })
-  await expect(rows).toHaveCount(7)
-  await expect(tabs).toHaveCount(7)
-  for (const width of [320, 360, 390, 412]) {
-    await page.setViewportSize({ width, height: 700 })
-    await expect.poll(() => page.locator('body, .my-time-period-picker, .my-time-row, .recent-punch-day-tabs, .time-event-list--day').evaluateAll(
-      nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1),
-    )).toBe(true)
-    await expect.poll(() => rows.first().locator('.my-time-row__date').evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(96)
-    const action = rows.first().getByRole('button', { name: 'Request correction' })
-    await expect(action).toBeVisible()
-    expect(await action.evaluate(el => el.clientHeight >= 42 && el.clientWidth >= 120 && el.scrollWidth <= el.clientWidth + 1)).toBe(true)
-  }
-  await page.setViewportSize({ width: 320, height: 700 })
-  for (let i = 0; i < 7; i++) {
-    await tabs.nth(i).click()
-    await expect(tabs.nth(i)).toHaveAttribute('aria-selected', 'true')
-    await expect(page.locator('.time-event-list--day .time-event')).toHaveCount(4)
-  }
-  // Exercise a larger system font, not just the desktop runner's default metrics.
-  await page.addStyleTag({ content: '.my-time-period-picker select { font-size: 20px !important; }' })
-  for (const offset of ['1', '2', '0']) {
-    await period.selectOption(offset)
-    await expect(period).toHaveValue(offset)
-    await expect(page.locator('.my-time-summary-card')).toContainText(['12/13/2026 - 12/26/2026', '11/29/2026 - 12/12/2026', '11/15/2026 - 11/28/2026'][Number(offset)])
-    await expect.poll(() => period.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
-  }
-  await page.getByRole('button', { name: 'Request missing time' }).click()
-  const dialog = page.locator('dialog[open]')
-  await expect(dialog).toBeVisible()
-  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
-})
+for (const height of [568, 700]) {
+  test('populated personal hours: dates, actions, periods and all seven punch days fit a narrow phone at height ' + height, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height })
+    await page.goto(new URL('personal-hours.html', fixture).href)
+    const rows = page.locator('.my-time-row')
+    const tabs = page.locator('.recent-punch-day-tab')
+    const period = page.getByLabel('Pay period', { exact: true })
+    await expect(rows).toHaveCount(7)
+    await expect(tabs).toHaveCount(7)
+    for (const width of [320, 360, 390, 412]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(() => page.locator('body, .my-time-period-picker, .my-time-row, .recent-punch-day-tabs, .time-event-list--day').evaluateAll(
+        nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1),
+      )).toBe(true)
+      await expect.poll(() => rows.first().locator('.my-time-row__date').evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(96)
+      const action = rows.first().getByRole('button', { name: 'Request correction' })
+      await expect(action).toBeVisible()
+      expect(await action.evaluate(el => el.clientHeight >= 42 && el.clientWidth >= 120 && el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    }
+    await page.setViewportSize({ width: 320, height })
+    for (let i = 0; i < 7; i++) {
+      await tabs.nth(i).click()
+      await expect(tabs.nth(i)).toHaveAttribute('aria-selected', 'true')
+      await expect(page.locator('.time-event-list--day .time-event')).toHaveCount(4)
+    }
+    // Exercise a larger system font, not just the desktop runner's default metrics.
+    await page.addStyleTag({ content: '.my-time-period-picker select { font-size: 20px !important; }' })
+    for (const offset of ['1', '2', '0']) {
+      await period.selectOption(offset)
+      await expect(period).toHaveValue(offset)
+      await expect(page.locator('.my-time-summary-card')).toContainText(['12/13/2026 - 12/26/2026', '11/29/2026 - 12/12/2026', '11/15/2026 - 11/28/2026'][Number(offset)])
+      await expect.poll(() => period.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    }
+    await page.getByRole('button', { name: 'Request missing time' }).click()
+    const dialog = page.locator('dialog[open]')
+    await expect(dialog).toBeVisible()
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  })
+}

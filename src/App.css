@@ -12956,7 +12956,7 @@ a.home-metric-card:focus-visible {
   }
 
   .time-workspace-tabs {
-    grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
     gap: 6px;
   }
 

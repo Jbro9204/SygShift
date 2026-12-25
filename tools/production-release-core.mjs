@@ -629,7 +629,13 @@ export function createCommandRunner(injected = {}) {
     child.once('close', (code) => {
       finish(() => {
         if (code === 0) resolve({ stderr, stdout })
-        else reject(new Error(`The release command failed with exit code ${code ?? 'unknown'}.`))
+        else {
+          // Only report known verification steps. Command arguments and captured
+          // output may contain private deployment or account configuration.
+          const stage = arguments_.length === 1 && ['check', 'build', 'test:e2e:time-clock'].includes(arguments_[0])
+            ? ' (' + arguments_[0] + ')' : ''
+          reject(new Error(`The release command${stage} failed with exit code ${code ?? 'unknown'}.`))
+        }
       })
     })
     timeout = setTimeout(() => {

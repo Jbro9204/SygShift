@@ -12,3 +12,8 @@
 Mandatory checks include synthetic McTester and separate reviewer requests with breaks, history and approval scope tests, employee notice projection, duplicate and stale save protections, mobile navigation, scheduler layouts, clocks and held payroll. Full release verification runs on each main candidate. The external HR document archive is optional and unavailable for this run.
 
 Forward-only shared inventory: SygShift 20261225221000 and 20261225221500; Sygilant 20261225222000, 20261225223000 and 20261225224000. Prior ledger preserved. No employee backfills or real schedule, punch, payroll or report edits. Deploy only after database activation, hosted quality and release verification. Signed-in production acceptance and Microsoft administrator attention remain separate from local verification.
+
+## Short screens and zoom
+
+- Keep Accountability on one line between compact phone and desktop layouts. Require the Team navigation check at ten widths and seven-day personal hours at both 568 and 700 pixels high. All 16 focused repeat checks passed.
+- Identify the failing local verification step without logging private command details. All 77 production runner tests passed. The first rollout stopped before upload. The five database changes are installed and verified; the application still requires the complete release gates and signed-in checks.
