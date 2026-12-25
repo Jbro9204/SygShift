@@ -16,3 +16,27 @@
     white-space: normal;
   }
 }
+
+/* Keep the date and the correction action readable inside the narrowest day cards. */
+@media (max-width: 460px) {
+  .page--sygshift-time .my-time-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .page--sygshift-time .my-time-row__actions .secondary-button {
+    width: 100%;
+    min-height: 44px;
+    white-space: normal;
+  }
+}
+
+@media (max-width: 359px) {
+  .page--sygshift-time .my-time-summary-card {
+    padding-inline: 10px;
+  }
+
+  .page--sygshift-time .my-time-period-picker select {
+    padding-inline: 6px;
+    font-size: 13px;
+  }
+}
