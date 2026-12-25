@@ -126,7 +126,7 @@ describe('Time review continuity', () => {
     expect(screen.queryByText('Test Worker')).toBeNull()
     fireEvent.change(screen.getByLabelText('Decision note'), { target: { value: 'Verified test' } })
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
-    await waitFor(() => expect(api.decision).toHaveBeenCalledWith({ approved: true, correctionId: 'be0f0476-1234', note: 'Verified test' }))
+    await waitFor(() => expect(api.decision).toHaveBeenCalledWith({ approved: true, correctionId: 'be0f0476-1234', note: 'Verified test', training: true }))
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Review test accounts' })).toBeEnabled())
     fireEvent.click(screen.getByRole('checkbox', { name: 'Review test accounts' }))
     expect(screen.queryByText('Request #be0f0476')).toBeNull()

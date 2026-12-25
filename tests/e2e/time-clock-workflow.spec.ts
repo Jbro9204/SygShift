@@ -114,8 +114,16 @@ for (const surface of ['home', 'workspace']) {
   test(`${surface}: real clock-in, break, clock-out and same-shift return remain usable`, async ({ page }) => {
     await page.goto(`${fixture}?surface=${surface}&scenario=ready`)
     for (const label of ['Clock in', 'Start break', 'End break', 'Clock out']) {
-      await page.getByRole('button', { name: label, exact: true }).click()
+      const action = page.getByRole('button', { name: label, exact: true })
+      if (label === 'Start break') {
+        await expect(page.locator('.clock-break-policy')).toBeVisible()
+        await expect(action).toHaveAccessibleDescription(/unpaid time only.*authorized paid break, stay clocked in/)
+      } else if (label === 'End break') {
+        await expect(action).toHaveAccessibleDescription(/This break is unpaid.*My Time.*Request correction/)
+      }
+      await action.click()
     }
+    await expect(page.locator('.clock-break-policy')).toHaveCount(0)
     await expect(page.locator('#clock-fixture-records')).toHaveText('4 attempts · 4 punches')
     await expect(page.getByRole('button', { name: 'Resume work', exact: true })).toBeEnabled()
     const resume = page.getByRole('button', { name: 'Resume work', exact: true })

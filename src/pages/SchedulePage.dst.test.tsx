@@ -82,6 +82,28 @@ describe('Schedule repeated-hour save safeguards', () => {
     mocks.updateShift.mockReset().mockImplementation(async () => schedule([shift()]))
   })
 
+  it('opens Add shift on the first field, not the close control', async () => {
+    mount()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add shift or event' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add a shift or event' })
+    await waitFor(() => expect(within(dialog).getByLabelText('Shift type')).toHaveFocus())
+  })
+
+  it.each([
+    ['employee', 'America/Denver', 'Employee Time — Mountain'],
+    ['site', 'America/New_York', 'Site Time — Eastern'],
+  ] as const)('labels the stored %s time basis on the schedule block', async (time_zone_source, time_zone, label) => {
+    mocks.getSchedulerWeek.mockResolvedValue(schedule([{ ...shift(), time_zone, time_zone_source }]))
+    mount()
+    const card = await screen.findByTitle('Edit this schedule block')
+    expect(card).toHaveTextContent(label)
+    if (time_zone_source === 'employee') {
+      await waitFor(() => expect(card).toHaveTextContent(/Site local: .*11\/01\/2026.*1:30 AM.*3:00 AM.*EST/))
+    } else {
+      expect(card).not.toHaveTextContent('Site local:')
+    }
+  })
+
   it('blocks an unconfirmed create even when a form submit is dispatched directly, then sends the existing time-only contract after confirmation', async () => {
     const dialog = await openCreate()
     const save = within(dialog).getByRole('button', { name: 'Save open draft shift' })

@@ -39,6 +39,7 @@ test('McTester: shift editor reflows at effective 125%, 150% and 200% zoom witho
   await expect(page.locator('html')).toHaveAttribute('data-theme', info.project.name === 'mobile' ? 'dark' : 'light')
   await button(page,'Add shift or event').click()
   const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Shift type')).toBeFocused()
   const post = dialog.getByLabel('Site and post')
   const date = dialog.locator('input[type=date]').first()
   await post.selectOption({label:'TEST - Site T / Front Gate'})

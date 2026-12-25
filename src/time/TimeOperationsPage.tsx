@@ -36,7 +36,7 @@ import {
   type TimeOperationsWorkspace,
 } from '../data/timeOperations'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { dateKeyInTimeZone, formatOperationalDateTime, operationalToday } from '../lib/time'
+import { dateKeyInTimeZone, formatOperationalDateTime, formatReviewPunch, operationalToday } from '../lib/time'
 import { reviewPath, useReviewScope } from './reviewScope'
 import { adjacentOperationalDate } from './manualPunchWorkday'
 import { TimeButton, TimePageHeader, TimeStatusBadge } from './TimeKit'
@@ -87,6 +87,16 @@ function invalidateOperations(queryClient: ReturnType<typeof useQueryClient>) {
 }
 
 export function TimeOperationsPage() {
+  const [params] = useSearchParams()
+  const scopes = params.getAll('scope')
+  const training = scopes.length === 1 && scopes[0] === 'training'
+  if (scopes.length && !training) return <main className="page page--sygshift-time">
+    <p role="alert">Check the account scope in this link. <Link to="/time/operations">Open regular review</Link></p>
+  </main>
+  return <ScopedOperations key={training ? 'training' : 'regular'} training={training} />
+}
+
+function ScopedOperations({ training }: { training: boolean }) {
   const today = operationalToday()
   const queryClient = useQueryClient()
   const { fromDate, throughDate, setPeriod, validPeriod } = useReviewScope({
@@ -109,22 +119,26 @@ export function TimeOperationsPage() {
   const [coverageCallOff, setCoverageCallOff] = useState<EmployeeCallOffReport | null>(null)
   const [exceptionVisibleCount, setExceptionVisibleCount] = useState(EXCEPTION_QUEUE_BATCH_SIZE)
   const sessionQuery = useQuery({ enabled: isSupabaseConfigured, queryFn: getSessionContext, queryKey: ['session-context'] })
+  const trainingAllowed = sessionQuery.data?.permissions?.includes('time.export_payroll')
+    && sessionQuery.data.permissions.includes('time.adjustments.review')
+  const enabled = isSupabaseConfigured && sessionQuery.isSuccess && validPeriod && (!training || Boolean(trainingAllowed))
+  const cacheScope = [training ? 'training' : 'team', sessionQuery.data?.employeeId]
   const workspaceQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && validPeriod,
-    queryFn: () => getTimekeepingOperationsWorkspace(fromDate, throughDate),
-    queryKey: ['time-operations-workspace', fromDate, throughDate],
+    enabled,
+    queryFn: () => getTimekeepingOperationsWorkspace(fromDate, throughDate, training),
+    queryKey: ['time-operations-workspace', fromDate, throughDate, ...cacheScope],
     refetchInterval: 30_000,
   })
   const missingTimeWorkspaceQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && validPeriod,
-    queryFn: () => getMissingTimeRequestWorkspace(fromDate, throughDate),
-    queryKey: ['missing-time-request-workspace', fromDate, throughDate],
+    enabled,
+    queryFn: () => getMissingTimeRequestWorkspace(fromDate, throughDate, training ? 'training' : 'team'),
+    queryKey: ['missing-time-request-workspace', fromDate, throughDate, ...cacheScope],
     refetchInterval: 30_000,
   })
   const eventCorrectionQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && validPeriod,
-    queryFn: () => getPendingTimeEventCorrections({ fromDate, throughDate }),
-    queryKey: ['time-event-correction-queue', fromDate, throughDate],
+    enabled,
+    queryFn: () => getPendingTimeEventCorrections({ fromDate, throughDate, training }),
+    queryKey: ['time-event-correction-queue', fromDate, throughDate, ...cacheScope],
     refetchInterval: 30_000,
   })
   const workspace = workspaceQuery.data
@@ -146,14 +160,21 @@ export function TimeOperationsPage() {
     </section>
   )
   if (!validPeriod) return <main className="page page--sygshift-time">{dateControls}<p role="alert">Choose a valid date range of up to one year.</p></main>
+  if (sessionQuery.isError || (training && sessionQuery.isSuccess && !trainingAllowed)) {
+    return <main className="page page--sygshift-time"><p role="alert">Request review access could not be verified.
+      {training && <Link to="/time/operations"> Open regular review</Link>}</p></main>
+  }
   if (!isSupabaseConfigured || sessionQuery.isPending || workspaceQuery.isPending || missingTimeWorkspaceQuery.isPending || eventCorrectionQuery.isPending) {
     return <main className="page page--sygshift-time"><DataStatePanel icon={Clock3} title="Loading time workflows"><p>Loading requests, exceptions, manual entries, and operational alerts.</p></DataStatePanel></main>
   }
-  if (sessionQuery.isError || workspaceQuery.isError || missingTimeWorkspaceQuery.isError || eventCorrectionQuery.isError || !workspace) {
-    return <main className="page page--sygshift-time"><DataStatePanel icon={ShieldAlert} title="Time workflows unavailable" tone="error"><p>{workspaceQuery.error?.message ?? missingTimeWorkspaceQuery.error?.message ?? eventCorrectionQuery.error?.message ?? sessionQuery.error?.message ?? 'The secure workspace could not be loaded.'}</p></DataStatePanel></main>
+  if (workspaceQuery.isError || missingTimeWorkspaceQuery.isError || eventCorrectionQuery.isError || !workspace) {
+    return <main className="page page--sygshift-time"><DataStatePanel icon={ShieldAlert} title="Time workflows unavailable" tone="error"><p>{workspaceQuery.error?.message ?? missingTimeWorkspaceQuery.error?.message ?? eventCorrectionQuery.error?.message ?? 'The secure workspace could not be loaded.'}</p></DataStatePanel></main>
   }
 
   const unresolved = workspace.exceptions.filter((exception) => exception.status === 'unresolved')
+  const missingStarts = unresolved.filter(row => row.exceptionCode === 'missing_clock_in')
+  const openAutomatic = unresolved.filter(row => row.exceptionCode === 'automatic_clock_out')
+  const resolvedAutomatic = workspace.exceptions.filter(row => row.exceptionCode === 'automatic_clock_out' && row.status === 'resolved')
   const selectedException = unresolved.find((exception) => exception.id === exceptionId)
   async function saved(message: string) {
     setReceipt(message)
@@ -187,10 +208,21 @@ export function TimeOperationsPage() {
   return (
     <main className="page page--sygshift-time">
       <TimePageHeader
-        actions={<div className="time-operations-header-actions"><TimeButton onClick={() => setDialog('adjustment')} variant="secondary">Request a time change</TimeButton>{workspace.canCreateManualEntry ? <TimeButton onClick={() => setDialog('manual')} variant="secondary">Add manual time</TimeButton> : null}{workspace.canReportCallOff ? <TimeButton onClick={() => setDialog('calloff')} variant="danger">Report Sick / Call-Off</TimeButton> : null}</div>}
+        actions={<div className="time-operations-header-actions">
+          {trainingAllowed && <Link className="time-button time-button--secondary"
+            to={reviewPath(training ? '/time/operations' : '/time/operations?scope=training', { fromDate, throughDate })}>
+            {training ? 'Return to regular review' : 'Review test requests'}
+          </Link>}
+          {!training && <>
+            <TimeButton onClick={() => setDialog('adjustment')} variant="secondary">Request a time change</TimeButton>
+            {workspace.canCreateManualEntry ? <TimeButton onClick={() => setDialog('manual')} variant="secondary">Add manual time</TimeButton> : null}
+            {workspace.canReportCallOff ? <TimeButton onClick={() => setDialog('calloff')} variant="danger">Report Sick / Call-Off</TimeButton> : null}
+          </>}
+        </div>}
         eyebrow="Time workflows"
-        summary="Review exceptions without rewriting valid punches, process employee requests, and document operational attendance decisions."
-        title="Time Operations"
+        summary={training ? 'Test accounts only. Review missing shifts and punch corrections here. Decisions do not affect official payroll.'
+          : 'Review exceptions without rewriting valid punches, process employee requests, and document operational attendance decisions.'}
+        title={training ? 'Test account requests' : 'Time Operations'}
       />
 
       {dateControls}
@@ -202,17 +234,17 @@ export function TimeOperationsPage() {
       ) : null}
       {receipt ? <p className="inline-success" role="status">{receipt}</p> : null}
 
-      {urgent.length > 0 ? <AlertQueue alerts={urgent} onChanged={() => invalidateOperations(queryClient)} /> : null}
+      {!training && urgent.length > 0 ? <AlertQueue alerts={urgent} onChanged={() => invalidateOperations(queryClient)} /> : null}
 
-      <section className="time-operations-metrics" aria-label="Time workflow totals">
-        <article><span>Unresolved exceptions</span><strong>{unresolved.length}</strong><small>Automatic clock-outs and missed starts</small></article>
+      {!training && <section className="time-operations-metrics" aria-label="Time workflow totals">
+        <article><span>Unresolved exceptions</span><strong>{unresolved.length}</strong><small>Missing starts: {missingStarts.length} · Open automatic clock-outs: {openAutomatic.length}</small></article>
         <article><span>Requests awaiting review</span><strong>{pendingRequestTotal}</strong><small>Employee-submitted time changes</small></article>
         <article><span>Manual entries</span><strong>{workspace.manualEntries.length}</strong><small>Audited paired time records</small></article>
         <article><span>Your open requests</span><strong>{ownOpenRequestTotal}</strong><small>Track decisions and history here</small></article>
-      </section>
+      </section>}
 
-      <div className="time-operations-grid">
-        <section className="time-operations-panel time-operations-panel--compact-queue">
+      <div className={training ? undefined : 'time-operations-grid'}>
+        {!training && <section className="time-operations-panel time-operations-panel--compact-queue">
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Exception queue</p><h2>Operational time exceptions</h2></div><TimeStatusBadge tone={unresolved.length ? 'warning' : 'good'}>{unresolved.length ? `${unresolved.length} open` : 'Clear'}</TimeStatusBadge></div>
           {workspace.canViewOperations ? unresolved.length ? visibleUnresolved.map((exception) => (
             <article className="time-workflow-row time-workflow-row--compact" key={exception.id}>
@@ -230,7 +262,18 @@ export function TimeOperationsPage() {
               </div>
             </div>
           ) : null}
-        </section>
+          {workspace.canViewOperations && <details className="time-request-history">
+            <summary>Resolved automatic clock-outs ({resolvedAutomatic.length})</summary>
+            <p>Audit history for the selected dates. These records are no longer awaiting action.</p>
+            {resolvedAutomatic.map(row => <article key={row.id} className="time-workflow-row">
+              <div><strong>{row.employeeName} · {row.location}</strong>
+                <span>Scheduled end: {zonedTimestamp(row.scheduledEndAt)}</span>
+                <small>{row.resolutionMethod ? readableStatus(row.resolutionMethod) : 'Resolved'} {row.resolvedAt && zonedTimestamp(row.resolvedAt)} {row.resolvedBy}</small>
+                {row.resolutionNote && <small>{row.resolutionNote}</small>}
+              </div>
+            </article>)}
+          </details>}
+        </section>}
 
         <section className="time-operations-panel">
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Employee requests</p><h2>Time-adjustment decisions</h2></div><TimeStatusBadge tone={pendingRequestTotal ? 'warning' : 'good'}>{pendingRequestTotal ? `${pendingRequestTotal} waiting` : 'Clear'}</TimeStatusBadge></div>
@@ -244,6 +287,7 @@ export function TimeOperationsPage() {
               ))}
               {visibleEventCorrections.map((correction) => (
                 <PunchCorrectionRequestRow
+                  training={training}
                   canReview={workspace.canReviewAdjustments}
                   correction={correction}
                   key={correction.id}
@@ -255,7 +299,7 @@ export function TimeOperationsPage() {
           {punchDecisions.length ? <details className="time-request-history">
             <summary>Reviewed punches ({punchDecisions.length})</summary>
             {punchDecisions.map((row) => <p key={row.id}>
-              {row.employeeName} · #{row.id.slice(0, 8)} · {readableStatus(row.kind)} · {zonedTimestamp(row.recordedAt)}
+              {row.employeeName} · #{row.id.slice(0, 8)} · {readableStatus(row.kind)} · {formatReviewPunch(row.recordedAt)}
               <br />{row.approved ? 'Approved' : 'Declined'} · {zonedTimestamp(row.reviewedAt)} · {row.decisionNote || 'No decision note recorded.'}
             </p>)}
           </details> : null}
@@ -276,7 +320,7 @@ export function TimeOperationsPage() {
         </section>
       </div>
 
-      {workspace.canViewOperations ? (
+      {!training && workspace.canViewOperations ? (
         <section className="time-operations-panel">
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Audit history</p><h2>Manual time entries</h2></div></div>
           {workspace.manualEntries.length ? workspace.manualEntries.map((entry) => (
@@ -304,7 +348,7 @@ export function TimeOperationsPage() {
         </section>
       ) : null}
 
-      {workspace.canViewOperations ? (
+      {!training && workspace.canViewOperations ? (
         <section className="time-operations-panel">
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Active attendance</p><h2>Current sick and call-off records</h2></div><TimeStatusBadge tone={activeCallOffReports.length ? 'warning' : 'good'}>{activeCallOffReports.length ? `${activeCallOffReports.length} active` : 'Clear'}</TimeStatusBadge></div>
           {activeCallOffReports.length ? activeCallOffReports.map((report) => (
@@ -319,9 +363,9 @@ export function TimeOperationsPage() {
       {dialog === 'adjustment' ? <AdjustmentDialog onClose={() => setDialog(null)} onSaved={() => invalidateOperations(queryClient)} workspace={workspace} employeeId={sessionQuery.data.employeeId} /> : null}
       {dialog === 'manual' ? <ManualEntryDialog onClose={() => setDialog(null)} onSaved={() => saved('Manual clock-in and clock-out saved. Check any remaining exceptions before adding more time.')} workspace={workspace} /> : null}
       {dialog === 'calloff' ? <CallOffDialog onClose={() => setDialog(null)} onSaved={() => invalidateOperations(queryClient)} workspace={workspace} /> : null}
-      {selectedRequest ? <RequestReviewDialog key={JSON.stringify(selectedRequest)} onClose={() => chooseRequest()}
+      {selectedRequest ? <RequestReviewDialog training={training} key={JSON.stringify(selectedRequest)} onClose={() => chooseRequest()}
         onSaved={() => saved('Decision recorded. Check the updated request and decision history.')} request={selectedRequest} /> : null}
-      {selectedCorrection ? <PunchReviewDialog key={selectedCorrection.id} correction={selectedCorrection}
+      {selectedCorrection ? <PunchReviewDialog training={training} key={selectedCorrection.id} correction={selectedCorrection}
         canReview={sessionQuery.data.permissions?.includes('time.manage') === true && selectedCorrection.requestedBy !== sessionQuery.data.employeeId}
         onClose={() => chooseRequest()} onSaved={() => saved('Punch decision recorded with its review note.')} /> : null}
       {voidEntry ? <VoidPairDialog entry={voidEntry} onClose={() => setVoidEntry(null)}
@@ -387,27 +431,28 @@ function VoidPairDialog({ entry, onClose, onSaved }: { entry: ManualTimeEntry; o
   )
 }
 
-function PunchReviewDialog({ correction, canReview, onClose, onSaved }: {
+function PunchReviewDialog({ correction, canReview, onClose, onSaved, training }: {
+  training: boolean
   correction: PendingCorrection; canReview: boolean; onClose: () => void; onSaved: () => Promise<void>
 }) {
   const [note, setNote] = useState('')
   const [decision, setDecision] = useState('')
   const mutation = useMutation({
-    mutationFn: reviewTimeEventCorrection,
+    mutationFn: (input: Parameters<typeof reviewTimeEventCorrection>[0]) => reviewTimeEventCorrection(training ? { ...input, training } : input),
     onSuccess: async () => { await onSaved(); onClose() },
   })
   const valid = canReview && Boolean(decision) && note.trim().length >= 3
   return (
     <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" onClose={onClose}
-      title="Review punch correction" description="Approval changes the effective time. The original punch is retained.">
+      title="Review punch correction" description={training ? 'Test account only. This decision does not affect official payroll.' : 'Approval changes the effective time. The original punch is retained.'}>
       <form className="time-workflow-form" inert={mutation.isPending} onSubmit={(event) => {
         event.preventDefault()
         if (valid && !mutation.isPending) mutation.mutate({ correctionId: correction.id, approved: decision === 'approve', note: note.trim() })
       }}>
         <div className="time-request-summary">
           <strong>{correction.employeeName} · {readableStatus(correction.kind)} · #{correction.id.slice(0, 8)}</strong>
-          <span>Original: {zonedTimestamp(correction.recordedAt)}</span>
-          <span>Requested: {correction.voided ? 'Void punch' : correction.replacementTime ? zonedTimestamp(correction.replacementTime) : 'No replacement time'}</span>
+          <span>Original: {formatReviewPunch(correction.recordedAt)}</span>
+          <span>Requested: {correction.voided ? 'Void punch' : correction.replacementTime ? formatReviewPunch(correction.replacementTime) : 'No replacement time'}</span>
           <small>{correction.reason}</small>
         </div>
         {canReview ? <>
@@ -455,11 +500,11 @@ function warningText(message: string) {
 
 function ManualTimeBasis({ zone }: { zone?: string | null }) {
   return isContinentalUsTimeZone(zone)
-    ? <p>Enter employee times in {continentalUsTimeZoneShortLabel(zone)} time ({zone}). Only completed time can be entered.</p>
+    ? <p>Enter both punches in the employee’s {continentalUsTimeZoneShortLabel(zone)} time. Site time is for reference only. Enter completed work only.</p>
     : <p role="alert">Refresh to verify the employee’s time zone before entering time.</p>
 }
 
-const patrolPostHelp = 'Choose the exact Site/Post where the employee worked. Use a general Patrol post only for a general patrol assignment.'
+const patrolPostHelp = 'Choose the site and post where the employee worked. Use a general patrol post only for a general patrol assignment.'
 
 function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: ManualTimeEntry; onClose: () => void; onSaved: () => Promise<unknown>; workspace: TimeOperationsWorkspace }) {
   const queryClient = useQueryClient()
@@ -564,10 +609,12 @@ function EmptyMessage({ icon: Icon, title }: { icon: typeof Clock3; title: strin
 function PunchCorrectionRequestRow({
   canReview,
   correction,
+  training,
   shift,
 }: {
   canReview: boolean
   correction: PendingCorrection
+  training: boolean
   shift?: TimeOperationsWorkspace['shifts'][number]
 }) {
   // Operations allows 367 days; payroll review allows only 46. A clock-out may be the next day.
@@ -578,12 +625,13 @@ function PunchCorrectionRequestRow({
     <article className="time-workflow-row" key={correction.id}>
       <div>
         <strong>{correction.employeeName}</strong>
-        <span>{correction.voided ? 'Void punch' : `Correct ${readableStatus(correction.kind)}`} · {zonedTimestamp(correction.recordedAt)} · #{correction.id.slice(0, 8)}</span>
+        <span>{correction.voided ? 'Void punch' : `Correct ${readableStatus(correction.kind)}`} · {formatReviewPunch(correction.recordedAt)} · #{correction.id.slice(0, 8)}</span>
         <small>{correction.reason} · Awaiting review</small>
       </div>
       {canReview ? (
         <Link className="time-button time-button--secondary" to={'/time/operations?' + new URLSearchParams({
           from: fromDate, through: throughDate, show: 'pending_correction', employee: correction.employeeId, request: correction.id,
+          ...(training ? { scope: 'training' } : {}),
         })}>Review</Link>
       ) : <TimeStatusBadge tone="warning">Awaiting review</TimeStatusBadge>}
     </article>
@@ -784,7 +832,7 @@ function CallOffMaintenanceDialog({ onClose, onSaved, report }: { onClose: () =>
   return <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow modal-dialog--call-off" description="Updates and cancellations are permission-checked and added to the permanent call-off audit history." onClose={onClose} title={`Maintain ${report.employeeName}'s call-off`}><form className="time-workflow-form" onSubmit={submit}><div className="time-request-summary"><strong>{report.location}</strong><span>{zonedTimestamp(report.startsAt, report.timeZone)} – {zonedTimestamp(report.endsAt, report.timeZone)}</span><small>Received by {report.receivedBy || 'authorized user'} · {zonedTimestamp(report.callReceivedAt, report.timeZone)}</small></div><div className="time-workflow-mode" role="group" aria-label="Maintenance action"><TimeButton onClick={() => setMode('update')} type="button" variant={mode === 'update' ? 'primary' : 'secondary'}>Update record</TimeButton><TimeButton onClick={() => setMode('cancel')} type="button" variant={mode === 'cancel' ? 'danger' : 'secondary'}>Cancel call-off</TimeButton></div>{mode === 'update' ? <><label><span>Call-off type</span><select defaultValue={report.callOffType} name="callOffType"><option value="sick">Sick</option><option value="other">Other</option></select></label><label><span>Reason</span><input defaultValue={report.reason} maxLength={200} name="reason" required /></label><label><span>Update notes</span><textarea maxLength={1000} name="notes" rows={3} /></label><label><span>Operational details</span><textarea defaultValue={report.operationalDetails ?? ''} maxLength={1000} name="operationalDetails" rows={3} /></label><label className="time-workflow-confirm"><input defaultChecked={report.replacementNeeded} name="replacementNeeded" type="checkbox" /><span>Replacement coverage is needed.</span></label></> : <label><span>Cancellation reason</span><textarea maxLength={1000} name="cancellationReason" required rows={4} /></label>}{mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}<div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Close</TimeButton><TimeButton type="submit" variant={mode === 'cancel' ? 'danger' : 'primary'}>{mode === 'cancel' ? 'Confirm cancellation' : 'Save call-off update'}</TimeButton></div></form></ModalDialog>
 }
 
-function RequestReviewDialog({ onClose, onSaved, request }: { onClose: () => void; onSaved: () => Promise<unknown>; request: TimeAdjustmentRequest }) {
+function RequestReviewDialog({ onClose, onSaved, request, training }: { onClose: () => void; onSaved: () => Promise<unknown>; request: TimeAdjustmentRequest; training: boolean }) {
   const [decision, setDecision] = useState<'under_review' | 'approved' | 'partially_approved' | 'rejected'>('under_review')
   const [confirmWarnings, setConfirmWarnings] = useState(false)
   const [decisionNote, setDecisionNote] = useState('')
@@ -796,9 +844,9 @@ function RequestReviewDialog({ onClose, onSaved, request }: { onClose: () => voi
     mutationFn: async (input: { id: string; status: typeof decision; decisionNote: string; confirmWarnings: boolean }) => {
       if (isMissingTimeRequest) {
         if (input.status === 'partially_approved') throw new Error('Missing-time requests must be approved, rejected, or left under review.')
-        return reviewMissingTimeRequest({ ...input, status: input.status })
+        return reviewMissingTimeRequest({ ...input, status: input.status, ...(training ? { training } : {}) })
       }
-      return reviewTimeAdjustmentRequest(input)
+      return reviewTimeAdjustmentRequest(training ? { ...input, training } : input)
     },
     onSuccess: async () => { await onSaved(); onClose() },
     onError: () => setConfirmWarnings(false),
@@ -814,7 +862,7 @@ function RequestReviewDialog({ onClose, onSaved, request }: { onClose: () => voi
     if (warningDisclosed(mutation.error?.message)) mutation.reset()
   }
   return (
-    <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" description="The original request and every decision remain in audit history." onClose={onClose} title={`Review ${request.employeeName}'s request`}>
+    <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" description={training ? 'Test account only. This decision does not affect official payroll.' : 'The original request and every decision remain in audit history.'} onClose={onClose} title={`Review ${request.employeeName}'s request`}>
       <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit}>
         <div className="time-request-summary">
           <strong>{readableStatus(request.issueType)} · {request.employeeWorkDate ?? request.workDate} · #{request.id.slice(0, 8)}</strong>
@@ -824,7 +872,7 @@ function RequestReviewDialog({ onClose, onSaved, request }: { onClose: () => voi
           {request.requestedLocation ? <span>{request.requestedLocation}</span> : null}
           <span>{request.reason}</span>
           <small>{request.requestedClockInAt ? `Requested in: ${zonedTimestamp(request.requestedClockInAt, requestTimeZone)}` : 'No clock-in requested'} · {request.requestedClockOutAt ? `Requested out: ${zonedTimestamp(request.requestedClockOutAt, requestTimeZone)}` : 'No clock-out requested'}</small>
-          {isMissingTimeRequest ? <small>{request.requestedUnpaidBreakMinutes > 0 ? `${request.requestedUnpaidBreakMinutes} unpaid break minutes` : 'No unpaid break reported'} · No payroll effect until approved</small> : null}
+          {isMissingTimeRequest ? <small>{request.requestedUnpaidBreakMinutes > 0 ? `${request.requestedUnpaidBreakMinutes} unpaid break minutes` : 'No unpaid break reported'} · {training ? 'No payroll effect for test accounts' : 'No payroll effect until approved'}</small> : null}
         </div>
         <label>
           <span>Decision</span>

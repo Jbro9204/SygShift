@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { possibleZonedLocalDateTimeInstants, toZonedLocalDateTimeInput } from '../data/timeOperations'
 import { formatOperationalDateTime } from '../lib/time'
+import { continentalUsTimeZoneLabel } from '../lib/usTimeZones'
 
 interface OccurrenceProps {
   label: string
@@ -53,7 +54,7 @@ export function ZonedTimeOccurrenceChoice({
         {index === 0 ? 'First occurrence' : 'Second occurrence'} — {new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone, timeZoneName: 'shortOffset' }).format(new Date(candidate))}
       </option>)}
     </select>
-    <small className="field-help" id={`${id}-help`}>This time occurs twice in {timeZone}. Choose the occurrence that actually happened; reading the clock alone cannot distinguish them.</small>
+    <small className="field-help" id={`${id}-help`}>This time occurs twice in {continentalUsTimeZoneLabel(timeZone)}. Choose the occurrence that actually happened; reading the clock alone cannot distinguish them.</small>
   </label>{sitePreview(selected)}</>
 }
 

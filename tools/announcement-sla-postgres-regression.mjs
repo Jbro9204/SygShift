@@ -57,6 +57,9 @@ const rehearsal = [
   readProjection('20260906172200_support_ticket_lifecycle_and_delivery', 'get_support_workspace('),
   transaction('20261224132955_operational_counts_and_ticket_deadlines'),
   read('supabase/tests/operations_counts_regression.sql'),
+  read('supabase/tests/employee_notice_readers_fixture.sql'),
+  transaction('20261225221500_employee_notice_projection'),
+  read('supabase/tests/employee_notice_projection.sql'),
   'rollback;',
 ].join('\n')
 assert.deepEqual(rehearsal.match(/^\s*(?:begin|commit|rollback);/gimu)?.map(s => s.trim()), ['begin;', 'rollback;'])

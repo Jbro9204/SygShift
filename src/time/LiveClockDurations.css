@@ -1,3 +1,11 @@
+.clock-break-policy {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .live-clock-duration {
   display: flex;
   flex-wrap: wrap;
@@ -24,9 +32,46 @@
   line-height: 1.45;
 }
 
-@media (max-width: 420px) {
-  .time-workspace-clock .time-workspace-clock__shift select {
-    font-size: 0.84rem;
-    padding-inline: 0.4rem;
-  }
+/* Keep the platform's accessible select, but wrap its selected value at any
+   width. Native closed selects truncate even when the option is essential. */
+.time-workspace-clock__shift .clock-shift-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.time-workspace-clock__shift .clock-shift-picker select {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 1rem;
+}
+
+.time-workspace-clock__shift .clock-shift-picker__display {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.92rem;
+  font-weight: 650;
+  line-height: 1.35;
+  text-transform: none;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.clock-shift-picker select:focus-visible + .clock-shift-picker__display {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.clock-shift-picker select:disabled + .clock-shift-picker__display {
+  opacity: 0.7;
 }

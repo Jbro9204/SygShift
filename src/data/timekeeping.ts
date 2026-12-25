@@ -1310,7 +1310,9 @@ export function selfClockInPlan(
   const resume = Boolean(target && target.shiftId === priorId)
   const previousSegment = resume && target && !isInsideClockInWindow(target, serverTimestamp) ? target : null
   const missing = offClock && (!choices.shifts.length || previousSegment !== null)
-  const upcoming = missing ? nextUpcomingClockInShift(eligibleShifts, serverTimestamp) : null
+  // A shift may still be resumable while the next shift is not yet open.
+  // Show that next shift as information only, never as a selectable target.
+  const upcoming = offClock ? nextUpcomingClockInShift(eligibleShifts, serverTimestamp) : null
   return { choices, target, resume, previousSegment, missing, upcoming }
 }
 
@@ -1520,13 +1522,14 @@ function normalizeTimekeepingReview(data: unknown): TimekeepingReview {
 export async function getPendingTimeEventCorrections(input: {
   fromDate: string
   throughDate: string
+  training?: boolean
 }): Promise<PendingCorrection[]> {
-  const { data, error } = await getSupabaseClient().rpc('get_pending_time_event_corrections', {
+  const { data, error } = await getSupabaseClient().rpc(input.training ? 'get_training_pending_time_event_corrections' : 'get_pending_time_event_corrections', {
     target_from_date: input.fromDate,
     target_through_date: input.throughDate,
   })
   if (error) throw new Error(error.message || 'Pending punch correction requests could not be loaded.')
-  return z.array(pendingCorrectionSchema).parse(data ?? [])
+  return z.array(pendingCorrectionSchema).parse(data)
 }
 
 export async function correctTimeRecordWorkType(input: {
@@ -1862,15 +1865,22 @@ export async function getTimeMaintenanceLocationOptions(): Promise<TimeMaintenan
 
 export async function reviewTimeEventCorrection(input: {
   correctionId: string
+  training?: boolean
   approved: boolean
   note: string | null
 }): Promise<z.infer<typeof correctionReviewResultSchema>> {
   const { data, error } = await getSupabaseClient().rpc('review_time_event_correction', {
+    ...(input.training ? { target_training: true } : {}),
     target_correction_id: input.correctionId,
     target_approved: input.approved,
     target_decision_note: input.note,
   })
-  if (error) throw new Error(error.message || 'The correction decision could not be recorded.')
+  if (error) {
+    if (input.approved && /^This punch already exists or overlaps other time\.(?: Refresh the timecard and correct the existing punch\.)?$/.test(error.message)) {
+      throw new Error('This punch already exists or overlaps other time. Review the punches immediately before and after it, including seconds. Do not retry the same change. If more than one punch is wrong, have an authorized time manager correct the entire shift in Team Attendance.')
+    }
+    throw new Error(error.message || 'The correction decision could not be recorded.')
+  }
   return correctionReviewResultSchema.parse(data)
 }
 

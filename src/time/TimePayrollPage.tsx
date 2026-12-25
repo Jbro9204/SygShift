@@ -43,7 +43,7 @@ import {
   type TimekeepingReviewRow,
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { dateKeyInTimeZone, formatOperationalDateTime } from '../lib/time'
+import { dateKeyInTimeZone, formatOperationalDateTime, formatReviewPunch } from '../lib/time'
 import { selectedReviewDates, shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from './timekeepingReviewRetry'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime, timeToolsDestination } from './timePermissions'
@@ -572,7 +572,7 @@ function PayrollExceptions({
           <article key={item.key}>
             <div className="payroll-exception-list__item-main">
               <strong>{item.correction.employeeName}</strong>
-              <span>{formatUsDateKey(item.correction.recordedAt.slice(0, 10))} | {item.correction.voided ? 'Void requested' : 'Time change requested'}</span>
+              <span>{formatReviewPunch(item.correction.recordedAt)} | {item.correction.voided ? 'Void requested' : 'Time change requested'}</span>
               <small>{item.correction.reason}</small>
             </div>
             <div className="payroll-exception-list__item-actions">
@@ -1488,7 +1488,7 @@ export function TimePayrollPage() {
             <div className="payroll-priority-list">
               {review.pendingCorrections.slice(0, 5).map((correction) => (
                 <article key={correction.id}>
-                  <div><strong>{correction.employeeName}</strong><span>Employee correction request · {formatUsDateKey(correction.recordedAt.slice(0, 10))}</span></div>
+                  <div><strong>{correction.employeeName}</strong><span>Employee correction request · {formatReviewPunch(correction.recordedAt)}</span></div>
                   <TimeStatusBadge tone="warning">Review</TimeStatusBadge>
                 </article>
               ))}
@@ -1748,8 +1748,8 @@ export function TimePayrollPage() {
             <div className="payroll-correction-modal__request">
               <TimeStatusBadge tone="warning">{selectedCorrection.voided ? 'Void requested' : 'Time change requested'}</TimeStatusBadge>
               <strong>{selectedCorrection.employeeName}</strong><small>Request #{selectedCorrection.id.slice(0, 8)}</small>
-              <span>Original: {formatOperationalDateTime(selectedCorrection.recordedAt, { includeTimeZoneName: true })}</span>
-              {selectedCorrection.replacementTime ? <span>Requested: {formatOperationalDateTime(selectedCorrection.replacementTime, { includeTimeZoneName: true })}</span> : null}
+              <span>Original: {formatReviewPunch(selectedCorrection.recordedAt)}</span>
+              {selectedCorrection.replacementTime ? <span>Requested: {formatReviewPunch(selectedCorrection.replacementTime)}</span> : null}
               <p>{selectedCorrection.reason}</p>
             </div>
             <label>

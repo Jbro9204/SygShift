@@ -36,7 +36,8 @@ describe('unified time correction workflow', () => {
 
   it('shows both request sources in Operations and preserves Team date context', () => {
     expect(operationsPage).toContain("getPendingTimeEventCorrections")
-    expect(operationsPage).toContain("['time-event-correction-queue', fromDate, throughDate]")
+    expect(operationsPage).toContain("['time-event-correction-queue', fromDate, throughDate, ...cacheScope]")
+    expect(operationsPage).toContain("const cacheScope = [training ? 'training' : 'team', sessionQuery.data?.employeeId]")
     expect(operationsPage).toContain('visibleEventCorrections')
     expect(teamPage).toContain('timeCorrectionReviewPath({ employeeId: row.employeeId, fromDate, throughDate })')
   })

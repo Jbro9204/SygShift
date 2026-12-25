@@ -311,11 +311,13 @@ describe('timekeeping validation', () => {
     expect(selfClockInPlan({ ...context, lastEvent: null }).target).toBeNull()
     expect(selfClockInPlan({ ...context, lastEvent: { ...lastEvent, shiftId: next.shiftId } }).target).toBeNull()
     expect(selfClockInPlan({ ...context, eligibleShifts: [prior, next, current] }, prior.shiftId)).toMatchObject({
-      target: current, missing: false, resume: false, previousSegment: null,
+      target: current, missing: false, resume: false, previousSegment: null, upcoming: next,
     })
     const ambiguous = { ...context, eligibleShifts: [current, { ...current, shiftId: 'other', siteName: 'Site 2' }] }
     expect(selfClockInPlan(ambiguous).target).toBeNull()
     expect(selfClockInPlan(ambiguous, 'other').target?.shiftId).toBe('other')
+    expect(selfClockInPlan({ ...ambiguous, eligibleShifts: [...ambiguous.eligibleShifts, next] }, 'next').target).toBeNull()
+    expect(selfClockInPlan({ ...context, lastEvent: { ...lastEvent, kind: 'clock_in' } }).upcoming).toBeNull()
     expect(selfClockInPlan({ ...ambiguous, lastEvent: { ...lastEvent, kind: 'break_start' } }, 'other').target).toBeNull()
     expect(selfClockInPlan({ ...context, serverTimestamp: 'invalid' }).target).toBeNull()
     expect(selfClockInPlan({ ...context, eligibleShifts: [

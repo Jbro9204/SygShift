@@ -25,6 +25,10 @@ const delay = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms))
 function eligibleShifts() {
   if (['missing', 'working', 'break'].includes(scenario)) return []
   if (scenario === 'distant') return [future]
+  if (scenario === 'active-upcoming') return [shift, {
+    ...shift, shiftId: secondId, assignmentId: secondId, siteName: 'Next site',
+    startsAt: '2026-09-07T02:00:00Z', endsAt: '2026-09-07T08:00:00Z',
+  }]
   if (scenario === 'ended' || scenario === 'resume-after-end') return [previous]
   if (scenario === 'prior-current') return [previous, current]
   if (scenario === 'multiple') return [shift, current]

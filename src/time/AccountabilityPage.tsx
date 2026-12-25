@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -39,7 +39,8 @@ import {
   type AccountabilityDisplayState,
 } from "./accountability";
 import { canViewAccountability } from "./timePermissions";
-import { addDays, dateKey, formatUsDateKey, minutesToHours } from "./timeRules";
+import { getPayrollPeriodContext } from "../data/timekeeping";
+import { dateKey, formatUsDateKey, minutesToHours } from "./timeRules";
 import {
   TimeAlertCard,
   TimeButton,
@@ -62,20 +63,10 @@ const allStates = [
 ] as const;
 type StateFilter = (typeof allStates)[number];
 
-function defaultRange() {
-  const today = new Date();
-  return {
-    fromDate: dateKey(addDays(today, -30)),
-    throughDate: dateKey(today),
-  };
-}
-
 export function AccountabilityPage() {
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const initialRange = useMemo(defaultRange, []);
-  const [fromDate, setFromDate] = useState(initialRange.fromDate);
-  const [throughDate, setThroughDate] = useState(initialRange.throughDate);
+  const [customRange, setCustomRange] = useState<{ fromDate: string; throughDate: string } | null>(null);
   const [employeeId, setEmployeeId] = useState("all");
   const [eventType, setEventType] = useState<"all" | AccountabilityEventType>(
     "all",
@@ -91,11 +82,18 @@ export function AccountabilityPage() {
     queryKey: ["session-context"],
   });
   const allowed = canViewAccountability(sessionQuery.data);
+  const periodQuery = useQuery({
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && allowed,
+    queryFn: getPayrollPeriodContext,
+    queryKey: ["my-time-payroll-period", sessionQuery.data?.employeeId],
+    retry: false,
+  });
+  const { fromDate, throughDate } = customRange ?? periodQuery.data ?? { fromDate: "", throughDate: "" };
   const reviewQueueAllowed = canAccessRoute("/time/review", sessionQuery.data);
   const workspaceQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && allowed,
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && allowed && Boolean(fromDate && throughDate),
     queryFn: () => getAccountabilityWorkspace({ fromDate, throughDate }),
-    queryKey: ["accountability-workspace", fromDate, throughDate],
+    queryKey: ["accountability-workspace", fromDate, throughDate, sessionQuery.data?.employeeId],
   });
 
   const workspace = workspaceQuery.data;
@@ -152,7 +150,7 @@ export function AccountabilityPage() {
     );
   }
 
-  if (sessionQuery.isPending || (allowed && workspaceQuery.isPending)) {
+  if (sessionQuery.isPending || (allowed && workspaceQuery.isPending && !periodQuery.isError)) {
     return (
       <main className="page page--sygshift-time">
         <DataStatePanel
@@ -194,9 +192,13 @@ export function AccountabilityPage() {
           tone="error"
         >
           <p>
-            {workspaceQuery.error?.message ??
+            {workspaceQuery.error?.message ?? periodQuery.error?.message ??
               "The accountability workspace did not load."}
           </p>
+          <TimeButton onClick={() => void (fromDate ? workspaceQuery : periodQuery).refetch()} variant="secondary">
+            Retry
+          </TimeButton>
+          {customRange && <TimeButton onClick={() => setCustomRange(null)} variant="secondary">Current pay period</TimeButton>}
         </DataStatePanel>
       </main>
     );
@@ -238,16 +240,19 @@ export function AccountabilityPage() {
         aria-label="Accountability date range"
       >
         <div>
-          <p className="eyebrow">Review range</p>
+          <p className="eyebrow">{customRange ? "Review range" : "Current pay period"}</p>
           <strong>
             {formatUsDateKey(fromDate)} – {formatUsDateKey(throughDate)}
           </strong>
+          {customRange && <TimeButton onClick={() => setCustomRange(null)} variant="secondary">Current pay period</TimeButton>}
         </div>
         <label>
           <span>From</span>
           <input
             max={throughDate}
-            onChange={(event) => setFromDate(event.target.value)}
+            onChange={(event) => {
+              if (event.target.value && event.target.value <= throughDate) setCustomRange({ fromDate: event.target.value, throughDate });
+            }}
             type="date"
             value={fromDate}
           />
@@ -256,7 +261,9 @@ export function AccountabilityPage() {
           <span>Through</span>
           <input
             min={fromDate}
-            onChange={(event) => setThroughDate(event.target.value)}
+            onChange={(event) => {
+              if (event.target.value && event.target.value >= fromDate) setCustomRange({ fromDate, throughDate: event.target.value });
+            }}
             type="date"
             value={throughDate}
           />

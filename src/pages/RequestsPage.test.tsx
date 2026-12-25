@@ -271,6 +271,24 @@ describe('Requests absence coverage workflow', () => {
     expect(selector).toHaveValue('assignment-mctester')
   })
 
+  it.each([['Approve & assign', 'Confirm approval'], ['Decline', 'Confirm decline']])('keeps the requested decision specific after %s', async (action, confirmation) => {
+    const center = requestCenter()
+    const { shift, employee, employee_id } = center.callOffs[0]
+    dataMocks.getRequestCenter.mockResolvedValue({
+      ...center, callOffs: [], shiftRequests: [{
+        id: '80000000-0000-4000-8000-000000000011', employee_id, status: 'pending', employee_note: null,
+        decision_note: null, created_at: '2026-09-14T17:00:00.000Z', shift, employee,
+      }],
+    })
+    renderPage('/time-off?tab=shift-requests')
+    fireEvent.click(await screen.findByRole('button', { name: action }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByRole('button', { name: confirmation })).toBeVisible()
+    expect(dialog.queryByRole('button', { name: 'Confirm decision' })).toBeNull()
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Fixture note' } })
+    expect(dialog.getByRole('button', { name: confirmation })).toBeVisible()
+  })
+
   it('keeps manager time-off work in a dedicated review and decision-history view', async () => {
     dataMocks.getRequestCenter.mockResolvedValue({
       ...requestCenter(),

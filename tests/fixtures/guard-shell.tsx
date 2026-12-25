@@ -70,7 +70,7 @@ createRoot(document.getElementById('root')!).render(
     <div className="app-shell app-shell--compact-navigation">
       <button className="mobile-menu-button" aria-label="Open navigation" type="button">☰</button>
       <div className="workspace">
-        <OperationalTimeHeader accountControls={accountControls} mobileAction={<SygSphereMobileLauncher employeeId={employeeId} />} />
+        <OperationalTimeHeader accountControls={accountControls} employeeTimeZone="America/New_York" serverTimestamp="2026-09-06T16:00:00Z" mobileAction={<SygSphereMobileLauncher employeeId={employeeId} />} />
         <main id="main-content">
           {isPeopleHandoff(path) ? <PeopleHandoff /> : path === '/time/my-time' || path === '/time/team' ? <TimeWorkspace /> : path === '/actions' ? <ActionCenterPage />
             : path === '/schedule' ? <SchedulePage /> : path === '/events' ? <EventsPage /> : <OverviewPage />}

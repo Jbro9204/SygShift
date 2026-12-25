@@ -159,7 +159,7 @@ export function ScheduledOvertimeForecastWorkspace({ canExport }: { canExport: b
     </section>
 
     <section className="operations-panel reports-results" aria-live="polite">
-      <div className="reports-section-heading"><div><p className="eyebrow">Projected overtime</p><h2>{visibleEmployees.length} employees shown</h2><p>Ordered by the greatest projected overtime first.</p></div><Link className="secondary-button reports-canonical-link" to="/schedule">Open Schedule</Link></div>
+      <div className="reports-section-heading"><div><p className="eyebrow">Projected overtime</p><h2>{visibleEmployees.length} employee{visibleEmployees.length === 1 ? '' : 's'} shown</h2><p>Ordered by the greatest projected overtime first.</p></div><Link className="secondary-button reports-canonical-link" to="/schedule">Open Schedule</Link></div>
       {!forecast.schedule ? <div className="report-empty">No draft or published schedule starts this week. Hours carried in from adjacent weeks are still included.</div> : null}
       {forecast.schedule && visibleEmployees.length === 0 ? <div className="report-empty">No projected overtime matches these filters.</div> : null}
       {visibleEmployees.length ? <div className="reports-result-list">{visibleEmployees.map((employee) => <article className="reports-result-card reports-overtime-result" key={employee.employeeId}>

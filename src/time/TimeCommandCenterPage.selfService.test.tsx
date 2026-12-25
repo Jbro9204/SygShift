@@ -115,7 +115,7 @@ function renderPage(page: 'command' | 'my-time') {
 function expectNoPrivilegedRequestOrPrompt() {
   expect(transport.rpc.mock.calls.every(([name]) => [
     'get_timekeeping_dashboard', 'get_payroll_period_context',
-    'get_my_timekeeping_review', 'get_missing_time_request_workspace',
+    'get_my_timekeeping_review', 'get_my_missing_time_request_workspace',
   ].includes(name))).toBe(true)
   expect(transport.rpc.mock.calls.map(([name]) => name)).not.toContain('get_timekeeping_review_v2')
   expect(prompts).toEqual([])
@@ -157,7 +157,7 @@ beforeEach(() => {
       ],
     }, error: null }
     if (name === 'get_my_timekeeping_review') return { data: reviewPayload(args.target_from_date, args.target_through_date), error: null }
-    if (name === 'get_missing_time_request_workspace') return { data: {
+    if (name === 'get_my_missing_time_request_workspace') return { data: {
       serverTimestamp: now, canReviewAdjustments: false, posts: [], requests: [],
     }, error: null }
     return { data: null, error: { code: '42501', message: 'MFA verification is required to load payroll review details.' } }

@@ -138,6 +138,13 @@ const rehearsal = [
     sourceFunction(root,'20261005123949_call_off_alert_lifecycle_retirement.sql','public.get_timekeeping_operations_workspace'),
     body('20261225160100_manual_entry_employee_time.sql'),
   ].join('\n')),
+  read(join(root,'supabase/tests/training_request_boundary.sql')).replace('-- Install scoped requests here.', () => [
+    sourceFunction(root,'20261224132602_isolate_training_activity.sql','private.payroll_account_scope'),
+    sourceFunction(root,'20260910060000_unify_time_correction_workflow.sql','public.get_pending_time_event_corrections'),
+    sourceFunction(root,'20260818123000_timekeeping_operations_integrity_hardening.sql','public.review_time_adjustment_request'),
+    sourceFunction(root,'20260910110000_time_segments_and_request_notifications.sql','private.create_workflow_notification'),
+    body('20261225221000_training_request_boundary.sql'),
+  ].join('\n')),
   'rollback;',
 ].join('\n')
 assert.deepEqual(boundaries(rehearsal), ['begin;', 'rollback;'])

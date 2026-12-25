@@ -22,19 +22,20 @@ describe('OperationalTimeHeader', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders only the signed-in user system time without analog or alternate-zone clocks', () => {
+  it('renders one employee-local clock with the date, not the browser clock', () => {
     mockSystemTimeZone('America/New_York')
     const view = render(
       <OperationalTimeHeader
         accountControls={<button type="button">My Account</button>}
-        fallbackTimeZone="America/Denver"
+        employeeTimeZone="America/Denver"
         serverTimestamp="2026-07-03T18:45:00.000Z"
       />,
     )
 
-    const region = screen.getByRole('region', { name: /Current device time: 2:45 PM EDT/ })
+    const region = screen.getByRole('region', { name: /Current employee time: 12:45 PM MDT/ })
     expect(region).not.toHaveAttribute('aria-live')
-    expect(screen.getByText('2:45 PM EDT')).toBeInTheDocument()
+    expect(screen.getByText('12:45 PM MDT')).toBeInTheDocument()
+    expect(screen.queryByText('2:45 PM EDT')).not.toBeInTheDocument()
     expect(screen.getByText('Friday, 07/03/2026')).toBeInTheDocument()
     expect(screen.queryByText('System time', { exact: true })).not.toBeInTheDocument()
     expect(screen.queryByText('Eastern · EDT')).not.toBeInTheDocument()
@@ -65,17 +66,32 @@ describe('OperationalTimeHeader', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('uses the system zone daylight-saving abbreviation for the synchronized instant', () => {
+  it('uses Mountain standard time in winter even when the browser is Eastern', () => {
     mockSystemTimeZone('America/New_York')
     render(
       <OperationalTimeHeader
         accountControls={null}
-        fallbackTimeZone="America/Denver"
+        employeeTimeZone="America/Denver"
         serverTimestamp="2026-01-15T18:45:00.000Z"
       />,
     )
 
-    expect(screen.getByText('1:45 PM EST')).toBeInTheDocument()
+    expect(screen.getByText('11:45 AM MST')).toBeInTheDocument()
+  })
+
+  it('follows the current employee through local midnight, visibility changes and profile switches', () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const props = { accountControls: null, serverTimestamp: '2026-12-26T05:45:00.000Z' }
+    const view = render(<OperationalTimeHeader {...props} employeeTimeZone="America/Denver" />)
+    mockSystemTimeZone('America/Chicago')
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    expect(screen.getByText('Friday, 12/25/2026')).toBeInTheDocument()
+    expect(screen.getByText('10:45 PM MST')).toBeInTheDocument()
+    view.rerender(<OperationalTimeHeader {...props} employeeTimeZone="America/New_York" />)
+    expect(screen.getByText('Saturday, 12/26/2026')).toBeInTheDocument()
+    expect(screen.getByText('12:45 AM EST')).toBeInTheDocument()
+    view.rerender(<OperationalTimeHeader {...props} employeeTimeZone="Not/A_Zone" />)
+    expect(screen.getByRole('region', { name: /Current device time: 11:45 PM CST/ })).toBeInTheDocument()
   })
 
   it('refreshes the device zone when the browser tab becomes visible again', () => {

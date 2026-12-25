@@ -159,7 +159,7 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
     </section>
 
     <section className="operations-panel reports-results" aria-live="polite">
-      <div className="reports-section-heading"><div><p className="eyebrow">Results</p><h2>{filteredEmployees.length} employees</h2><p>Legal names only. Statuses come from the same protected rules used by Licensing Center.</p></div><Link className="secondary-button reports-canonical-link" to="/licensing">Open Licensing Center</Link></div>
+      <div className="reports-section-heading"><div><p className="eyebrow">Results</p><h2>{filteredEmployees.length} employee{filteredEmployees.length === 1 ? '' : 's'}</h2><p>Legal names only. Statuses come from the same protected rules used by Licensing Center.</p></div><Link className="secondary-button reports-canonical-link" to="/licensing">Open Licensing Center</Link></div>
       {visibleEmployees.length === 0 ? <div className="report-empty">No employees match these licensing filters.</div> : <div className="reports-result-list">{visibleEmployees.map((employee) => {
         const license = guardLicenseCredential(employee)
         const status = guardLicenseStatus(employee)

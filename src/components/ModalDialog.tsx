@@ -25,7 +25,10 @@ export function ModalDialog({ busy = false, busyLabel = 'Saving changes...', chi
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!dialog) return
     dialog.showModal()
+    const initialFocus = document.activeElement
     const focusFrame = window.requestAnimationFrame(() => {
+      // A fast click, Tab or an overlapping dialog takes precedence over setup.
+      if (!dialog.open || document.activeElement !== initialFocus) return
       dialog.scrollTop = 0
       const initialControl = dialog.querySelector<HTMLElement>('[data-dialog-autofocus], [autofocus]')
       initialControl?.focus({ preventScroll: true })

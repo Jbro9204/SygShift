@@ -306,7 +306,7 @@ export async function workforceActivityPdf(
     })
     y -= filterLines.length * 9 + 4
     if (firstPage) {
-      const summaryText = `${summary.totalRows} records | ${summary.uniqueEmployees} employees | ${hours(summary.hourlyWorkedMinutes) ?? 0} hourly worked hr | ${summary.salaryConfirmedRows} salary confirmations | ${summary.needsReview} need review`
+      const summaryText = `${summary.totalRows} record${summary.totalRows === 1 ? '' : 's'} | ${summary.uniqueEmployees} employee${summary.uniqueEmployees === 1 ? '' : 's'} | ${hours(summary.hourlyWorkedMinutes) ?? 0} hourly worked hr | ${summary.salaryConfirmedRows} salary confirmations | ${summary.needsReview} need review`
       drawReportPdfText(state.page, summaryText, {
         color: reportPdfColors.ink, font: bold, maximumWidth: usableWidth, size: 7.4, x: margin, y,
       })

@@ -55,7 +55,7 @@ import { canUseOwnTimeClock, canViewOwnTime } from '../time/timePermissions'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from '../time/timeQuerySync'
 import { useEarlyClockInRestriction } from '../time/useEarlyClockInRestriction'
 import { ClockInAvailability } from '../time/ClockInAvailability'
-import { LiveClockDurations } from '../time/LiveClockDurations'
+import { BreakPolicyNotice, LiveClockDurations } from '../time/LiveClockDurations'
 import {
   boundedHomeItems,
   dateKeyInTimeZone,
@@ -431,6 +431,7 @@ function TimeStatusStrip({ activeShift, dashboard, receivedAt, displayTimeZone, 
           {plan && state === 'off_clock' && punchAllowed && !unavailable ? (
             <ClockInAvailability plan={plan} timeZone={displayTimeZone} refused={Boolean(error)} />
           ) : null}
+          {dashboard && !unavailable && state !== 'off_clock' && punchAllowed && <BreakPolicyNotice id="home-break-policy" onBreak={state === 'on_break'} />}
           {dashboard && !unavailable && state !== 'off_clock' && <LiveClockDurations dashboard={dashboard} receivedAt={receivedAt} />}
         </div>
       </div>
@@ -438,12 +439,12 @@ function TimeStatusStrip({ activeShift, dashboard, receivedAt, displayTimeZone, 
         {punchAllowed && timeAction.requiresTimePage ? (
           <Link className="primary-action" to="/time/my-time"><Timer aria-hidden="true" size={18} />{timeAction.label}</Link>
         ) : punchAllowed ? (
-          <button className={timeAction.kind === 'clock_out' ? 'danger-button urgent-action-button urgent-action-button--compact' : 'primary-action'} disabled={pending || unavailable || (timeAction.kind === 'clock_in' && !plan?.target)} onClick={() => onPunch(timeAction.kind)} type="button">
+          <button aria-describedby={!unavailable && timeAction.kind === 'break_end' ? 'home-break-policy' : undefined} className={timeAction.kind === 'clock_out' ? 'danger-button urgent-action-button urgent-action-button--compact' : 'primary-action'} disabled={pending || unavailable || (timeAction.kind === 'clock_in' && !plan?.target)} onClick={() => onPunch(timeAction.kind)} type="button">
             <Timer aria-hidden="true" size={18} />{pending ? 'Saving...' : timeAction.label}
           </button>
         ) : null}
         {state === 'working' && punchAllowed ? (
-          <button className="secondary-button" disabled={pending || unavailable} onClick={() => onPunch('break_start')} type="button"><Coffee aria-hidden="true" size={18} />Start break</button>
+          <button aria-describedby={!unavailable ? 'home-break-policy' : undefined} className="secondary-button" disabled={pending || unavailable} onClick={() => onPunch('break_start')} type="button"><Coffee aria-hidden="true" size={18} />Start break</button>
         ) : null}
         {unavailable && error ? <button className="secondary-button" onClick={onRetry} type="button">Retry clock status</button> : null}
         {scheduleAllowed ? <Link className="secondary-button" to="/schedule"><CalendarDays aria-hidden="true" size={18} />Schedule</Link> : null}

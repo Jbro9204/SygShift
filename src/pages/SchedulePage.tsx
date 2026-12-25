@@ -669,8 +669,20 @@ function findMatchingDraftShift(draft: { shifts: ScheduleShift[] }, sourceShift:
     )
 }
 
+function ShiftTimeBasis({ shift, siteZones }: { shift: ScheduleShift; siteZones?: ReadonlyMap<string, string> }) {
+  const siteId = shift.post?.site.id ?? shift.event?.site?.id
+  const siteZone = siteId ? siteZones?.get(siteId) : null
+  return <small className="shift-card__time-basis">
+    {scheduleTimeBasisLabel(shift.time_zone_source, shift.time_zone)}
+    {siteZone && siteZone !== shift.time_zone && <>
+      <br />Site local: {formatPersonalShiftRange(shift.starts_at, shift.ends_at, siteZone, siteZone)}
+    </>}
+  </small>
+}
+
 function ShiftCard({
   canResolveVacancy,
+  siteZones,
   shift,
   canEdit,
   canResolve,
@@ -682,6 +694,7 @@ function ShiftCard({
   compact = false,
   selected = false,
 }: {
+  siteZones?: ReadonlyMap<string, string>
   shift: ScheduleShift
   canEdit: boolean
   canResolve: boolean
@@ -730,6 +743,7 @@ function ShiftCard({
         {shift.coverage?.marker === 'call_off' ? <span className="shift-tag shift-tag--call-off">CALL OFF</span> : null}
         {shift.coverage?.marker === 'coverage' ? <span className="shift-tag shift-tag--coverage">COVERAGE</span> : null}
       </div>
+      <ShiftTimeBasis shift={shift} siteZones={siteZones} />
       <span className="shift-card__title">{title}</span>
       {compact && location ? <small className="shift-card__location">{location}</small> : null}
       <div className="shift-card__people">
@@ -2022,6 +2036,7 @@ function mobileScheduleRowLabel(row: { id: string, name: string, code?: string |
 
 function EmployeeWeekDialog({
   canEditSchedule,
+  siteZones,
   employeeName,
   isDraft,
   isSaving,
@@ -2034,6 +2049,7 @@ function EmployeeWeekDialog({
   weekStart,
   workDays,
 }: {
+  siteZones: ReadonlyMap<string, string>
   canEditSchedule: boolean
   employeeName: string
   isDraft: boolean
@@ -2144,6 +2160,7 @@ function EmployeeWeekDialog({
                       >
                         <div className="employee-week-shift__main">
                           <strong>{shiftTimeRange(shift)}</strong>
+                          <ShiftTimeBasis shift={shift} siteZones={siteZones} />
                           <span>{location}</span>
                           <small>{postOrEvent}</small>
                         </div>
@@ -2685,6 +2702,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const scheduleActions = useQuery({
     enabled: isSupabaseConfigured && selectionReady && canReviewOwnSchedule,
     queryKey: ['employee-action-center', 'schedule', readScope],
+    refetchOnWindowFocus: 'always',
+    refetchOnReconnect: 'always',
     queryFn: async () => (await getEmployeeActionCenter()).schedules
       .filter(item => item.status === 'pending' || item.status === 'viewed')
       .map(({ id, weekStartsOn, scheduleRevision, status }) => ({ id, weekStartsOn, scheduleRevision, status })),
@@ -2719,6 +2738,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     }
     return [...sites.values()].sort((left, right) => left.name.localeCompare(right.name))
   }, [builderOptionsQuery.data?.posts])
+  const siteZones = useMemo(() => new Map(availableSites.map(site => [site.id, site.time_zone])), [availableSites])
   const selectedPost = builderOptionsQuery.data?.posts.find((post) => post.id === openShiftForm.postId)
   const selectedEventSite = availableSites.find((site) => site.id === openShiftForm.eventSiteId)
   const selectedSiteSupportsPayrollCategories = openShiftForm.mode === 'post'
@@ -4307,6 +4327,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               <label>
                 Shift type
                 <select
+                  data-dialog-autofocus
                   onChange={(event) => updateOpenShiftForm({
                     mode: event.target.value as OpenShiftFormState['mode'],
                     dispatchMode: 'primary_shift',
@@ -4960,6 +4981,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     <article className="scheduler-day-modal__shift" key={shift.id}>
                       <div>
                         <strong>{shiftTimeRange(shift)}</strong>
+                        <ShiftTimeBasis shift={shift} siteZones={siteZones} />
                         <span>{shift.post?.site.name ?? shift.event?.location_name ?? shift.event?.site?.name ?? 'Location not set'}</span>
                         <small>{shiftPostLabel(shift)}</small>
                       </div>
@@ -5023,6 +5045,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       {canEditScheduler && employeeWeekOpen && selectedEmployeeWeekRow ? (
         <EmployeeWeekDialog
           canEditSchedule={canEditScheduler}
+          siteZones={siteZones}
           employeeName={selectedEmployeeWeekRow.name}
           isDraft={scheduleQuery.data?.status === 'draft'}
           isSaving={updateDraftShiftMutation.isPending || ensureDraftMutation.isPending}
@@ -5121,7 +5144,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       {scheduleQuery.data && canViewTeamSchedule && (!isSchedulerHome || workspace.summary) ? (
         <section className="schedule-admin-summary" aria-label={scheduleQuery.data.status === 'draft' ? 'Draft schedule summary' : 'Published schedule summary'}>
           <article><span>{scheduleQuery.data.status === 'draft' ? 'Draft shifts' : 'Published shifts'}</span><strong>{scheduleSummary.shifts}</strong><small>Revision {scheduleQuery.data.revision}</small></article>
-          <article><span>Assigned slots</span><strong>{scheduleSummary.assigned}</strong><small>{scheduleSummary.employees} employees on schedule</small></article>
+          <article><span>Assigned slots</span><strong>{scheduleSummary.assigned}</strong><small>{scheduleSummary.employees} employee{scheduleSummary.employees === 1 ? '' : 's'} on schedule</small></article>
           <article className={scheduleSummary.open ? 'import-metric--attention' : ''}>
             <span>{isSchedulerHome ? 'Open slots · full week' : 'Open slots'}</span><strong>{scheduleSummary.open}</strong>
             <small>{isSchedulerHome ? `${scheduleSummary.remaining} today onward · ${scheduleSummary.open - scheduleSummary.remaining} on earlier days` : 'Unfilled positions on the published schedule'}</small>
@@ -5274,7 +5297,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                 <details>
                   <summary>
                     <strong>Week review · all sites</strong>
-                    <span>{hourLabel(weeklyOvertime.reduce((sum, row) => sum + row.overtimeMinutes, 0))} OT · {weeklyOvertime.length} employees</span>
+                    <span>{hourLabel(weeklyOvertime.reduce((sum, row) => sum + row.overtimeMinutes, 0))} OT · {weeklyOvertime.length} employee{weeklyOvertime.length === 1 ? '' : 's'}</span>
                     <span>{weeklyNear.length} approaching or at 40h</span>
                     <span>{openingLabel(scheduleSummary.open, scheduleSummary.remaining)}</span>
                     <span>{blockedAssignments} blocked · {checkAssignments} to check · {weeklyIssues.length - blockedAssignments - checkAssignments} documented only</span>
@@ -5434,6 +5457,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                                 <div className="scheduler-coverage-cell" key={dayKey} role="cell">
                                   {shifts.map((shift) => (
                                     <ShiftCard
+                                      siteZones={siteZones}
                                       canEdit={canEditScheduler && !isHistoricalSchedulerWeek}
                                       canResolve={canEditScheduler && !isHistoricalSchedulerWeek}
                                       canResolveVacancy={canInitiateVacancyPatrolRecovery && !isHistoricalSchedulerWeek && vacancyPatrolRecoveryEligible(scheduleQuery.data?.status, shift, scheduleServerTimeQuery.data?.serverTime)}
@@ -5530,6 +5554,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   <div className="scheduler-day-column__cards">
                     {bucket.shifts.length ? bucket.shifts.map((shift) => (
                       <ShiftCard
+                        siteZones={siteZones}
                         canEdit={canEditScheduler && !isHistoricalSchedulerWeek}
                         canResolve={canEditScheduler && !isHistoricalSchedulerWeek}
                         canResolveVacancy={canInitiateVacancyPatrolRecovery && !isHistoricalSchedulerWeek && vacancyPatrolRecoveryEligible(scheduleQuery.data?.status, shift, scheduleServerTimeQuery.data?.serverTime)}

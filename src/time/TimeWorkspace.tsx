@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BriefcaseBusiness,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Clock3,
   Coffee,
@@ -35,11 +36,11 @@ import {
 import { isSupabaseConfigured } from '../lib/supabase'
 import { compactShiftOption, shiftLabel } from './liveClock'
 import { formatDualTimeRange, formatOperationalDate } from '../lib/time'
-import { LiveClockDurations } from './LiveClockDurations'
+import { BreakPolicyNotice, LiveClockDurations } from './LiveClockDurations'
 import { continentalUsTimeZoneShortLabel } from '../lib/usTimeZones'
 import { applyTimeEventToCachedDashboards, refreshTimekeepingQueriesAfterPunch } from './timeQuerySync'
 import { useEarlyClockInRestriction } from './useEarlyClockInRestriction'
-import { ClockInAvailability } from './ClockInAvailability'
+import { ClockInAvailability, UpcomingShiftNotice } from './ClockInAvailability'
 import {
   canUseOwnTimeClock,
   canViewOwnTime,
@@ -177,21 +178,31 @@ function StandardTimeWorkspace() {
             {state === 'off_clock' && plan && !plan.missing && employeeTimeZone ? (
               <label className="time-workspace-clock__shift">
                 <span>Clock into</span>
-                <select
-                  aria-label="Shift for clock in"
-                  title={plan.target ? shiftDetails(plan.target, employeeTimeZone) : 'Choose shift'}
-                  disabled={punchMutation.isPending}
-                  onChange={(event) => setSelectedShiftId(event.target.value || null)}
-                  value={plan.target?.shiftId ?? ''}
-                >
-                  {plan.choices.shifts.length > 1 ? <option value="">Choose shift</option> : null}
-                  {plan.choices.shifts.map((shift) => (
-                    <option key={shift.assignmentId} value={shift.shiftId} title={shiftDetails(shift, employeeTimeZone)}>
-                      {compactShiftOption(shift, employeeTimeZone)}
-                    </option>
-                  ))}
-                </select>
+                <span className="clock-shift-picker">
+                  <select
+                    aria-label="Shift for clock in"
+                    title={plan.target ? shiftDetails(plan.target, employeeTimeZone) : 'Choose shift'}
+                    disabled={punchMutation.isPending}
+                    onChange={(event) => setSelectedShiftId(event.target.value || null)}
+                    value={plan.target?.shiftId ?? ''}
+                  >
+                    {plan.choices.shifts.length > 1 ? <option value="">Choose shift</option> : null}
+                    {plan.choices.shifts.map((shift) => (
+                      <option key={shift.assignmentId} value={shift.shiftId} title={shiftDetails(shift, employeeTimeZone)}>
+                        {compactShiftOption(shift, employeeTimeZone)}
+                      </option>
+                    ))}
+                    {plan.upcoming && <option disabled value="upcoming">
+                      Too early · {compactShiftOption(plan.upcoming, employeeTimeZone)}
+                    </option>}
+                  </select>
+                  <span className="clock-shift-picker__display" aria-hidden="true">
+                    {plan.target ? compactShiftOption(plan.target, employeeTimeZone) : 'Choose shift'}
+                    <ChevronDown size={18} />
+                  </span>
+                </span>
                 {plan.target && <small className="clock-shift-details">{shiftDetails(plan.target, employeeTimeZone)}</small>}
+                {plan.upcoming && <UpcomingShiftNotice shift={plan.upcoming} timeZone={employeeTimeZone} />}
               </label>
             ) : plan?.missing && employeeTimeZone && punchAllowed && !dashboardQuery.isError ? (
               <ClockInAvailability plan={plan} timeZone={employeeTimeZone} />
@@ -201,6 +212,7 @@ function StandardTimeWorkspace() {
             <div className="time-workspace-clock__actions">
               {nextKinds.map((kind) => (
                 <TimeButton
+                  aria-describedby={punchAllowed && !dashboardQuery.isError && (kind === 'break_start' || kind === 'break_end') ? 'workspace-break-policy' : undefined}
                   disabled={!punchAllowed || !dashboard || dashboardQuery.isError || (kind === 'clock_in' && !plan?.target)}
                   key={kind}
                   loading={punchMutation.isPending}
@@ -211,6 +223,7 @@ function StandardTimeWorkspace() {
                 </TimeButton>
               ))}
             </div>
+            {dashboard && !dashboardQuery.isError && state !== 'off_clock' && punchAllowed && <BreakPolicyNotice id="workspace-break-policy" onBreak={state === 'on_break'} />}
             {dashboard && !dashboardQuery.isError && state !== 'off_clock' && <LiveClockDurations dashboard={dashboard} receivedAt={dashboardQuery.dataUpdatedAt} />}
           </section>
         ) : null}

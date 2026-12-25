@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { CalendarDays } from 'lucide-react'
 import { formatOperationalDate, formatTimeZoneClock } from '../lib/time'
 import { browserSystemTimeZone } from '../lib/systemTimeZone'
+import { isContinentalUsTimeZone } from '../lib/usTimeZones'
 
 type ClockAnchor = {
   clientTime: number
@@ -24,17 +25,19 @@ function timeFromAnchor(anchor: ClockAnchor): Date {
 export function OperationalTimeHeader({
   accountControls,
   mobileAction,
-  fallbackTimeZone,
+  employeeTimeZone,
   serverTimestamp,
 }: {
   accountControls: ReactNode
   mobileAction?: ReactNode
-  fallbackTimeZone?: string | null
+  employeeTimeZone?: string | null
   serverTimestamp?: string | null
 }) {
   const anchorRef = useRef(clockAnchor(serverTimestamp))
   const [now, setNow] = useState(() => timeFromAnchor(anchorRef.current))
-  const [displayTimeZone, setDisplayTimeZone] = useState(() => browserSystemTimeZone(fallbackTimeZone))
+  const [deviceTimeZone, setDeviceTimeZone] = useState(() => browserSystemTimeZone())
+  const hasEmployeeZone = isContinentalUsTimeZone(employeeTimeZone)
+  const displayTimeZone = hasEmployeeZone ? employeeTimeZone : deviceTimeZone
   const display = formatTimeZoneClock(now, displayTimeZone)
 
   useEffect(() => {
@@ -43,15 +46,11 @@ export function OperationalTimeHeader({
   }, [serverTimestamp])
 
   useEffect(() => {
-    setDisplayTimeZone(browserSystemTimeZone(fallbackTimeZone))
-  }, [fallbackTimeZone])
-
-  useEffect(() => {
     const updateClock = () => setNow(timeFromAnchor(anchorRef.current))
     const interval = window.setInterval(updateClock, 1_000)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        setDisplayTimeZone(browserSystemTimeZone(fallbackTimeZone))
+        setDeviceTimeZone(browserSystemTimeZone())
         updateClock()
       }
     }
@@ -61,7 +60,7 @@ export function OperationalTimeHeader({
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [fallbackTimeZone])
+  }, [])
 
   return (
     <header className="topbar">
@@ -70,7 +69,7 @@ export function OperationalTimeHeader({
         <span>{formatOperationalDate(now, displayTimeZone)}</span>
       </div>
       <section
-        aria-label={`Current device time: ${display.civilianTime} ${display.abbreviation}, ${display.accessibleDate}`}
+        aria-label={`${hasEmployeeZone ? 'Current employee time' : 'Current device time'}: ${display.civilianTime} ${display.abbreviation}, ${display.accessibleDate}`}
         className="user-system-time"
       >
         <strong className="user-system-time__time">{display.civilianTime} {display.abbreviation}</strong>

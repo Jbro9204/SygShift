@@ -24,6 +24,14 @@ function documentNavigation(url: string, method: 'GET' | 'HEAD' = 'GET') {
 }
 
 describe('canonical production host redirect', () => {
+  it.each(['GET', 'HEAD'] as const)('hands off Fire Watch %s to the authenticated register without forwarding parameters', async method => {
+    const runtime = environment()
+    const response = await worker.fetch(documentNavigation('https://app.sygilant.us/fire-watch?return=https://example.invalid', method), runtime)
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe('https://sygilant.us/fire-watch')
+    expect(runtime.ASSETS.fetch).not.toHaveBeenCalled()
+  })
+
   it('runs application navigations through the Worker before the SPA asset fallback', () => {
     const configuration = JSON.parse(readFileSync('wrangler.jsonc', 'utf8')) as {
       assets?: { run_worker_first?: string[] }

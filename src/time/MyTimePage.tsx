@@ -155,8 +155,8 @@ export function MyTimePage() {
   })
   const missingTimeWorkspaceQuery = useQuery({
     enabled: isSupabaseConfigured && ownTimeAllowed && periodQuery.isSuccess,
-    queryFn: () => getMissingTimeRequestWorkspace(missingTimeHistoryFromDate, payrollPeriod.throughDate),
-    queryKey: ['my-missing-time-workspace', missingTimeHistoryFromDate, payrollPeriod.throughDate],
+    queryFn: () => getMissingTimeRequestWorkspace(missingTimeHistoryFromDate, payrollPeriod.throughDate, 'self'),
+    queryKey: ['my-missing-time-workspace', activeSelectionOwnerId, missingTimeHistoryFromDate, payrollPeriod.throughDate],
   })
 
   useEffect(() => {
@@ -453,6 +453,7 @@ export function MyTimePage() {
       ) : null}
       {correctionEvent ? (
         <TimeCorrectionRequestModal
+          events={dashboard.recentEvents}
           employeeTimeZone={dashboard.employee.timeZone}
           event={correctionEvent}
           onClose={() => setCorrectionEvent(null)}
@@ -1027,7 +1028,10 @@ function findCorrectionEventForRow(row: TimekeepingReviewRow, events: Timekeepin
     ?? null
 }
 
+import { correctionConflict } from '../lib/correctionConflict'
+
 function TimeCorrectionRequestModal({
+  events,
   employeeTimeZone,
   event,
   onClose,
@@ -1036,6 +1040,7 @@ function TimeCorrectionRequestModal({
 }: {
   employeeTimeZone: string
   event: TimekeepingEvent
+  events: TimekeepingEvent[]
   onClose: () => void
   onSubmit: (input: { timeEventId: string; replacementTime: string | null; voided: boolean; reason: string }) => void
   pending: boolean
@@ -1064,6 +1069,11 @@ function TimeCorrectionRequestModal({
         setConversionError(error instanceof Error ? error.message : 'Enter a valid date and time for your time zone.')
         return
       }
+    }
+    const conflict = mode === 'change_time' && replacementTime && correctionConflict(event, events, replacementTime, employeeTimeZone)
+    if (conflict) {
+      setConversionError(conflict)
+      return
     }
     setConversionError(null)
     onSubmit({

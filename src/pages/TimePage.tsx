@@ -82,7 +82,7 @@ import {
 import { getSessionContext } from '../data/auth'
 import { zonedLocalDateTimeToUtc } from '../data/timeOperations'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatDualTime, formatOperationalDateTime, OPERATIONAL_TIME_ZONE, operationalToday } from '../lib/time'
+import { formatDualTime, formatOperationalDateTime, formatReviewPunch, OPERATIONAL_TIME_ZONE, operationalToday } from '../lib/time'
 import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { TimeCommandCenterPage } from '../time/TimeCommandCenterPage'
 import { ZonedTimeOccurrenceChoice } from '../time/ZonedDateTimeField'
@@ -2231,8 +2231,8 @@ function CorrectionReviewCard({
         <span className="payroll-status payroll-status--hold">{correction.voided ? 'Void requested' : 'Time change requested'}</span>
         <h3>{correction.employeeName}</h3><small>Request #{correction.id.slice(0, 8)}</small>
         <p>
-          {eventLabels[correction.kind]} at {formatTime(correction.recordedAt)}
-          {correction.replacementTime ? ` → ${formatTime(correction.replacementTime)}` : ''}
+          {eventLabels[correction.kind]} at {formatReviewPunch(correction.recordedAt)}
+          {correction.replacementTime ? ` → ${formatReviewPunch(correction.replacementTime)}` : ''}
         </p>
         <blockquote>{correction.reason}</blockquote>
       </div>

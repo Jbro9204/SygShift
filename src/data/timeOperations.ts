@@ -274,12 +274,18 @@ async function rpc<T>(name: string, parameters: Record<string, unknown>, schema:
   return schema.parse(data)
 }
 
-export async function getTimekeepingOperationsWorkspace(fromDate: string, throughDate: string): Promise<TimeOperationsWorkspace> {
+export async function getTimekeepingOperationsWorkspace(fromDate: string, throughDate: string, training = false): Promise<TimeOperationsWorkspace> {
+  if (training) return rpc('get_training_timekeeping_operations_workspace', {
+    target_from_date: fromDate, target_through_date: throughDate,
+  }, workspaceSchema.extend({ scope: z.literal('training'), canReviewAdjustments: z.literal(true) }))
   return rpc('get_timekeeping_operations_workspace', { target_from_date: fromDate, target_through_date: throughDate }, workspaceSchema)
 }
 
-export async function getMissingTimeRequestWorkspace(fromDate: string, throughDate: string): Promise<MissingTimeRequestWorkspace> {
-  return rpc('get_missing_time_request_workspace', {
+export async function getMissingTimeRequestWorkspace(fromDate: string, throughDate: string, scope: 'team' | 'training' | 'self' = 'team'): Promise<MissingTimeRequestWorkspace> {
+  if (scope === 'training') return rpc('get_training_missing_time_request_workspace', {
+    target_from_date: fromDate, target_through_date: throughDate,
+  }, missingTimeRequestWorkspaceSchema.extend({ scope: z.literal('training'), canReviewAdjustments: z.literal(true) }).required({ punchDecisions: true }))
+  return rpc(scope === 'self' ? 'get_my_missing_time_request_workspace' : 'get_missing_time_request_workspace', {
     target_from_date: fromDate,
     target_through_date: throughDate,
   }, missingTimeRequestWorkspaceSchema)
@@ -397,11 +403,13 @@ export async function voidManualTimeEntry(input: { entry: ManualTimeEntry; reaso
 
 export async function reviewTimeAdjustmentRequest(input: {
   id: string
+  training?: boolean
   status: 'under_review' | 'approved' | 'partially_approved' | 'rejected'
   decisionNote: string
   confirmWarnings?: boolean
 }) {
   return rpc('review_time_adjustment_request', {
+    ...(input.training ? { target_training: true } : {}),
     target_request_id: input.id,
     target_decision: input.status,
     target_decision_note: input.decisionNote,
@@ -411,11 +419,13 @@ export async function reviewTimeAdjustmentRequest(input: {
 
 export async function reviewMissingTimeRequest(input: {
   id: string
+  training?: boolean
   status: 'under_review' | 'approved' | 'rejected'
   decisionNote: string
   confirmWarnings?: boolean
 }) {
   return rpc('review_missing_time_request', {
+    ...(input.training ? { target_training: true } : {}),
     target_request_id: input.id,
     target_decision: input.status,
     target_decision_note: input.decisionNote,

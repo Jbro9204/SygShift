@@ -1642,7 +1642,7 @@ export function AppShell() {
               </button>
             </div>
           ) : null}
-          fallbackTimeZone={sessionContext?.timeZone}
+          employeeTimeZone={sessionContext?.timeZone}
           serverTimestamp={maintenanceStatusQuery.data?.serverTime}
         />
 

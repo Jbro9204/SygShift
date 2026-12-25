@@ -20,9 +20,19 @@ export function eventDateDisplayText(text: string): string {
   )
 }
 
+// A sentence with two contact addresses cannot be repaired by replacing each
+// address with a support link. Keep unrelated notices and authored history intact.
+function publicNotice(text: string): string {
+  if (/we are migrating to a new application/i.test(text) && /there should ha[vd]e? been an email from/i.test(text) && text.includes('@')) {
+    return 'We are moving to SygShift. Sign in using your welcome email. If it is missing, open Profile → Requests Center and ask for sign-in help.'
+  }
+  return text.replace(/(?<![A-Z0-9.!#$%&'*+/=?^_{}|~-])(?:mailto:)?[A-Z0-9.!#$%&'*+=?^_{}|~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, 'Requests Center')
+    .replace(/\bsygtasks\b/gi, 'SygTasks')
+}
+
 // Render the current site on legacy notices without editing the signed-off text or its audit record.
 export function announcementDisplayText(text: string): string {
-  return clarifyOuterwear(eventDateDisplayText(text)).replace(
+  return publicNotice(clarifyOuterwear(eventDateDisplayText(text))).replace(
     /(^|[\s("'<>])https:\/\/sygshift\.sygilant\.workers\.dev(?=$|[\s/?#)"'<>]|[.,;!](?:\s|$))/gi,
     '$1https://app.sygilant.us',
   )

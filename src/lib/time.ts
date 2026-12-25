@@ -86,6 +86,13 @@ export function formatTimeZoneClock(value: Date | string, timeZone: string): Tim
   }
 }
 
+// Two punches can share a minute without representing the same instant.
+export function formatReviewPunch(value: string, timeZone = OPERATIONAL_TIME_ZONE): string {
+  const { date, hour24, minute, second, abbreviation } = formatTimeZoneClock(value, timeZone)
+  const tail = `${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}`
+  return `${date}, ${hour24 % 12 || 12}:${tail} ${hour24 >= 12 ? 'PM' : 'AM'} (${String(hour24).padStart(2, '0')}:${tail}) ${abbreviation}`
+}
+
 export function formatCompactDualTime(
   value: Date | string,
   timeZone = OPERATIONAL_TIME_ZONE,

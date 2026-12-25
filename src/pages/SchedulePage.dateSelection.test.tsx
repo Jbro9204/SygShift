@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -135,6 +135,24 @@ describe('Schedule date retention', () => {
     render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/schedule']}><SchedulePage /></MemoryRouter></QueryClientProvider>)
     expect(await screen.findByRole('region', { name: 'Schedule acknowledgment' })).toHaveTextContent('Revision 29')
     expect(screen.getByRole('link', { name: 'Review in Actions' })).toHaveAttribute('href', status === 'viewed' ? '/actions?tab=in_progress' : '/actions')
+  })
+
+  it('replaces a superseded acknowledgment after republish and clears it once acknowledged', async () => {
+    mocks.sessionPermissions = ['schedule.self.view', 'actions.self.view']
+    const client = createQueryClient()
+    const first = { id: 'first', weekStartsOn: '2026-10-11', scheduleRevision: 29, status: 'pending' }
+    const next = { ...first, id: 'next', scheduleRevision: 30 }
+    mocks.getEmployeeActionCenter.mockResolvedValue({ schedules: [first] })
+    render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/schedule']}><SchedulePage /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByRole('region', { name: 'Schedule acknowledgment' })).toHaveTextContent('Revision 29')
+    const refresh = () => client.invalidateQueries({ queryKey: ['employee-action-center', 'schedule'] })
+    mocks.getEmployeeActionCenter.mockResolvedValue({ schedules: [{ ...first, status: 'superseded' }, next] })
+    await act(refresh)
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Schedule acknowledgment' })).toHaveTextContent('Revision 30'))
+    expect(screen.getByRole('region', { name: 'Schedule acknowledgment' })).not.toHaveTextContent('Revision 29')
+    mocks.getEmployeeActionCenter.mockResolvedValue({ schedules: [{ ...next, status: 'acknowledged' }] })
+    await act(refresh)
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Schedule acknowledgment' })).toBeNull())
   })
 
   it('shows McTester’s published card in employee time with the recorded shift date alongside', async () => {

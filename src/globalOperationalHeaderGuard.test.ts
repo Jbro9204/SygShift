@@ -17,7 +17,7 @@ describe('global operational time header guardrails', () => {
   it('extends the single authenticated shell and preserves its account and alert systems', () => {
     expect(shell).toContain('<OperationalTimeHeader')
     expect(shell).toContain('serverTimestamp={maintenanceStatusQuery.data?.serverTime}')
-    expect(shell).toContain('fallbackTimeZone={sessionContext?.timeZone}')
+    expect(shell).toContain('employeeTimeZone={sessionContext?.timeZone}')
     expect(shell).not.toContain('timeZone={personalDisplayTimeZone')
     expect(shell).toContain('WorkspaceAlertStrip entries={workspaceAlerts}')
     expect(shell).toContain('WORKSPACE_ALERT_ROTATE_MS')
@@ -28,13 +28,13 @@ describe('global operational time header guardrails', () => {
     expect(shell.match(/<OperationalTimeHeader/g)).toHaveLength(1)
   })
 
-  it('uses one cleaned-up timer and the viewer system time zone', () => {
+  it('uses one cleaned-up timer, prioritizing the employee zone over the device', () => {
     expect(header.match(/window\.setInterval/g)).toHaveLength(1)
     expect(header).toContain('window.clearInterval(interval)')
     expect(header).toContain('browserSystemTimeZone')
-    expect(header).toContain('fallbackTimeZone?: string | null')
+    expect(header).toContain('hasEmployeeZone ? employeeTimeZone : deviceTimeZone')
     expect(header).not.toContain("timeZone ?? 'America/Denver'")
-    expect(header).toContain('Current device time:')
+    expect(header).toContain("hasEmployeeZone ? 'Current employee time' : 'Current device time'")
     expect(header).toContain('<CalendarDays')
     expect(header).not.toContain('aria-live')
     expect(header).not.toContain('AnalogClock')

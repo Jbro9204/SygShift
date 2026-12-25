@@ -1,6 +1,6 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { getOwnTimekeepingReview, getTimekeepingReview } from './timekeeping'
+import { getOwnTimekeepingReview, getTimekeepingReview, reviewTimeEventCorrection } from './timekeeping'
 import { cancelIdentityVerification, clearIdentityVerificationSession, subscribeToIdentityVerification } from '../lib/identityVerificationCoordinator'
 
 const selected = vi.hoisted(() => ({ client: null as unknown as SupabaseClient }))
@@ -77,6 +77,25 @@ function transport(role = 'guard', aal = 'aal1') {
 
 beforeEach(() => clearIdentityVerificationSession())
 afterEach(() => clearIdentityVerificationSession())
+
+describe('punch correction approval conflicts', () => {
+  const overlap = 'This punch already exists or overlaps other time. Refresh the timecard and correct the existing punch.'
+  it('gives a reviewer a safe path for a known overlap without retrying the change', async () => {
+    const { rpc } = transport('supervisor', 'aal2')
+    rpc.mockResolvedValue({ data: null, error: { code: '23514', message: overlap } })
+    await expect(reviewTimeEventCorrection({ correctionId: 'training-punch', approved: true, training: true, note: 'Verified' }))
+      .rejects.toThrow(/before and after it, including seconds.*Do not retry.*authorized time manager.*entire shift/)
+    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(rpc).toHaveBeenCalledWith('review_time_event_correction', expect.objectContaining({ target_training: true, target_correction_id: 'training-punch' }))
+  })
+  it.each([[true, 'The timecard changed. Refresh before reviewing.'], [true, 'Review unavailable.'], [false, overlap]] as const)(
+    'preserves the actual server error for approval=%s: %s', async (approved, message) => {
+      const { rpc } = transport('supervisor', 'aal2')
+      rpc.mockResolvedValue({ data: null, error: { code: '23514', message } })
+      await expect(reviewTimeEventCorrection({ correctionId: 'training-punch', approved, note: null })).rejects.toMatchObject({ message })
+      expect(rpc).toHaveBeenCalledTimes(1)
+    })
+})
 
 describe('canonical own-time access stays separate from protected payroll review', () => {
   it('rejects invalid review dates before transport and preserves HTTP status and SQLSTATE for valid requests', async () => {

@@ -10260,6 +10260,13 @@ export default {
 
     if (canonicalNavigationRedirect) {
       response = canonicalNavigationRedirect
+    } else if ((url.pathname === '/fire-watch' || url.pathname === '/fire-watch/')
+      && (request.method === 'GET' || request.method === 'HEAD')
+      && url.origin === 'https://app.sygilant.us') {
+      // Hand off to the protected register without forwarding user-supplied parameters.
+      response = new Response(null, { status: 302, headers: {
+        location: 'https://sygilant.us/fire-watch', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+      } })
     } else if (url.pathname === '/api/v1/health') {
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         response = json(

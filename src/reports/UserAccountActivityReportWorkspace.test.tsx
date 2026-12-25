@@ -27,6 +27,12 @@ beforeEach(() => {
 })
 
 describe('User Account Activity role filters', () => {
+  it.each([[0, '0 matching employees'], [1, '1 matching employee'], [2, '2 matching employees']] as const)('labels %i matches correctly', async (totalCount, label) => {
+    getReport.mockResolvedValue(userAccountActivityReportFixture({ totalCount }))
+    renderWorkspace()
+    expect(await screen.findByRole('heading', { name: label })).toBeVisible()
+  })
+
   it('offers the authoritative catalog even with no matching employees, preserving custom/protected names and primary values', async () => {
     renderWorkspace()
     expect(await screen.findByRole('option', { name: 'Chief' })).toHaveValue('Chief')

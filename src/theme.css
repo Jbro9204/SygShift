@@ -506,6 +506,7 @@ html[data-theme='dark'] .auth-notice--success {
 @media (max-width: 399px) {
   .topbar .user-menu, .topbar .theme-switcher { gap: 6px; }
   .topbar .user-menu__divider { display: none; }
+  .topbar .user-menu .header-notification { box-sizing: border-box; height: 32px; min-height: 32px; }
   .topbar .user-menu :is(.theme-switcher__button, .user-menu__icon-button) > span { width: 32px; height: 32px; }
   .topbar .user-menu :is(.theme-switcher__button, .user-menu__icon-button, .header-notification) {
     min-width: 32px;

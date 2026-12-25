@@ -512,6 +512,7 @@ export function ActionCenterPage() {
     onSuccess: async (data, variables) => {
       queryClient.setQueryData(['employee-action-center'], data)
       await Promise.all([
+        ...(variables.type === 'schedule' ? [queryClient.invalidateQueries({ queryKey: ['employee-action-center', 'schedule'] })] : []),
         queryClient.invalidateQueries({ queryKey: ['required-action-checkpoint'] }),
         queryClient.invalidateQueries({ queryKey: ['employee-action-history'] }),
         queryClient.invalidateQueries({ queryKey: ['employee-action-report'] }),

@@ -92,7 +92,7 @@ export async function userAccountActivityPdf(report: UserAccountActivityReport, 
     })
     let top = state.bodyTop
     if (firstPage) {
-      drawReportPdfText(state.page, `Generated ${formatAccountActivityDate(report.serverTimestamp)} | ${report.totalCount} matching employees`, {
+      drawReportPdfText(state.page, `Generated ${formatAccountActivityDate(report.serverTimestamp)} | ${report.totalCount} matching employee${report.totalCount === 1 ? '' : 's'}`, {
         x: margin, y: top, font: regular, size: 9, color: muted,
         maximumWidth: pageWidth - margin * 2,
       })
@@ -103,7 +103,7 @@ export async function userAccountActivityPdf(report: UserAccountActivityReport, 
       })
       top -= 18
     } else {
-      drawReportPdfText(state.page, `${report.totalCount} matching employees | Continued`, {
+      drawReportPdfText(state.page, `${report.totalCount} matching employee${report.totalCount === 1 ? '' : 's'} | Continued`, {
         x: margin, y: top, font: regular, size: 8, color: muted,
       })
       top -= 18

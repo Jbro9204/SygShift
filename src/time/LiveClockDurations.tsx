@@ -3,6 +3,13 @@ import type { TimekeepingDashboard } from '../data/timekeeping'
 import { currentSegment } from './liveClock'
 import './LiveClockDurations.css'
 
+export function BreakPolicyNotice({ id, onBreak }: { id: string; onBreak: boolean }) {
+  return <small className="clock-break-policy" id={id}>{onBreak
+    ? 'This break is unpaid. End it when you resume work. Worked during the break? In My Time, select Request correction beside the punch or contact your supervisor.'
+    : 'Start break records unpaid time only. For an authorized paid break, stay clocked in.'}
+  </small>
+}
+
 function duration(ms: number) {
   const sec = Math.floor(ms / 1000)
   return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60].map(v => String(v).padStart(2, '0')).join(':')

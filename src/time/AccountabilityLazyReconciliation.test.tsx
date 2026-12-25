@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +15,10 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
+vi.mock('../data/timekeeping', async (loadOriginal) => ({
+  ...await loadOriginal<typeof import('../data/timekeeping')>(),
+  getPayrollPeriodContext: async () => ({ fromDate: '2026-09-20', throughDate: '2026-10-03' }),
+}))
 vi.mock('../data/auth', () => ({
   getSessionContext: async () => ({ employeeId: '40000000-0000-4000-8000-000000000001', permissions: ['accountability.view'] }),
 }))
@@ -81,6 +85,19 @@ describe('Accountability lazy reconciliation', () => {
         reconciliation: null,
       }],
     })
+  })
+
+  it('starts on the server pay period, accepts history and restores the period without opening evidence', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><MemoryRouter><AccountabilityPage /></MemoryRouter></QueryClientProvider>)
+    const current = { fromDate: '2026-09-20', throughDate: '2026-10-03' }
+    expect(await screen.findByLabelText('Through')).toHaveValue(current.throughDate)
+    expect(mocks.getAccountabilityWorkspace.mock.calls.map(([range]) => range)).toEqual([current])
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-09-16' } })
+    await userEvent.click(await screen.findByRole('button', { name: 'Current pay period' }))
+    expect(mocks.getAccountabilityWorkspace).toHaveBeenCalledWith({ ...current, fromDate: '2026-09-16' })
+    expect(await screen.findByLabelText('From')).toHaveValue(current.fromDate)
+    expect(mocks.getAccountabilityEventReconciliation).not.toHaveBeenCalled()
   })
 
   it('loads schedule-versus-time evidence only after a reviewer opens the occurrence', async () => {

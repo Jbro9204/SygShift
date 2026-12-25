@@ -36,17 +36,49 @@ test('wide headers keep one clock and no duplicate mobile shortcut', async ({ pa
   await page.setViewportSize({ width: 1280, height: 900 })
   await openMissingShiftHome(page, 'light')
   await expect(page.locator('.user-system-time__time')).toBeVisible()
+  await expect(page.locator('.user-system-time__time')).toHaveText('12:00 PM EDT')
   await expect(page.locator('.sphere-mobile-launcher')).toBeHidden()
   await expect(page.getByRole('link', { name: 'Open My Account' })).toBeInViewport()
 })
 
 for (const theme of ['light', 'dark']) {
+  for (const width of [320, 390]) {
+    test('My Time at ' + width + 'px shows the full shift and a disabled future assignment in ' + theme, async ({ page }) => {
+      await page.setViewportSize({ width, height: 700 })
+      await page.goto(fixture + '?theme=' + theme + '&scenario=active-upcoming&path=/time/my-time')
+      const picker = page.locator('.clock-shift-picker')
+      const label = picker.locator('.clock-shift-picker__display')
+      await expect(label).toContainText('12:05–8:00 PM EDT')
+      await expect(picker.locator('option:checked')).toHaveText(await label.innerText())
+      await expect(picker.locator('option:disabled')).toContainText('Too early')
+      await expect(page.getByText(/Too early to clock in\. Clock-in opens 09\/06\/2026, 9:55 PM \(21:55\) EDT/)).toBeVisible()
+      await expect(page.locator('.user-system-time__time')).toHaveText('12:00 PM EDT')
+      await page.evaluate(() => document.fonts.ready)
+      const bell = await page.locator('.header-notification').boundingBox()
+      expect(bell!.width).toEqual(bell!.height)
+      const clipped = await page.evaluate(() => {
+        const width = document.documentElement.clientWidth
+        return [...document.querySelectorAll<HTMLElement>('html, body, .workspace, .time-workspace-clock, .clock-shift-picker__display, .clock-shift-details, .user-system-time__time')]
+          .filter(element => {
+            const rect = element.getBoundingClientRect()
+            return rect.left < 0 || rect.right > width + 1 || element.scrollWidth > element.clientWidth + 1
+              || (element.matches('.clock-shift-picker__display') && element.scrollHeight > element.clientHeight + 1)
+          }).map(element => [element.className || element.tagName, element.clientWidth, element.scrollWidth])
+      })
+      expect(clipped).toEqual([])
+      await picker.locator('select').focus()
+      await page.keyboard.press('ArrowDown')
+      await expect(picker.locator('option:checked')).toHaveText(await label.innerText())
+    })
+  }
   for (const viewport of viewports) {
     test('Guard Home fits ' + viewport.width + 'px in ' + theme + ' mode with full account controls', async ({ page }) => {
       await page.setViewportSize(viewport)
       await openMissingShiftHome(page, theme)
       await expect(page.locator('.sphere-mobile-launcher')).toContainText('99+')
       await expect(page.locator('.user-menu__avatar')).toHaveText('TM')
+      const bell = await page.locator('.header-notification').boundingBox()
+      expect(bell!.width).toBe(bell!.height)
       const layout = await page.evaluate(() => {
         const avatar = document.querySelector('.user-menu__avatar')!.getBoundingClientRect()
         const initials = document.querySelector('.user-menu__avatar > span')!.getBoundingClientRect()
@@ -90,6 +122,24 @@ for (const theme of ['light', 'dark']) {
 }
 
 for (const theme of ['light', 'dark']) {
+  test('Retired HR links at 125%, 150% and 200% zoom in ' + theme + ' keep identity guidance and both destinations usable', async ({ page }) => {
+    for (const [path, zoom] of [['/hr', 1.25], ['/hr/onboarding', 1.5], ['/hr/documents', 2]] as const) {
+      await page.setViewportSize({ width: Math.floor(1280 / zoom), height: Math.floor(800 / zoom) })
+      await page.goto(fixture + '?theme=' + theme + '&path=' + path)
+      const handoff = page.locator('.page--people-handoff')
+      await expect(handoff.getByText(/Verify your identity in Sygilant if asked/)).toBeVisible()
+      const open = handoff.getByRole('link', { name: 'Open People & HR' })
+      const back = handoff.getByRole('link', { name: 'Back to SygShift' })
+      await expect(open).toHaveAttribute('href', 'https://sygilant.us/hr')
+      await expect(back).toHaveAttribute('href', '/')
+      await open.click({ trial: true })
+      await back.click({ trial: true })
+      await expect(handoff.locator('form, input')).toHaveCount(0)
+      await page.evaluate(() => document.fonts.ready)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1)
+    }
+  })
+
   test('Mobile ' + theme + ': time tabs and HR handoff fit with full header controls', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     for (const path of ['/time/my-time', '/time/team', '/hr/onboarding']) {
@@ -107,6 +157,9 @@ for (const theme of ['light', 'dark']) {
         expect(lines).toEqual(1)
       } else if (path.startsWith('/hr')) {
         await expect(page.getByRole('link', { name: 'Open People & HR' })).toHaveAttribute('href', 'https://sygilant.us/hr')
+        await expect(page.getByText(/Verify your identity in Sygilant if asked/)).toBeVisible()
+        await page.getByRole('link', { name: 'Open People & HR' }).click({ trial: true })
+        await page.getByRole('link', { name: 'Back to SygShift' }).click({ trial: true })
       } else await expect(page.locator('.time-workspace-tabs')).toBeVisible()
       await page.evaluate(() => document.fonts.ready)
       expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBe(320)

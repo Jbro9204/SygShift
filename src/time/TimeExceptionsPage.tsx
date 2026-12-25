@@ -29,7 +29,7 @@ import {
 } from '../data/timekeeping'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage } from './timekeepingReviewRetry'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatOperationalDateTime } from '../lib/time'
+import { formatOperationalDateTime, formatReviewPunch } from '../lib/time'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canResolveTimeExceptions, canViewTeamTime } from './timePermissions'
 import { punchConflictGuidance, punchConflictLabel, workedTimePayrollReview } from './timePayroll'
@@ -117,6 +117,7 @@ const timeReviewRefreshKeys = [
   'time-exceptions-review', 'time-payroll-review', 'timekeeping-review', 'time-command-review',
   'time-command-attendance-summary', 'time-team-review', 'time-team-summary', 'time-maintenance',
   'timekeeping-dashboard', 'time-event-correction-queue', 'time-operations-workspace',
+  'missing-time-request-workspace', 'my-missing-time-workspace', 'my-time-review',
   'time-command-operations-workspace', 'daily-attendance-review', 'time-operations-shell-alerts',
 ] as const
 
@@ -189,8 +190,8 @@ function PendingCorrectionCard({
         <strong>{correction.employeeName}</strong>
         <small>Request #{correction.id.slice(0, 8)}</small><span>@{correction.username} · {correction.kind.replaceAll('_', ' ')}</span>
         <small>
-          Original {formatOperationalDateTime(correction.recordedAt, { includeTimeZoneName: true })}
-          {correction.replacementTime ? ` · requested ${formatOperationalDateTime(correction.replacementTime, { includeTimeZoneName: true })}` : ''}
+          Original {formatReviewPunch(correction.recordedAt)}
+          {correction.replacementTime ? ` · requested ${formatReviewPunch(correction.replacementTime)}` : ''}
         </small>
         <p>{correction.reason}</p>
       </div>
@@ -214,7 +215,11 @@ function PendingCorrectionCard({
 
 export function TimeExceptionsPage() {
   const [params] = useSearchParams()
-  const training = params.get('scope') === 'training'
+  const scopes = params.getAll('scope')
+  const training = scopes.length === 1 && scopes[0] === 'training'
+  if (scopes.length && !training) return <main className="page page--sygshift-time">
+    <p role="alert">Check the account scope in this link. <Link to="/time/review">Open employee review</Link></p>
+  </main>
   // Never carry pending decisions, selected punches or receipts across scopes.
   return <ScopedExceptions key={training ? 'training' : 'official'} training={training} />
 }
@@ -271,7 +276,7 @@ function ScopedExceptions({ training }: { training: boolean }) {
     retry: shouldRetryTimekeepingReview,
   })
   const decisionMutation = useMutation({
-    mutationFn: (input: { approved: boolean; correctionId: string; note: string | null }) => reviewTimeEventCorrection(input),
+    mutationFn: (input: { approved: boolean; correctionId: string; note: string | null }) => reviewTimeEventCorrection(training ? { ...input, training } : input),
     onSuccess: async (_result, variables) => {
       setReceipt(variables.approved ? 'Correction approved. Check remaining blockers before adding time.' : 'Correction declined. The original punch is unchanged.')
       setDecisionNotes((current) => {
@@ -463,6 +468,8 @@ function ScopedExceptions({ training }: { training: boolean }) {
           <span>Review test accounts</span>
         </label>
         <p>{training ? 'Test accounts only. Decisions affect test records, never official payroll.' : 'Employee review excludes test accounts.'}</p>
+        {training && validPeriod && sessionQuery.data?.permissions?.includes('time.adjustments.review') &&
+          <Link className="time-button time-button--secondary" to={reviewPath('/time/operations?scope=training', { fromDate, throughDate })}>Review test requests and missing shifts</Link>}
       </section>}
       {receipt ? <p className="inline-success" role="status">{receipt}</p> : null}
       {selection && !selectedExceptionRow && !resolutionMutation.isPending ? <p role="status">The time record changed. Reopen the latest blocker if it still needs attention.</p> : null}
@@ -738,7 +745,7 @@ function ScopedExceptions({ training }: { training: boolean }) {
                     {selectedExceptionRow.eventTimeline.map((event) => (
                       <article key={event.id}>
                         <TimeStatusBadge tone={event.kind === 'clock_in' || event.kind === 'break_end' ? 'good' : 'neutral'}>{event.kind.replaceAll('_', ' ')}</TimeStatusBadge>
-                        <strong>{formatOperationalDateTime(event.effectiveAt, { includeTimeZoneName: true, timeZone: selectedExceptionRow.timeZone })}</strong>
+                        <strong>{formatReviewPunch(event.effectiveAt, selectedExceptionRow.timeZone)}</strong>
                       </article>
                     ))}
                   </div>

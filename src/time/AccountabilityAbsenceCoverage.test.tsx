@@ -16,6 +16,10 @@ const shiftId = '20000000-0000-4000-8000-000000000001'
 const employeeId = '30000000-0000-4000-8000-000000000001'
 
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
+vi.mock('../data/timekeeping', async (loadOriginal) => ({
+  ...await loadOriginal<typeof import('../data/timekeeping')>(),
+  getPayrollPeriodContext: async () => ({ fromDate: '2026-09-06', throughDate: '2026-09-19' }),
+}))
 vi.mock('../data/auth', () => ({
   getSessionContext: async () => ({
     employeeId: '40000000-0000-4000-8000-000000000001',
