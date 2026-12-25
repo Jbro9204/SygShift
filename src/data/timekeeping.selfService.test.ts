@@ -95,7 +95,7 @@ describe('canonical own-time access stays separate from protected payroll review
     try {
       const result = await getOwnTimekeepingReview({ employeeId, fromDate, throughDate })
 
-      expect(local.rpc).toHaveBeenCalledExactlyOnceWith('get_timekeeping_review', { target_from_date: fromDate, target_through_date: throughDate })
+      expect(local.rpc).toHaveBeenCalledExactlyOnceWith('get_my_timekeeping_review', { target_from_date: fromDate, target_through_date: throughDate })
       expect(result.rows).toHaveLength(1)
       expect(result.summary.paidMinutes).toBe(510)
       expect(result.fromDate).toBe(fromDate)
@@ -131,7 +131,7 @@ describe('canonical own-time access stays separate from protected payroll review
     const local = transport()
     const result = await getOwnTimekeepingReview({ employeeId: otherEmployeeId, fromDate, throughDate })
 
-    expect(local.rpc).toHaveBeenCalledExactlyOnceWith('get_timekeeping_review', { target_from_date: fromDate, target_through_date: throughDate })
+    expect(local.rpc).toHaveBeenCalledExactlyOnceWith('get_my_timekeeping_review', { target_from_date: fromDate, target_through_date: throughDate })
     expect(result.rows).toEqual([])
     expect(result.summary.paidMinutes).toBe(0)
   })

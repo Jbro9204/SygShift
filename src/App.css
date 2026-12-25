@@ -12956,16 +12956,15 @@ a.home-metric-card:focus-visible {
   }
 
   .time-workspace-tabs {
-    display: flex;
+    grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr));
     gap: 6px;
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
   }
 
   .time-workspace-tab {
-    min-width: 132px;
-    flex: 0 0 auto;
-    scroll-snap-align: start;
+    min-width: 0;
+    padding: 8px 5px;
+    gap: 5px;
+    overflow-wrap: anywhere;
   }
 }
 

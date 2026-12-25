@@ -78,7 +78,7 @@ export function TimeOnDutyPage() {
         <TimeMetricCard detail="All employees with an open clock session." icon={UsersRound} label="On Clock" tone={roster?.totalCount ? 'good' : 'neutral'} value={roster?.totalCount ?? 0} />
         <TimeMetricCard detail="Employees actively working." icon={Timer} label="Working" tone={roster?.workingCount ? 'good' : 'neutral'} value={roster?.workingCount ?? 0} />
         <TimeMetricCard detail="Employees whose open session is on break." icon={Coffee} label="On Break" tone={roster?.breakCount ? 'warning' : 'neutral'} value={roster?.breakCount ?? 0} />
-        <TimeMetricCard detail="The roster refreshes automatically every 15 seconds." icon={Clock3} label="Updated" value={roster ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(new Date(roster.serverTimestamp)) : '—'} />
+        <TimeMetricCard detail="The roster refreshes automatically every 15 seconds." icon={Clock3} label="Updated" value={roster ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' }).format(new Date(roster.serverTimestamp)) : '—'} />
       </section>
 
       <section className="time-card time-live-roster" aria-labelledby="live-roster-title">

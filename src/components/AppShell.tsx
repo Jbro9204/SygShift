@@ -120,6 +120,7 @@ const SESSION_SCOPED_QUERY_ROOTS = [
   'urgent-call-off-shifts',
   'support',
   'my-notifications',
+  'open-opportunities',
   'notification-device-session',
   'notification-device-push',
   'required-action-checkpoint',

@@ -105,13 +105,23 @@ const base = [
 const install = [...definitions,canonicalFixture,body(correctionPermissionMigration)]
 const guards = [body('20261223174114_timecard_write_integrity.sql'),body('20261223183121_timecard_boundary_integrity.sql')]
 const rehearsal = [
-  ...base,schema,...install,seed,...guards,scenarios,reconciliationSql(root),
+  ...base,schema,...install,seed,...guards,body('20261225010000_manual_pair_controls.sql'),scenarios,
+  read(join(root,'supabase/tests/manual_pair_void.sql')),reconciliationSql(root),
   sourceFunction(root,attendance,'private.attendance_exception_has_current_required_assignment'),
   read(join(root,'supabase/tests/timecard_automation_integrity.sql')),
   'alter table public.shifts add column requires_armed boolean not null default false;',
   sourceFunction(root,'20260821175500_set_based_occurrence_identity.sql','private.get_effective_time_events_with_occurrence'),
   body('20261224214511_shift_time_editor.sql'),
-  read(join(root,'supabase/tests/shift_time_editor.sql')),'rollback;',
+  read(join(root,'supabase/tests/shift_time_editor.sql')),
+  read(join(root,'supabase/tests/employee_missing_time_basis.sql'))
+    .replace('-- Install time request profile here.', () => [
+      body('20260826180000_employee_missing_time_requests.sql'), body('20261225010200_employee_missing_time_basis.sql'),
+    ].join('\n')),
+  body('20260823123000_time_maintenance_operational_workday.sql'),
+  body('20260824230000_time_maintenance_canonical_occurrence_display.sql'),
+  body('20261225000500_punch_edit_history.sql'),
+  read(join(root,'supabase/tests/punch_edit_history.sql')),
+  'rollback;',
 ].join('\n')
 assert.deepEqual(boundaries(rehearsal), ['begin;', 'rollback;'])
 const payroll = [
@@ -149,7 +159,12 @@ try {
   assert.equal(sql('show data_directory;', 'postgres').replaceAll('\\', '/'), data.replaceAll('\\', '/'))
   sql('create database sygshift_timecard_write_fixture;', 'postgres')
   const isolation = read(join(root,'supabase/tests/training_account_isolation.sql'))
-    .replace('-- Install account boundary here.', () => body('20261224132602_isolate_training_activity.sql'))
+    .replace('-- Install account boundary here.', () => [
+      body('20261224132602_isolate_training_activity.sql'),
+      "create function private.current_employee_id() returns uuid language sql as $$select nullif(current_setting('fixture.self',true),'')::uuid$$;",
+      body('20261225010100_personal_worked_hours.sql'),
+      read(join(root,'supabase/tests/personal_worked_hours.sql')),
+    ].join('\n'))
     .replace('rollback;', () => read(join(root, 'supabase/tests/licensing_operational_scope.sql'))
       .replace('-- Install licensing readers here.', () => [
         sourceFunction(root,'20260727193000_recruiting_licensing_center.sql','public.get_licensing_center'),

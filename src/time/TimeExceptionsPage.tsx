@@ -185,7 +185,7 @@ function PendingCorrectionCard({
       <div>
         <TimeStatusBadge tone="warning">{correction.voided ? 'Void requested' : 'Time change requested'}</TimeStatusBadge>
         <strong>{correction.employeeName}</strong>
-        <span>@{correction.username} · {correction.kind.replaceAll('_', ' ')}</span>
+        <small>Request #{correction.id.slice(0, 8)}</small><span>@{correction.username} · {correction.kind.replaceAll('_', ' ')}</span>
         <small>
           Original {formatOperationalDateTime(correction.recordedAt, { includeTimeZoneName: true })}
           {correction.replacementTime ? ` · requested ${formatOperationalDateTime(correction.replacementTime, { includeTimeZoneName: true })}` : ''}
@@ -197,14 +197,14 @@ function PendingCorrectionCard({
         <textarea
           maxLength={240}
           onChange={(event) => onNoteChange(event.target.value)}
-          placeholder="Optional but recommended for payroll audit."
+          required minLength={3} placeholder="Required for either decision (at least 3 characters)."
           rows={2}
           value={note}
         />
       </label>
       <div className="time-exception-card__actions">
-        <TimeButton disabled={disabled} onClick={() => onDecision(false, note.trim() || null)} variant="danger">Decline</TimeButton>
-        <TimeButton disabled={disabled} onClick={() => onDecision(true, note.trim() || null)} variant="primary">Approve</TimeButton>
+        <TimeButton disabled={disabled || note.trim().length < 3} onClick={() => onDecision(false, note.trim() || null)} variant="danger">Decline</TimeButton>
+        <TimeButton disabled={disabled || note.trim().length < 3} onClick={() => onDecision(true, note.trim() || null)} variant="primary">Approve</TimeButton>
       </div>
     </article>
   )

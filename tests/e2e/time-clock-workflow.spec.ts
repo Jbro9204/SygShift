@@ -90,7 +90,15 @@ for (const surface of ['home', 'workspace']) {
     }
     await expect(page.locator('#clock-fixture-records')).toHaveText('4 attempts · 4 punches')
     await expect(page.getByRole('button', { name: 'Resume work', exact: true })).toBeEnabled()
-    await page.getByRole('button', { name: 'Resume work', exact: true }).click()
+    const resume = page.getByRole('button', { name: 'Resume work', exact: true })
+    page.once('dialog', dialog => dialog.dismiss())
+    await resume.click()
+    await expect(resume).toBeEnabled()
+    page.once('dialog', async dialog => {
+      expect(dialog.message()).toContain('same shift')
+      await dialog.accept()
+    })
+    await resume.click()
     await expect(page.locator('#clock-fixture-records')).toHaveText('5 attempts · 5 punches')
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
   })
@@ -98,6 +106,7 @@ for (const surface of ['home', 'workspace']) {
   test(`${surface}: an ended shift remains resumable only as the employee's prior segment`, async ({ page }) => {
     await page.goto(`${fixture}?surface=${surface}&scenario=resume-after-end`)
     await expect(page.getByRole('button', { name: 'Resume work', exact: true })).toBeEnabled()
+    page.once('dialog', dialog => dialog.accept())
     await page.getByRole('button', { name: 'Resume work', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Clock out', exact: true })).toBeEnabled()
     await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 1 punches')

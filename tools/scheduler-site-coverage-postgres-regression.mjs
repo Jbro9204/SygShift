@@ -61,6 +61,7 @@ const rehearsal = [
   'begin;',
   ...fixture,
   body(migration('20261222220916_scheduler_site_coverage'), 'commit;'),
+  body(migration('20261225020100_weekly_coverage_parity'), 'commit;'),
   body(read('supabase/tests/scheduler_site_coverage_regression.sql'), 'rollback;'),
   read('supabase/tests/hr_manager_schedule_fixture.sql'),
   extract('20260921153502_sygsphere_communications_checkpoint_inbound_access', 'private.employee_effective_permissions'),

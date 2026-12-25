@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { getSupabaseClient } from '../lib/supabase'
+import { personalNotice } from './personalNotice'
 
 const liveNotification = z.object({
   id: z.string().uuid(), title: z.string(), priority: z.enum(['routine', 'important', 'urgent']),
@@ -10,7 +11,8 @@ export type LiveNotification = z.infer<typeof liveNotification>
 export async function getLiveNotifications(since: string | null) {
   const { data, error } = await getSupabaseClient().rpc('get_my_live_notifications', { target_since: since })
   if (error) throw new Error('Live notifications are reconnecting.')
-  return snapshot.parse(data)
+  const result = snapshot.parse(data)
+  return { ...result, notifications: result.notifications.map(personalNotice) }
 }
 
 export function safeNotificationPath(path: string | null): string {

@@ -140,6 +140,7 @@ function StandardTimeWorkspace() {
   function record(kind: TimeEventKind) {
     if (!punchAllowed || !dashboard || dashboardQuery.isError || punchLock.current || punchMutation.isPending) return
     if (kind === 'clock_in' && !plan?.target) return
+    if (kind === 'clock_in' && plan?.resume && !window.confirm('Resume work on the same shift? This starts a new time segment and keeps your previous punches.')) return
     punchLock.current = true
     punchMutation.mutate({
       kind,
@@ -151,7 +152,7 @@ function StandardTimeWorkspace() {
     <section className="time-workspace-shell">
       <header className="time-workspace-header">
         <div>
-          <p className="eyebrow">Sygilant</p>
+          <p className="eyebrow">SygShift Time</p>
           <h1>Time &amp; Attendance</h1>
         </div>
         {ownTimeAllowed ? (
@@ -224,6 +225,11 @@ function StandardTimeWorkspace() {
       ) : null}
       {earlyClockIn.acknowledged ? <EarlyClockInAcknowledgmentNotice details={earlyClockIn.acknowledged} /> : null}
 
+      {location.state?.fromTimeTools && <p className="form-note" role="status">
+        {location.pathname === '/time/team'
+          ? 'Time Tools now opens Team Attendance. Find an employee to review their timecard.'
+          : 'Time Tools now opens My Time. Choose a punch to request a correction.'}
+      </p>}
       <nav aria-label="Time and Attendance sections" className="time-workspace-tabs">
         {tabs.map((tab) => {
           const Icon = tab.icon

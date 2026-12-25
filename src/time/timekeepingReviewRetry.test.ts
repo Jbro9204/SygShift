@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   isStatementTimeoutError,
+  selectedReviewDates,
   shouldRetryTimekeepingReview,
   timekeepingReviewErrorMessage,
   validTimeReviewPeriod,
 } from './timekeepingReviewRetry'
 
 describe('timekeeping review retry policy', () => {
+  it('distinguishes a default link from bad inputs without changing requested dates', () => {
+    expect(selectedReviewDates(new URLSearchParams('q=McTester'))).toBeNull()
+    expect(selectedReviewDates(new URLSearchParams('from=2026-02-29&through=2026-03-01'))).toEqual({fromDate:'',throughDate:'2026-03-01'})
+    expect(selectedReviewDates(new URLSearchParams('from=2026-02-28&through='))).toEqual({fromDate:'2026-02-28',throughDate:''})
+  })
   it('accepts an inclusive 46-day window across DST but rejects invalid dates and larger or reversed ranges', () => {
     expect(validTimeReviewPeriod('2026-10-01', '2026-11-15')).toBe(true)
     expect(validTimeReviewPeriod('2026-10-01', '2026-11-16')).toBe(false)

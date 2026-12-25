@@ -183,6 +183,16 @@ begin
     'Explicit restrictions apply even at standard sites.';
   perform public.save_scheduler_coverage_v1(location_key,null,officer,'default');
   assert private.scheduler_site_issue_v1(location_key,officer,now()) is null;
+  -- The same assignment must retain its documented decision when the editor
+  -- changes from published view to draft review. Restore the fixture below.
+  insert into public.schedule_assignment_overrides(shift_id,employee_id,override_kind,note,created_by)
+    values(existing,officer,'scheduled_overtime','Fixture decision',actor);
+  coverage:=public.get_scheduler_roster_v1(week_start);
+  update public.schedules set status='published',published_at=now(),published_by=actor where id=draft_key;
+  assert coverage->'review'=public.get_scheduler_roster_v1(week_start)->'review'
+    and coverage->>'review' like '%Documented scheduled overtime approval%',
+    'A published roster must not show a false zero before opening a draft.';
+  update public.schedules set status='draft',published_at=null,published_by=null where id=draft_key;
   earlier:=gen_random_uuid();
   insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,headcount_required,requires_armed,
     is_open,is_overtime,work_type,payroll_category,created_by)

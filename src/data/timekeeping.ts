@@ -441,6 +441,15 @@ const timeMaintenanceEventSchema = z.object({
   pendingCorrectionCount: z.number().int().nonnegative(),
   maintenanceNoteCount: z.number().int().nonnegative(),
   latestNote: z.string().nullable(),
+  editHistory: z.array(z.object({
+    at: z.string(),
+    by: z.string().nullable(),
+    action: z.string(),
+    time: z.string().nullable(),
+    kind: timeEventKindSchema.nullable(),
+    reason: z.string().nullable(),
+    decision: z.string().nullable(),
+  })).optional(),
   // Maintenance actions are append-only operational history. Accept future
   // non-empty action names so a newly deployed database action cannot make the
   // entire maintenance workspace unreadable on an older browser bundle.
@@ -1622,7 +1631,7 @@ export async function getOwnTimekeepingReview(input: {
   fromDate: string
   throughDate: string
 }): Promise<TimekeepingReview> {
-  const { data, error } = await getSupabaseClient().rpc('get_timekeeping_review', {
+  const { data, error } = await getSupabaseClient().rpc('get_my_timekeeping_review', {
     target_from_date: input.fromDate,
     target_through_date: input.throughDate,
   })

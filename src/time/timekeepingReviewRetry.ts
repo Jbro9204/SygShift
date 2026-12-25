@@ -1,5 +1,16 @@
 import { validViewDateKey } from '../lib/sessionViewDateSelection'
 
+// A partially entered or malformed range must never silently turn into a
+// different pay period. An explicit pair stays in the URL until corrected.
+export function selectedReviewDates(params: URLSearchParams) {
+  if (!params.has('from') && !params.has('through')) return null
+  const read = (key: string) => {
+    const values = params.getAll(key)
+    return values.length === 1 && validViewDateKey(values[0]) ? values[0] : ''
+  }
+  return { fromDate: read('from'), throughDate: read('through') }
+}
+
 type DatabaseErrorLike = {
   code?: unknown
   message?: unknown

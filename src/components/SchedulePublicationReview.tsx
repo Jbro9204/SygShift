@@ -1,7 +1,8 @@
 import { useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { format } from 'date-fns'
-import { getPublicationImpact, type PublicationScope } from '../data/schedule'
+import { getPublicationImpact, type PublicationScope, type PublicationWindow } from '../data/schedule'
+import { formatScheduleTimeZoneRange } from '../schedule/timeBasis'
 import { ModalDialog } from './ModalDialog'
 
 interface Props {
@@ -10,6 +11,14 @@ interface Props {
   error: Error | null
   onClose: () => void
   onPublish: (token: string) => void
+}
+
+function ShiftWindow({ label, slot }: { label: string; slot: PublicationWindow }) {
+  return <li>
+    <strong>{label} · {slot.location}</strong>
+    <div>{formatScheduleTimeZoneRange(slot.startsAt, slot.endsAt, slot.timeZone)} · {slot.timeZone}</div>
+    <small>{slot.armed ? 'Armed' : 'Unarmed'}{slot.workType === 'training' && ' · Training'}{slot.overtime && ' · Overtime label'}</small>
+  </li>
 }
 
 export function SchedulePublicationReview({ scope, busy, error, onClose, onPublish }: Props) {
@@ -47,11 +56,21 @@ export function SchedulePublicationReview({ scope, busy, error, onClose, onPubli
             {impact.prepared > 0 ? <span>{impact.prepared} prepared notices will be checked. Eligible notices can go live with this week.</span> : null}
           </div>
           {impact.people.length > 0 ? (
-            <details>
+            <details open={personal || impact.people.length <= 3}>
               <summary>Review affected employees ({impact.people.length})</summary>
               <ul>
                 {impact.people.map((person,index) => (
-                  <li key={index}>{person.name} · {person.before} → {person.after} assignments{person.review ? ' · Review required' : ''}</li>
+                  <li key={index}>
+                    {person.name} · {person.before} → {person.after} assignments{person.review ? ' · Review required' : ''}
+                    <ul>
+                      {person.liveWindows.map((slot,i) => <ShiftWindow key={'old'+i} label="Before" slot={slot} />)}
+                      {person.draftWindows.map((slot,i) => <ShiftWindow key={'new'+i} label="After" slot={slot} />)}
+                    </ul>
+                    {person.liveWindows.length > 0 && person.draftWindows.length > 0 &&
+                      person.liveWindows.some(old => person.draftWindows.some(next =>
+                        old.startsAt === next.startsAt && old.endsAt === next.endsAt && old.location === next.location)) &&
+                      <small>Same time and location: review the shift instructions and assignment details before publishing.</small>}
+                  </li>
                 ))}
               </ul>
             </details>

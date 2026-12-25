@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Timer,
 } from 'lucide-react'
+import './personal-hours.css'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { getSessionContext } from '../data/auth'
@@ -238,6 +239,8 @@ export function MyTimePage() {
     },
   })
 
+  const selfMissing = useMemo(() => (missingTimeWorkspaceQuery.data?.requests ?? [])
+    .filter((request) => request.employeeId === dashboard?.employee.id), [dashboard?.employee.id, missingTimeWorkspaceQuery.data?.requests])
   const totals = useMemo(() => {
     const payrollToday = periodQuery.data
       ? dateKeyInTimeZone(new Date(periodQuery.data.serverTimestamp), periodQuery.data.timeZone)
@@ -246,11 +249,12 @@ export function MyTimePage() {
     return {
       payPeriod: payrollAllocatedPaidMinutes(rows, selectedPeriod),
       overtime: rows.reduce((sum, row) => sum + row.overtimeMinutes, 0),
-      pendingCorrections: reviewQuery.data?.pendingCorrections.length ?? dashboard?.pendingCorrectionCount ?? 0,
+      pendingCorrections: (reviewQuery.data?.pendingCorrections.length ?? dashboard?.pendingCorrectionCount ?? 0)
+        + selfMissing.filter((r) => r.status === 'submitted' || r.status === 'under_review').length,
       today: sumOccurrencePaidMinutes(todayRows),
       week: activeWeek ? payrollAllocatedPaidMinutesForWeek(currentRows, activeWeek) : 0,
     }
-  }, [dashboard?.pendingCorrectionCount, reviewQuery.data?.pendingCorrections.length, rows, selectedPeriod, todayRows, currentRows, periodQuery.data])
+  }, [dashboard?.pendingCorrectionCount, reviewQuery.data?.pendingCorrections.length, rows, selectedPeriod, todayRows, currentRows, periodQuery.data, selfMissing])
 
   if (!isSupabaseConfigured) {
     return (
@@ -336,12 +340,12 @@ export function MyTimePage() {
       ) : null}
       {correctionMutation.isSuccess ? (
         <TimeAlertCard icon={CheckCircle2} title="Correction request sent" tone="good">
-          <p>Your request was saved for supervisor/admin review. The original punch remains unchanged until it is approved.</p>
+          <p>Request #{correctionMutation.data?.id?.slice(0, 8)} was saved for supervisor/admin review. The original punch remains unchanged until it is approved.</p>
         </TimeAlertCard>
       ) : null}
       {missingTimeMutation.isSuccess ? (
         <TimeAlertCard icon={CheckCircle2} title="Missing-time request sent" tone="good">
-          <p>Your request is pending authorized review. It will not change payroll until it is approved.</p>
+          <p>Request #{missingTimeMutation.data?.id?.slice(0, 8)} is pending authorized review. It will not change payroll until it is approved.</p>
         </TimeAlertCard>
       ) : null}
 
@@ -401,7 +405,8 @@ export function MyTimePage() {
           employeeTimeZone={dashboard.employee.timeZone}
           employeeUsername={dashboard.employee.username}
           loading={reviewQuery.isPending || missingTimeWorkspaceQuery.isPending}
-          missingRequests={missingTimeWorkspaceQuery.data?.requests ?? []}
+          missingRequests={selfMissing}
+          punchDecisions={missingTimeWorkspaceQuery.data?.punchDecisions?.filter((row) => row.employeeId === dashboard.employee.id)}
         />
       </section>
 
@@ -425,9 +430,11 @@ export function MyTimePage() {
       {missingTimeRequestOpen ? (
         <MissingTimeRequestModal
           employeeName={dashboard.employee.displayName}
+          employeeTimeZone={dashboard.employee.timeZone}
+          errorMessage={missingTimeMutation.error?.message}
           onClose={() => setMissingTimeRequestOpen(false)}
           onSubmit={(input) => missingTimeMutation.mutate(input)}
-          operationalDate={dashboard.operationalDate}
+          operationalDate={dateKeyInTimeZone(new Date(dashboard.serverTimestamp), dashboard.employee.timeZone)}
           pending={missingTimeMutation.isPending}
           posts={missingTimeWorkspaceQuery.data?.posts ?? []}
         />
@@ -553,11 +560,13 @@ function recentPunchDayLabel(dateKey: string, operationalToday: string): string 
 
 export function CorrectionPanel({
   corrections,
+  punchDecisions = [],
   employeeTimeZone,
   employeeUsername,
   loading,
   missingRequests,
 }: {
+  punchDecisions?: MissingTimeRequestWorkspace['punchDecisions']
   corrections: PendingCorrection[]
   employeeTimeZone: string
   employeeUsername: string
@@ -588,6 +597,7 @@ export function CorrectionPanel({
               </div>
               <TimeStatusBadge tone="warning">Pending</TimeStatusBadge>
               <strong>{eventLabels[correction.kind]}</strong>
+              <small>Request #{correction.id.slice(0, 8)}</small>
               <span>{formatOperationalDateTime(correction.replacementTime ?? correction.recordedAt, { includeTimeZoneName: true, timeZone: employeeTimeZone })}</span>
               <p>{correction.reason}</p>
             </article>
@@ -600,12 +610,13 @@ export function CorrectionPanel({
               </div>
               <TimeStatusBadge tone="warning">{request.status === 'under_review' ? 'Under Review' : 'Pending'}</TimeStatusBadge>
               <strong>Missing worked time</strong>
-              <span>{formatUsDateKey(request.workDate)} · {request.requestedLocation ?? 'Site/Post pending'}</span>
+              <small>Request #{request.id.slice(0, 8)}</small>
+              <span>{formatUsDateKey(request.employeeWorkDate ?? request.workDate)} · {request.requestedLocation ?? 'Site/Post pending'}</span>
               <p>{request.reason}</p>
               <small>
-                {request.requestedClockInAt ? formatOperationalDateTime(request.requestedClockInAt, { timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-in pending'}
+                {request.requestedClockInAt ? formatOperationalDateTime(request.requestedClockInAt, { includeTimeZoneName: true, timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-in pending'}
                 {' – '}
-                {request.requestedClockOutAt ? formatOperationalDateTime(request.requestedClockOutAt, { timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-out pending'}
+                {request.requestedClockOutAt ? formatOperationalDateTime(request.requestedClockOutAt, { includeTimeZoneName: true, timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-out pending'}
                 {request.requestedUnpaidBreakMinutes > 0 ? ` · ${request.requestedUnpaidBreakMinutes} unpaid break min` : ''}
               </small>
             </article>
@@ -613,14 +624,34 @@ export function CorrectionPanel({
         </div>
       ) : (
         <TimeAlertCard icon={CheckCircle2} title="No pending correction requests" tone="good">
-          <p>If something looks wrong later, open Advanced Time Tools and request a correction.</p>
+          <p>Select Request correction beside a punch, or Request missing time for a whole shift.</p>
         </TimeAlertCard>
       )}
+      {punchDecisions.length ? <details className="time-request-history">
+        <summary>Past punch decisions ({punchDecisions.length})</summary>
+        {punchDecisions.map((decision) => <p key={decision.id}>
+          #{decision.id.slice(0, 8)} · {decision.kind.replaceAll('_', ' ')} · {formatOperationalDateTime(decision.recordedAt, { timeZone: employeeTimeZone, includeTimeZoneName: true })}
+          <br />{decision.approved ? 'Approved' : 'Declined'} · {formatOperationalDateTime(decision.reviewedAt, { timeZone: employeeTimeZone, includeTimeZoneName: true })}
+          {decision.decisionNote ? ' · ' + decision.decisionNote : ''}
+        </p>)}
+      </details> : null}
+      {missingRequests.some((item) => !pendingMissingRequests.includes(item)) ? (
+        <details className="time-request-history">
+          <summary>Past missing-time decisions</summary>
+          {missingRequests.filter((item) => !pendingMissingRequests.includes(item)).map((request) => (
+            <p key={request.id}>#{request.id.slice(0, 8)} · {formatUsDateKey(request.employeeWorkDate ?? request.workDate)} · {request.status}
+              {request.reviewedAt ? ' · ' + formatOperationalDateTime(request.reviewedAt, { timeZone: employeeTimeZone, includeTimeZoneName: true }) : ''}
+              {request.decisionNote ? ' · ' + request.decisionNote : ''}</p>
+          ))}
+        </details>
+      ) : null}
     </section>
   )
 }
 
-function MissingTimeRequestModal({
+export function MissingTimeRequestModal({
+  employeeTimeZone,
+  errorMessage,
   employeeName,
   onClose,
   onSubmit,
@@ -629,8 +660,12 @@ function MissingTimeRequestModal({
   posts,
 }: {
   employeeName: string
+  employeeTimeZone: string
+  errorMessage?: string
   onClose: () => void
   onSubmit: (input: {
+    employeeTimeZone: string
+    confirmedOvernight: boolean
     workDate: string
     requestedClockInAt: string
     requestedClockOutAt: string
@@ -650,12 +685,24 @@ function MissingTimeRequestModal({
   const [reason, setReason] = useState('')
   const [conversionError, setConversionError] = useState<string | null>(null)
   const selectedPost = posts.find((post) => post.id === postId)
-  const ready = Boolean(selectedPost && workDate && clockInTime && clockOutTime && reason.trim().length >= 10)
+  const [confirmedRange, setConfirmedRange] = useState('')
   const startMinutes = Number(clockInTime.slice(0, 2)) * 60 + Number(clockInTime.slice(3, 5))
   const endMinutes = Number(clockOutTime.slice(0, 2)) * 60 + Number(clockOutTime.slice(3, 5))
-  const endDate = endMinutes <= startMinutes
+  const overnight = Boolean(workDate && clockInTime && clockOutTime && endMinutes < startMinutes)
+  const endDate = overnight
     ? format(addDays(new Date(`${workDate}T12:00:00`), 1), 'yyyy-MM-dd')
     : workDate
+  const range = [workDate, clockInTime, clockOutTime, postId].join('|')
+  const ready = Boolean(selectedPost && workDate && clockInTime && clockOutTime && startMinutes !== endMinutes
+    && reason.trim().length >= 10 && (!overnight || confirmedRange === range))
+  const equivalent = (day: string, time: string) => {
+    if (!day || !time || !selectedPost) return ''
+    try {
+      return formatOperationalDateTime(zonedLocalDateTimeToUtc(day + 'T' + time, employeeTimeZone), {
+        timeZone: selectedPost.timeZone, includeTimeZoneName: true,
+      })
+    } catch { return 'Confirm the local time below' }
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -665,17 +712,20 @@ function MissingTimeRequestModal({
     const data = new FormData(event.currentTarget)
     try {
       const input = {
+        employeeTimeZone, confirmedOvernight: overnight && confirmedRange === range,
         postId,
         reason: reason.trim(),
-        requestedClockInAt: zonedLocalDateTimeToUtc(startLocal, selectedPost.timeZone, {
+        requestedClockInAt: zonedLocalDateTimeToUtc(startLocal, employeeTimeZone, {
           occurrenceInstant: String(data.get('missingClockInOccurrence') ?? '') || undefined,
         }),
-        requestedClockOutAt: zonedLocalDateTimeToUtc(`${endDate}T${clockOutTime}`, selectedPost.timeZone, {
+        requestedClockOutAt: zonedLocalDateTimeToUtc(`${endDate}T${clockOutTime}`, employeeTimeZone, {
           occurrenceInstant: String(data.get('missingClockOutOccurrence') ?? '') || undefined,
         }),
         unpaidBreakMinutes,
         workDate,
       }
+      const elapsed = Date.parse(input.requestedClockOutAt) - Date.parse(input.requestedClockInAt)
+      if (elapsed <= unpaidBreakMinutes * 60000 || elapsed > 86400000) throw new Error('Check the times and unpaid break. Report up to 24 hours at a time.')
       setConversionError(null)
       onSubmit(input)
     } catch (failure) {
@@ -696,7 +746,7 @@ function MissingTimeRequestModal({
         <section className="missing-time-request-identity" aria-label="Requesting employee">
           <span>Employee</span>
           <strong>{employeeName}</strong>
-          <small>This request is securely tied to your signed-in account.</small>
+          <small>Enter both times in your employee time zone: {continentalUsTimeZoneLabel(employeeTimeZone)} ({employeeTimeZone}).</small>
         </section>
 
         <div className="missing-time-request-grid">
@@ -711,11 +761,11 @@ function MissingTimeRequestModal({
           <label>
             <span>Clock-out time</span>
             <input disabled={pending} onChange={(event) => setClockOutTime(event.target.value)} required type="time" value={clockOutTime} />
-            <small>Choose the morning time for an overnight shift. SygShift will use the next day automatically.</small>
+            <small>For overnight work, confirm the next day's date below.</small>
           </label>
           {selectedPost ? <>
-            <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-in time" name="missingClockIn" showError={false} timeZone={selectedPost.timeZone} value={`${workDate}T${clockInTime}`} />
-            <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-out time" name="missingClockOut" showError={false} timeZone={selectedPost.timeZone} value={`${endDate}T${clockOutTime}`} />
+            <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-in time" name="missingClockIn" showError={false} timeZone={employeeTimeZone} value={`${workDate}T${clockInTime}`} />
+            <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-out time" name="missingClockOut" showError={false} timeZone={employeeTimeZone} value={`${endDate}T${clockOutTime}`} />
           </> : null}
           <label>
             <span>Unpaid break</span>
@@ -738,6 +788,16 @@ function MissingTimeRequestModal({
           </select>
         </label>
 
+        {selectedPost && selectedPost.timeZone !== employeeTimeZone ? (
+          <p>At the site ({selectedPost.timeZone}): {equivalent(workDate, clockInTime)} – {equivalent(endDate, clockOutTime)}</p>
+        ) : null}
+        {startMinutes === endMinutes ? <p role="alert">Clock-in and clock-out must differ.</p> : null}
+        {overnight ? <label className="time-workflow-confirm">
+          <input checked={confirmedRange === range} disabled={pending} type="checkbox"
+            onChange={(event) => setConfirmedRange(event.target.checked ? range : '')} />
+          <span>Confirm overnight work: clock-out is on {formatUsDateKey(endDate)} at {clockOutTime} in {employeeTimeZone}.</span>
+        </label> : null}
+        {errorMessage ? <p className="form-feedback form-feedback--error" role="alert">{errorMessage}</p> : null}
         <label className="missing-time-request-reason">
           <span>Explanation <strong>Required</strong></span>
           <textarea
@@ -857,7 +917,9 @@ function MyTimecardRow({
       <div className="my-time-row__hours">
         <strong>{payrollHours(occurrenceMinutes.paidMinutes)} hrs</strong>
         {occurrenceMinutes.overtimeMinutes > 0 ? <small>Full shift includes {payrollHours(occurrenceMinutes.overtimeMinutes)} hrs OT</small> : null}
-        <span>{occurrenceMinutes.breakMinutes} unpaid break min</span>
+        {row.rowKind === 'time_event' ? <span>
+          {occurrenceMinutes.grossMinutes} elapsed min · {occurrenceMinutes.breakMinutes} unpaid break min · {occurrenceMinutes.paidMinutes} worked min
+        </span> : null}
       </div>
       <div className="my-time-row__status">
         <TimeStatusBadge tone={ready ? 'good' : 'warning'}>{activeInProgress ? 'In progress' : ready ? 'Ready' : 'Needs review'}</TimeStatusBadge>

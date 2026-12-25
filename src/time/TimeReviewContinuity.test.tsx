@@ -105,6 +105,22 @@ beforeEach(() => {
 })
 
 describe('Time review continuity', () => {
+  it.each(['from=&through=', 'from=nonsense&through=2026-12-20', 'from=2026-12-20', 'from=2026-12-20&through=2026-12-20&through=2026-12-23'])(
+    'does not silently review or lock the current payroll period for %s', async query => {
+      mount('/payroll/review',query)
+      expect(await screen.findByText(/Enter both dates in order/)).toBeVisible()
+      expect(api.review).not.toHaveBeenCalled()
+      expect(api.lock).not.toHaveBeenCalled()
+      expect(screen.getByRole('button',{name:'Current open period'})).toBeEnabled()
+    },
+  )
+
+  it('shows actual daily work in hours and minutes, including overnight coverage', async () => {
+    api.daily.mockResolvedValue({ rows: [{...shift,actualPaidMinutes:573}], graceMinutes:120 })
+    mount('/time/daily-review',scope)
+    expect(await screen.findByText('9h 33m')).toBeVisible()
+    expect(screen.getByText(/started or ended in this range/)).toBeVisible()
+  })
   it('keeps invalid, cleared and reversed dates out of payroll review and loads once on correction', async () => {
     mount('/payroll/review', 'from=2026-10-01&through=2026-12-20')
     expect(await screen.findByText(/Choose a valid date range of up to 46 days/)).toBeVisible()

@@ -16,7 +16,6 @@ import { canAccessRoute } from '../app/accessPolicy'
 import { getSessionContext } from '../data/auth'
 import {
   getDailyAttendanceReview,
-  payrollHours,
   resolveDailyAttendanceReview,
   type AttendanceClientCreditStatus,
   type AttendanceReconciliationAction,
@@ -61,7 +60,7 @@ function reviewStatusLabel(row: AttendanceReconciliationRow): string {
 function varianceLabel(minutes: number): string {
   if (minutes === 0) return 'Matches plan'
   const direction = minutes > 0 ? 'over' : 'under'
-  return `${payrollHours(Math.abs(minutes))} hr ${direction}`
+  return `${rowHours(Math.abs(minutes))} ${direction}`
 }
 
 export function DailyAttendanceReviewPage() {
@@ -204,7 +203,7 @@ export function DailyAttendanceReviewPage() {
       <section className="time-card time-team-controls attendance-review-controls" aria-label="Daily attendance review controls">
         <TimeSectionHeader
           eyebrow="Review range"
-          summary={`Showing shifts that ended at least ${reviewQuery.data?.graceMinutes ?? 120} minutes ago.`}
+          summary={`Shifts that started or ended in this range and ended at least ${reviewQuery.data?.graceMinutes ?? 120} minutes ago. Times include overnight work.`}
           title="Choose the days to reconcile"
         />
         <div className="time-team-controls__grid">
@@ -257,7 +256,7 @@ export function DailyAttendanceReviewPage() {
                 <div className="attendance-review-row__metrics">
                   <span><strong>{row.scheduledEmployeeCount}/{row.headcountRequired}</strong> scheduled</span>
                   <span><strong>{row.actualEmployeeCount}/{row.headcountRequired}</strong> recorded</span>
-                  <span><strong>{payrollHours(row.actualPaidMinutes)} hr</strong> worked</span>
+                  <span><strong>{rowHours(row.actualPaidMinutes)}</strong> worked</span>
                   <span><strong>{varianceLabel(row.varianceMinutes)}</strong> variance</span>
                 </div>
                 <div className="attendance-review-row__flags">
@@ -454,5 +453,6 @@ function ReviewPeoplePanel({ emptyCopy, people, title }: { emptyCopy: string; pe
 }
 
 function rowHours(minutes: number): string {
-  return `${payrollHours(minutes)} hr`
+  const total = Math.round(minutes)
+  return `${Math.floor(total / 60)}h ${String(total % 60).padStart(2, '0')}m`
 }

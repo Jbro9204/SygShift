@@ -60,7 +60,7 @@ beforeEach(() => {
     employees: [{ id: employeeId, name: 'DST Test Guard', username: 'dst-test', employmentType: 'hourly' }],
     exceptions: [], manualEntries: [],
     posts: [{ id: postId, siteId: postId, postName: 'Test post', siteName: 'DST Test Site', siteCode: 'DST', timeZone: 'America/Denver' }],
-    serverTimestamp: '2026-11-01T08:30:47.125Z',
+    serverTimestamp: '2026-11-01T13:30:47.125Z',
     shifts: [{ shiftId, employeeId, startsAt: '2026-11-01T00:00:00.000Z', endsAt: '2026-11-01T13:00:00.000Z', timeZone: 'America/Denver', location: 'DST Test Site', postId }],
   }
 })
@@ -137,9 +137,12 @@ describe('Time Operations manual DST boundaries', () => {
     fireEvent.change(dialog.getByLabelText('Clock-in', { exact: true }), { target: { value: '2026-11-01T01:30' } })
     fireEvent.change(dialog.getByLabelText('Clock-out', { exact: true }), { target: { value: '2026-11-01T03:30' } })
     fireEvent.change(dialog.getByLabelText('Entry reason'), { target: { value: 'Controlled DST regression.' } })
+    expect(dialog.getByRole('button', { name: 'Save manual entry' })).toBeDisabled()
+    fireEvent.click(dialog.getByRole('checkbox'))
     fireEvent.click(dialog.getByRole('button', { name: 'Save manual entry' }))
     expect(state.create).not.toHaveBeenCalled()
     fireEvent.change(dialog.getByRole('combobox', { name: 'Clock-in clock occurrence' }), { target: { value: '2026-11-01T08:30:00.000Z' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
     fireEvent.click(dialog.getByRole('button', { name: 'Save manual entry' }))
     await waitFor(() => expect(state.create).toHaveBeenCalledWith(expect.objectContaining({
       clockInAt: '2026-11-01T08:30:00.000Z', clockOutAt: '2026-11-01T10:30:00.000Z',
@@ -190,6 +193,8 @@ describe('Time Operations manual DST boundaries', () => {
       fireEvent.change(location, { target: { value: alternatePost } })
     }
     fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: `Verified change: ${change}.` } })
+    expect(dialog.getByRole('button', { name: 'Save correction' })).toBeDisabled()
+    fireEvent.click(dialog.getByRole('checkbox'))
     fireEvent.click(dialog.getByRole('button', { name: 'Save correction' }))
     await waitFor(() => expect(state.rpc).toHaveBeenCalledWith('edit_manual_time_entry_checked', {
       target_manual_entry_id: manualEntry.id,
@@ -226,7 +231,90 @@ describe('Time Operations manual DST boundaries', () => {
     expect(reopened.getByRole('checkbox')).not.toBeChecked()
   })
 
+  it('never grants blanket warning approval for a new or changed manual entry', async () => {
+    const warning = new Error('Confirmation required: unusually_long_shift')
+    state.create.mockRejectedValueOnce(warning).mockRejectedValueOnce(warning)
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Add manual time' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText('Employee'), { target: { value: employeeId } })
+    fireEvent.change(dialog.getByLabelText(/^Site \/ post/), { target: { value: postId } })
+    fireEvent.change(dialog.getByLabelText('Work date'), { target: { value: '2026-10-31' } })
+    fireEvent.change(dialog.getByLabelText('Clock-in'), { target: { value: '2026-10-31T06:00' } })
+    fireEvent.change(dialog.getByLabelText('Clock-out'), { target: { value: '2026-10-31T22:00' } })
+    fireEvent.change(dialog.getByLabelText('Entry reason'), { target: { value: 'Reported shift' } })
+    const save = dialog.getByRole('button', { name: 'Save manual entry' })
+    for (const attempt of [0, 1]) {
+      expect(save).toBeDisabled()
+      fireEvent.click(dialog.getByRole('checkbox'))
+      fireEvent.click(save)
+      expect(await dialog.findByRole('alert')).toHaveTextContent('unusually long shift')
+      expect(state.create.mock.calls[attempt][0].confirmWarnings).toBe(false)
+      expect(save).toBeDisabled()
+      if (attempt === 0) {
+        fireEvent.click(dialog.getByRole('checkbox'))
+        fireEvent.change(dialog.getByLabelText('Clock-out'), { target: { value: '2026-10-31T21:00' } })
+        expect(dialog.queryByRole('alert')).toBeNull()
+      }
+    }
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(save)
+    await waitFor(() => expect(state.create.mock.calls[2][0].confirmWarnings).toBe(true))
+  })
+
+  it('requires another confirmation when a manual edit discloses a warning', async () => {
+    state.workspace.manualEntries = [manualEntry]
+    state.rpc.mockResolvedValueOnce({ data: null, error: { message: 'Confirmation required: outside_scheduled_shift' } })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: 'Checked shift' } })
+    const save = dialog.getByRole('button', { name: 'Save correction' })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(save)
+    expect(await dialog.findByRole('alert')).toHaveTextContent('outside scheduled shift')
+    expect(state.rpc.mock.calls[0][1].target_confirm_warnings).toBe(false)
+    expect(save).toBeDisabled()
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(save)
+    await waitFor(() => expect(state.rpc.mock.calls[1][1].target_confirm_warnings).toBe(true))
+  })
+
+  it('requires an audited reason and locks the paired void action to the selected snapshot', async () => {
+    state.workspace.manualEntries = [{ ...manualEntry, employeeId: 'd1000000-0000-4000-8000-000000000002' }]
+    state.rpc.mockResolvedValueOnce({ data: { id: manualEntry.id, voided: true }, error: null })
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Void pair' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const save = dialog.getByRole('button', { name: 'Void both punches' })
+    expect(save).toBeDisabled()
+    fireEvent.change(dialog.getByLabelText(/^Reason for voiding/), { target: { value: 'Duplicate pair verified.' } })
+    expect(save).toBeDisabled()
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(save)
+    await waitFor(() => expect(state.rpc).toHaveBeenCalledWith('void_manual_time_entry_checked', {
+      target_manual_entry_id: manualEntry.id, target_reason: 'Duplicate pair verified.',
+      expected_clock_in_at: manualEntry.clockInAt, expected_clock_out_at: manualEntry.clockOutAt, expected_last_edited_at: null,
+    }))
+    expect(await screen.findByText(/Both punches voided/)).toBeVisible()
+  })
+
+  it('blocks future manual edits even when confirmed and disallows self-void', async () => {
+    state.workspace.manualEntries = [manualEntry]
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    expect(screen.queryByRole('button', { name: 'Void pair' })).toBeNull()
+    const dialog = within(await screen.findByRole('dialog'))
+    fireEvent.change(dialog.getByLabelText('Clock-out'), { target: { value: '2026-11-01T06:47' } })
+    fireEvent.change(dialog.getByLabelText('Edit reason'), { target: { value: 'Future time test.' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Save correction' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('15 minutes')
+    expect(state.rpc).not.toHaveBeenCalled()
+  })
+
   it('preserves the trusted second-fold call-received instant when its field is unchanged', async () => {
+    state.workspace.serverTimestamp = '2026-11-01T08:30:47.125Z'
     renderPage()
     fireEvent.click(await screen.findByRole('button', { name: 'Report Sick / Call-Off' }))
     const dialog = within(await screen.findByRole('dialog'))
@@ -276,6 +364,7 @@ describe('Time Operations manual DST boundaries', () => {
     fireEvent.change(dialog.getByRole('combobox', { name: 'Clock-in clock occurrence' }), { target: { value: '2026-11-01T08:30:00.000Z' } })
     fireEvent.change(dialog.getByLabelText('Clock-out', { exact: true }), { target: { value: '2026-11-01T03:30' } })
     fireEvent.change(dialog.getByLabelText('Entry reason'), { target: { value: 'Queued snapshot regression.' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
     fireEvent.click(dialog.getByRole('button', { name: 'Save manual entry' }))
     fireEvent.submit(element.querySelector('form')!)
     await waitFor(() => expect(onMutate).toHaveBeenCalledTimes(1))

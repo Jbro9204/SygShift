@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { TimePayrollPage } from '../../src/time/TimePayrollPage'
 import { TimeTeamAttendancePage } from '../../src/time/TimeTeamAttendancePage'
+import { TimeWorkspace } from '../../src/time/TimeWorkspace'
 import { parseTimekeepingReview } from '../../src/data/timekeeping'
 import { setPayrollRefresh } from './scheduler-qa-data'
 import '../../src/index.css'
@@ -157,10 +158,24 @@ client.setQueryData(['time-maintenance-location-options'], [])
 for (const key of ['time-maintenance-add-shift-options', 'time-maintenance-shift-options']) {
   client.setQueryData([key, focused, employeeId], [published])
 }
+if (params.has('guard-clock')) {
+  client.setQueryData(['session-context'], {
+    employeeId, role: 'guard', displayName: employee.employeeName, hasMfa: true,
+    permissions: ['time.punch', 'time.self.view'],
+  })
+  client.setQueryData(['my-time-dashboard'], {
+    employee: { id: employeeId, timeZone: 'America/Denver' },
+    eligibleShifts: [], lastEvent: null, recentEvents: [], serverTimestamp,
+  })
+}
+const initialEntry = params.has('guard-clock') ? '/time/my-time'
+  : params.has('invalid-team') ? '/time/team?from=bad&through=' + through
+  : '/payroll/review?from=' + day + '&through=' + through
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}>
-    <MemoryRouter initialEntries={['/payroll/review?from=' + day + '&through=' + through]}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
+        <Route path="/time/my-time" element={<TimeWorkspace />} />
         <Route path="/payroll/*" element={<TimePayrollPage />} />
         <Route path="/time/team" element={<TimeTeamAttendancePage />} />
       </Routes>

@@ -289,7 +289,7 @@ export function AccountabilityPage() {
           value={summary.protected}
         />
         <TimeMetricCard
-          detail={`${workspace.exceptionSummaries.reduce((total, item) => total + item.blockingCount, 0)} blocking exception(s) remain${reviewQueueAllowed ? " in Review Queue" : " for an authorized timekeeper"}.`}
+          detail={`${workspace.exceptionSummaries.reduce((total, item) => total + item.blockingCount, 0)} accountability flag(s) in this date range. ${reviewQueueAllowed ? "Check Payroll Review for current export blockers." : "An authorized timekeeper reviews payroll separately."}`}
           icon={FileWarning}
           label="Hard Time Controls"
           tone={workspace.exceptionSummaries.length > 0 ? "danger" : "good"}

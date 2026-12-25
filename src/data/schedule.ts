@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { SessionContext } from './auth'
 import { getSupabaseClient } from '../lib/supabase'
-import { formatDualTimeRange } from '../lib/time'
+import { formatDualTime } from '../lib/time'
 import { scheduledOvertimeWeek } from '../lib/scheduledOvertime'
 import { employeeScheduleDisplayName, employeeScheduleGivenName } from '../lib/employeeName'
 
@@ -799,11 +799,23 @@ export async function removeScheduleDraftShift(input: RemoveDraftShiftInput): Pr
 }
 
 const count = z.number().int().nonnegative()
+const publicationWindow = z.object({
+  startsAt: z.string().datetime({ offset: true }),
+  endsAt: z.string().datetime({ offset: true }),
+  timeZone: z.string().min(1).refine((zone) => {
+    try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true } catch { return false }
+  }),
+  location: z.string().min(1), armed: z.boolean(), overtime: z.boolean(), workType: z.string(),
+})
+export type PublicationWindow = z.infer<typeof publicationWindow>
 const publicationImpact = z.object({
   scheduleId: z.string().uuid(), employeeId: z.string().uuid().nullable(),
   week: z.string(), revision: z.number().int().positive(), token: z.string().regex(/^[0-9a-f]{64}$/),
   added: count, changed: count, removed: count, affected: count, unchanged: count, reviews: count, prepared: count,
-  people: z.array(z.object({ name: z.string(), before: count, after: count, review: z.boolean() })),
+  people: z.array(z.object({
+    name: z.string(), before: count, after: count, review: z.boolean(),
+    liveWindows: z.array(publicationWindow), draftWindows: z.array(publicationWindow),
+  })),
 })
 
 export interface PublicationScope {
@@ -1005,8 +1017,9 @@ export function shiftOperationalDate(shift: ScheduleShift, timeZone = shift.time
   return `${part('year')}-${part('month')}-${part('day')}`
 }
 
-export function shiftTimeRange(shift: ScheduleShift, timeZone = shift.time_zone): string {
-  return formatDualTimeRange(shift.starts_at, shift.ends_at, timeZone)
+export function shiftTimeRange(shift: Pick<ScheduleShift, 'time_zone' | 'starts_at' | 'ends_at'>, timeZone = shift.time_zone): string {
+  const options = { timeZone, includeTimeZoneName: true }
+  return `${formatDualTime(shift.starts_at, options)} – ${formatDualTime(shift.ends_at, options)}`
 }
 
 export function assignmentName(assignment: ScheduleShift['assignments'][number]): string {

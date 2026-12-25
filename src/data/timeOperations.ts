@@ -59,6 +59,8 @@ const adjustmentRequestSchema = z.object({
   requestedPostId: z.string().uuid().nullable().optional().default(null),
   requestedLocation: z.string().nullable().optional().default(null),
   requestedTimeZone: z.string().nullable().optional().default(null),
+  employeeWorkDate: z.string().nullable().optional(),
+  requestedSiteTimeZone: z.string().nullable().optional(),
   requestedUnpaidBreakMinutes: z.number().int().nonnegative().optional().default(0),
   appliedTimeEventIds: z.array(z.string().uuid()).optional().default([]),
   reason: z.string(),
@@ -75,6 +77,11 @@ const missingTimeRequestWorkspaceSchema = z.object({
   canReviewAdjustments: z.boolean(),
   posts: z.array(postSchema),
   requests: z.array(adjustmentRequestSchema),
+  punchDecisions: z.array(z.object({
+    id: z.string().uuid(), employeeId: z.string().uuid(), employeeName: z.string(),
+    recordedAt: z.string(), kind: z.string(), approved: z.boolean(),
+    reviewedAt: z.string(), decisionNote: z.string().nullable(),
+  })).optional(),
 })
 
 const alertSchema = z.object({
@@ -274,6 +281,8 @@ export async function getMissingTimeRequestWorkspace(fromDate: string, throughDa
 }
 
 export async function submitMissingTimeRequest(input: {
+  employeeTimeZone: string
+  confirmedOvernight: boolean
   workDate: string
   requestedClockInAt: string
   requestedClockOutAt: string
@@ -281,7 +290,9 @@ export async function submitMissingTimeRequest(input: {
   unpaidBreakMinutes: number
   reason: string
 }) {
-  return rpc('submit_missing_time_request', {
+  return rpc('submit_employee_missing_time_request', {
+    expected_employee_zone: input.employeeTimeZone,
+    confirmed_overnight: input.confirmedOvernight,
     target_work_date: input.workDate,
     target_requested_clock_in_at: input.requestedClockInAt,
     target_requested_clock_out_at: input.requestedClockOutAt,
@@ -367,6 +378,16 @@ export async function editManualTimeEntry(input: {
     target_notes: input.notes ?? null,
     target_confirm_warnings: input.confirmWarnings,
   }, z.object({ id: z.string().uuid(), warningCodes: z.array(z.string()), lastEditedAt: z.string() }))
+}
+
+export async function voidManualTimeEntry(input: { entry: ManualTimeEntry; reason: string }) {
+  return rpc('void_manual_time_entry_checked', {
+    target_manual_entry_id: input.entry.id,
+    expected_clock_in_at: input.entry.clockInAt,
+    expected_clock_out_at: input.entry.clockOutAt,
+    expected_last_edited_at: input.entry.lastEditedAt,
+    target_reason: input.reason.trim(),
+  }, z.object({ id: z.string().uuid(), voided: z.literal(true) }))
 }
 
 export async function reviewTimeAdjustmentRequest(input: {

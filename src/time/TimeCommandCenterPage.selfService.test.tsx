@@ -115,7 +115,7 @@ function renderPage(page: 'command' | 'my-time') {
 function expectNoPrivilegedRequestOrPrompt() {
   expect(transport.rpc.mock.calls.every(([name]) => [
     'get_timekeeping_dashboard', 'get_payroll_period_context',
-    'get_timekeeping_review', 'get_missing_time_request_workspace',
+    'get_my_timekeeping_review', 'get_missing_time_request_workspace',
   ].includes(name))).toBe(true)
   expect(transport.rpc.mock.calls.map(([name]) => name)).not.toContain('get_timekeeping_review_v2')
   expect(prompts).toEqual([])
@@ -156,7 +156,7 @@ beforeEach(() => {
         { offset: 1, fromDate: '2026-10-11', throughDate: '2026-10-24' },
       ],
     }, error: null }
-    if (name === 'get_timekeeping_review') return { data: reviewPayload(args.target_from_date, args.target_through_date), error: null }
+    if (name === 'get_my_timekeeping_review') return { data: reviewPayload(args.target_from_date, args.target_through_date), error: null }
     if (name === 'get_missing_time_request_workspace') return { data: {
       serverTimestamp: now, canReviewAdjustments: false, posts: [], requests: [],
     }, error: null }
@@ -195,12 +195,12 @@ describe('employee own-time pages through the real data accessor', () => {
     ])).toMatchObject({ rows: [{ employeeId: ownEmployeeId }], summary: { paidMinutes: 360 } }))
     expect(screen.getByText('Selected Period').closest('article')).toHaveTextContent('6.00 hrs')
     expect(screen.getByText('Today').closest('article')).toHaveTextContent('8.00 hrs')
-    const previousCalls = transport.rpc.mock.calls.filter(([name]) => name === 'get_timekeeping_review').length
+    const previousCalls = transport.rpc.mock.calls.filter(([name]) => name === 'get_my_timekeeping_review').length
     await client.invalidateQueries({ queryKey: ['my-time-review'] })
-    await waitFor(() => expect(transport.rpc.mock.calls.filter(([name]) => name === 'get_timekeeping_review').length).toBeGreaterThan(previousCalls))
+    await waitFor(() => expect(transport.rpc.mock.calls.filter(([name]) => name === 'get_my_timekeeping_review').length).toBeGreaterThan(previousCalls))
     expect(picker).toHaveValue('1')
     expect(screen.getByText('Owned post 2026-10-11')).toBeVisible()
-    expect(transport.rpc).toHaveBeenCalledWith('get_timekeeping_review', { target_from_date: '2026-10-11', target_through_date: '2026-10-24' })
+    expect(transport.rpc).toHaveBeenCalledWith('get_my_timekeeping_review', { target_from_date: '2026-10-11', target_through_date: '2026-10-24' })
     expect(screen.queryByText('Never show this other site')).not.toBeInTheDocument()
     expectNoPrivilegedRequestOrPrompt()
   })

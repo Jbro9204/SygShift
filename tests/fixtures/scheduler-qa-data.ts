@@ -7,7 +7,7 @@ export const isTransientSharedIdentitySupabaseSessionError = () => false
 export const isActiveSupabaseClient = () => true
 const id = (n: number) => 'bb88e823-ecf5-4ac1-b33e-' + String(n).padStart(12,'0')
 const time_zone = 'America/Denver'
-const site = { id:id(80), code:'TEST', name:'Site T', time_zone }
+const site = { id:id(80), code:'TEST', name:'Site T', time_zone:sessionStorage.getItem('central-site')?'America/Chicago':time_zone }
 const post = { id:id(81), name:'Front Gate', site, requires_armed:false }
 const armedPost = { ...post, id:id(82), name:'Armed Gate', requires_armed:true }
 const restrictedPost = { ...post, id:id(83), name:'Restricted Gate', site:{ ...site, id:id(84), name:'Site R' } }
@@ -125,7 +125,11 @@ function lookup(name: string, args: Record<string,any> = {}) {
     case 'get_scheduler_roster_v1': {
       if(args.target_shift_id && sessionStorage.getItem('roster-error')) throw new Error('Synthetic roster interruption')
       const onLeave = leaveScenario && !leaveCleared && (args.target_shift_id === shift.id || args.shift_operational_dates?.includes('2030-01-08'))
-      return {siteId:args.target_site_id,mode:restricted?'restricted':'standard',canManage:true,review:[],
+      return {siteId:args.target_site_id,mode:restricted?'restricted':'standard',canManage:true,review:sessionStorage.getItem('weekly-checks')?[
+        {employeeId:id(0),shiftId:shift.id,blockers:[],warnings:['Documented scheduled overtime approval.']},
+        {employeeId:id(1),shiftId:shift.id,blockers:['Leave conflict'],warnings:['Documented availability override.']},
+        {employeeId:id(2),shiftId:shift.id,blockers:[],warnings:['Documented armed credential override.','New conflict']},
+      ]:[],
       employees:people.map((p,i)=>({
         employeeId:p.id,fieldStaff:true,trained:i===0,hasWorkedHere:i===0,expired:false,
         status:i===2?'restricted':saved===p.id?'approved':'default',expiresOn:null,available:true,
@@ -168,7 +172,10 @@ function lookup(name: string, args: Record<string,any> = {}) {
       if (personal && args.target_employee_id !== people[0].id) throw new Error('Incorrect employee')
       return {scheduleId:draft.id,employeeId:args.target_employee_id,revision:draft.revision,week,token:(personal?'a':'b').repeat(64),
         affected:personal?1:0,unchanged:26,added:personal?1:0,removed:0,changed:0,reviews:personal?1:0,prepared:personal?0:1,
-        people:personal?[{name:'Test McTester',before:0,after:1,review:true}]:[]}
+        people:personal?[{name:'Test McTester',before:0,after:1,review:true,liveWindows:[],draftWindows:[{
+          startsAt:'2030-01-08T15:00:00Z',endsAt:'2030-01-08T23:00:00Z',location:'Site T / Front Gate',
+          timeZone:'America/Denver',armed:false,overtime:false,workType:'post',
+        }]}]:[]}
     }
     case 'publish_schedule_draft_v2':
       if (args.target_schedule_id !== draft.id || args.review_token !== 'b'.repeat(64))

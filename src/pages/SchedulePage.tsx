@@ -1032,6 +1032,7 @@ function EditShiftDialog({
   const [startTime, setStartTime] = useState(shiftLocalTimeValue(shift, shift.starts_at))
   const [endTime, setEndTime] = useState(shiftLocalTimeValue(shift, shift.ends_at))
   const [confirmedRepeatedTimeKey, setConfirmedRepeatedTimeKey] = useState<string | null>(null)
+  const [overnightEdit, setOvernightEdit] = useState<string | null>(null)
   const [repeatedTimeError, setRepeatedTimeError] = useState<string | null>(null)
   const [headcount, setHeadcount] = useState(String(shift.headcount_required))
   const originalVisibleNotes = visibleShiftNotes(shift.notes)
@@ -1090,8 +1091,12 @@ function EditShiftDialog({
     ? scheduleRepeatedTimeConfirmationKey([editTimePreview.range], shift.time_zone)
     : null
   const editRepeatedTimeNeedsConfirmation = Boolean(editRepeatedTimeKey && confirmedRepeatedTimeKey !== editRepeatedTimeKey)
+  const overnightEditKey = timingReady && !preservesStoredRange && endTime <= startTime
+    ? JSON.stringify([shift.id, shift.time_zone, shiftDate, startTime, endTime]) : null
+  const overnightEditNeedsConfirmation = Boolean(overnightEditKey && overnightEdit !== overnightEditKey)
   useEffect(() => {
     setConfirmedRepeatedTimeKey(null)
+    setOvernightEdit(null)
     setRepeatedTimeError(null)
   }, [shiftDate, startTime, endTime, shift.time_zone])
   const editTimePreviewRows: ScheduleTimePreviewRow[] = [
@@ -1174,6 +1179,10 @@ function EditShiftDialog({
       const serializationError = storedScheduleRepeatedTimeEditError({ startsAt: shift.starts_at, endsAt: shift.ends_at }, requested, shift.time_zone)
       if (serializationError) throw new Error(serializationError)
       const unchanged = Date.parse(requested.startsAt) === Date.parse(shift.starts_at) && Date.parse(requested.endsAt) === Date.parse(shift.ends_at)
+      if (!unchanged && String(form.get('endTime')) <= String(form.get('startTime')) &&
+        overnightEdit !== JSON.stringify([shift.id, shift.time_zone, form.get('shiftDate'), form.get('startTime'), form.get('endTime')])) {
+        throw new Error('Confirm the shift ends the next day or correct the end time.')
+      }
       if (!unchanged) requireScheduleRepeatedTimeConfirmation([requested], shift.time_zone, confirmedRepeatedTimeKey)
     } catch (error) {
       setRepeatedTimeError(error instanceof Error ? error.message : 'The shift time could not be confirmed. No shift was changed.')
@@ -1233,6 +1242,11 @@ function EditShiftDialog({
           <label><span>End</span><input name="endTime" onChange={(event) => setEndTime(event.target.value)} required type="time" value={endTime} /></label>
           <label><span>Headcount</span><input min={1} name="headcount" onChange={(event) => setHeadcount(event.target.value)} required type="number" value={headcount} /></label>
         </div>
+        {overnightEditKey && <label className="schedule-workflow-confirmation check-field">
+          <input type="checkbox" required checked={!overnightEditNeedsConfirmation}
+            onChange={event => { setOvernightEdit(event.target.checked ? overnightEditKey : null); setRepeatedTimeError(null) }} />
+          <span>Confirm overnight shift: the end time is on the next day. Check both dates above.</span>
+        </label>}
         <div className="schedule-edit-form__details">
           <label className={workType === 'training' ? 'training-time-option is-selected' : 'training-time-option'}>
             <input checked={workType === 'training'} onChange={(event) => setWorkType(event.target.checked ? 'training' : 'post')} type="checkbox" />
@@ -1371,7 +1385,7 @@ function EditShiftDialog({
             Remove from draft
           </button>
           <button className="secondary-button" onClick={requestClose} type="button">Cancel</button>
-          <button className="primary-action" disabled={mutation.isPending || Boolean(editTimePreview.error) || editRepeatedTimeNeedsConfirmation || Boolean(availabilityConflict && !overrideNote.trim()) || !credentialOverrideReady || overtimePreviewBlocksSave || !overtimeOverrideReady} type="submit">
+          <button className="primary-action" disabled={mutation.isPending || Boolean(editTimePreview.error) || editRepeatedTimeNeedsConfirmation || overnightEditNeedsConfirmation || Boolean(availabilityConflict && !overrideNote.trim()) || !credentialOverrideReady || overtimePreviewBlocksSave || !overtimeOverrideReady} type="submit">
             {mutation.isPending ? 'Saving...' : 'Save draft shift'}
           </button>
         </div>
@@ -2442,6 +2456,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [reviewOnly, setReviewOnly] = useState(false)
   const [builderOpen, setBuilderOpen] = useState(false)
   const [confirmedOpenRepeatedTimeKey, setConfirmedOpenRepeatedTimeKey] = useState<string | null>(null)
+  const [confirmedOpenZone, setConfirmedOpenZone] = useState<string | null>(null)
+  const [confirmedOpenOvernight, setConfirmedOpenOvernight] = useState<string | null>(null)
   const [resolvingShift, setResolvingShift] = useState<ScheduleShift | null>(null)
   const [shiftEditor, setShiftEditor] = useState<ShiftEditorState | null>(null)
   const [recheckShiftId, setRecheckShiftId] = useState<string | null>(null)
@@ -2759,9 +2775,16 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     ? scheduleRepeatedTimeConfirmationKey(openShiftTimePreview.ranges, openShiftTimeBasisZone)
     : null
   const openRepeatedTimeNeedsConfirmation = Boolean(openRepeatedTimeKey && confirmedOpenRepeatedTimeKey !== openRepeatedTimeKey)
-  const openTimeSnapshot = JSON.stringify([activeSelectionOwnerId, openShiftTimeBasisZone, openShiftDateKeys, openShiftForm.startTime, openShiftForm.endTime])
+  const openTimeSnapshot = JSON.stringify([activeSelectionOwnerId, openShiftTimeBasisZone, openShiftDateKeys, openShiftForm.startTime, openShiftForm.endTime,
+    openShiftTimeBasisSource, openShiftSiteTimeZone, openShiftEmployee?.time_zone, openShiftForm.employeeId, openShiftForm.postId, openShiftForm.eventSiteId])
+  const differentZones = openShiftEmployee && openShiftSiteTimeZone && openShiftSiteTimeZone !== openShiftEmployee.time_zone
+  const openOvernight = openShiftTimePreview.range && openShiftForm.endTime <= openShiftForm.startTime
+  const openTimingUnconfirmed = Boolean((differentZones && confirmedOpenZone !== openTimeSnapshot)
+    || (openOvernight && confirmedOpenOvernight !== openTimeSnapshot))
   useEffect(() => {
     setConfirmedOpenRepeatedTimeKey(null)
+    setConfirmedOpenZone(null)
+    setConfirmedOpenOvernight(null)
   }, [builderOpen, openTimeSnapshot])
   const openShiftTimePreviewRows: ScheduleTimePreviewRow[] = openShiftTimeBasisZone ? [
     {
@@ -2902,6 +2925,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const createOpenShiftMutation = useMutation({
     mutationFn: async () => {
       const requestedDates = selectedOpenShiftDateKeys(openShiftForm, weekKey, weekEndKey)
+      if (openTimingUnconfirmed) throw new Error('Confirm the shift time details before saving.')
       if (!openShiftTimeBasisZone) {
         throw new Error('The shift time zone could not be confirmed. No new shifts were created.')
       }
@@ -3536,7 +3560,14 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   })
   const weeklyTeam = weeklyRoster.data?.employees ?? []
   const hoursByEmployee = new Map(weeklyTeam.map(row => [row.employeeId, row]))
-  const weeklyIssues = weeklyRoster.data?.review ?? []
+  const weeklyIssues = (weeklyRoster.data?.review ?? []).map(item => ({
+    ...item,
+    category: item.blockers.length ? 'Blocked' : item.warnings.length && item.warnings.every(note =>
+      note === 'Documented scheduled overtime approval.' || note === 'Documented armed credential override.'
+      || note === 'Documented availability override.') ? 'Documented only' : 'Check',
+  }))
+  const blockedAssignments = weeklyIssues.filter(item => item.category === 'Blocked').length
+  const checkAssignments = weeklyIssues.filter(item => item.category === 'Check').length
   function staffingCandidateNameById(id: string) {
     return employeeFilterOptions.find(item => item.id === id)?.name ?? 'Review assignment'
   }
@@ -3714,7 +3745,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   function handleCreateOpenShift(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBuilderMessage(null)
-    if (needsSelection || !openShiftCredentialOverrideReady || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending
+    if (needsSelection || openTimingUnconfirmed || !openShiftCredentialOverrideReady || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending
       || openShiftOvertimePreviewFailed || !openShiftOvertimeOverrideReady || missingCoverage || !previewDates.length) return
     createOpenShiftMutation.mutate()
   }
@@ -4557,6 +4588,19 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               <p className="form-note">Choose a site/post or event location to confirm the shift time basis before saving.</p>
             )}
 
+            {differentZones && <label className="schedule-workflow-confirmation check-field">
+              <input type="checkbox" required checked={confirmedOpenZone === openTimeSnapshot}
+                onChange={event => setConfirmedOpenZone(event.target.checked ? openTimeSnapshot : null)} />
+              <span><strong>Different time zones.</strong> {useEmployeeLocalTime
+                ? 'Assigning one employee switches these fields from site time to employee time.'
+                : 'Multi-person coverage uses site time, not employee time.'}
+                {' '}Confirm the times above in {useEmployeeLocalTime ? 'employee' : 'site'} time ({openShiftTimeBasisZone}).</span>
+            </label>}
+            {openOvernight && <label className="schedule-workflow-confirmation check-field">
+              <input type="checkbox" required checked={confirmedOpenOvernight === openTimeSnapshot}
+                onChange={event => setConfirmedOpenOvernight(event.target.checked ? openTimeSnapshot : null)} />
+              <span>Confirm overnight shift: the end time is on the next day for each selected date.</span>
+            </label>}
             <section className="schedule-builder-coverage-mix" aria-label="Coverage qualification mix">
               <div>
                 <span>Coverage plan</span>
@@ -4747,7 +4791,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               </button>
               <button
                 className="primary-action"
-                disabled={createOpenShiftMutation.isPending || builderOptionsQuery.isPending || needsSelection || missingCoverage || openRepeatedTimeNeedsConfirmation || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending || openShiftOvertimePreviewFailed || previewDates.length === 0 || Boolean(openShiftAvailabilityConflict && !openShiftForm.availabilityOverrideNote.trim()) || !openShiftCredentialOverrideReady || !openShiftOvertimeOverrideReady}
+                disabled={createOpenShiftMutation.isPending || builderOptionsQuery.isPending || needsSelection || missingCoverage || openRepeatedTimeNeedsConfirmation || openTimingUnconfirmed || !dutyConfirmed || openRoster.blocksSelection(openShiftForm.employeeId) || openShiftOvertimePreviewPending || openShiftOvertimePreviewFailed || previewDates.length === 0 || Boolean(openShiftAvailabilityConflict && !openShiftForm.availabilityOverrideNote.trim()) || !openShiftCredentialOverrideReady || !openShiftOvertimeOverrideReady}
                 type="submit"
               >
                 {createOpenShiftMutation.isPending
@@ -5189,14 +5233,15 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                     <span>{hourLabel(weeklyOvertime.reduce((sum, row) => sum + row.overtimeMinutes, 0))} OT · {weeklyOvertime.length} employees</span>
                     <span>{weeklyNear.length} approaching or at 40h</span>
                     <span>{openingLabel(scheduleSummary.open, scheduleSummary.remaining)}</span>
-                    <span>{weeklyIssues.length} coverage flags</span>
+                    <span>{blockedAssignments} blocked · {checkAssignments} to check · {weeklyIssues.length - blockedAssignments - checkAssignments} documented only</span>
                   </summary>
                   <div className="scheduler-readiness__list">
                     <p>Sunday–Saturday · Denver time. Scheduled hours, not punches. Review the full week before publishing.</p>
-                    {weeklyIssues.map(({ shiftId, employeeId, blockers, warnings }) => {
+                    <p>Each assignment is counted once. Documented overrides alone do not need another approval.</p>
+                    {weeklyIssues.map(({ shiftId, employeeId, blockers, warnings, category }) => {
                       const s = scheduleQuery.data?.shifts.find(item => item.id === shiftId)
                       const employee = builderOptionsQuery.data?.employees.find(item => item.id === employeeId)
-                      return <p key={shiftId + employeeId}><strong>{staffingCandidateNameById(employeeId)}</strong>
+                      return <p key={shiftId + employeeId}><strong>{category} · {staffingCandidateNameById(employeeId)}</strong>
                         {s && ' · ' + shiftSiteLabel(s) + ' · ' + dateKeyDisplay(shiftOperationalDate(s)) + ' · ' + shiftTimeRange(s)}
                         {' — '}{[...blockers, ...warnings].join(' · ')}
                         {s && employee && hasLeaveConflict(blockers) && <ManageTimeOff

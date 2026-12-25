@@ -241,6 +241,7 @@ export function OverviewPage() {
   function quickPunch(kind = timeAction.kind) {
     if (!kind || !timekeepingQuery.data || timekeepingQuery.isError || !punchAllowed || punchLocked.current || punchMutation.isPending) return
     if (kind === 'clock_in' && !plan?.target) return
+    if (kind === 'clock_in' && plan?.resume && !window.confirm('Resume work on the same shift? This starts a new time segment and keeps your previous punches.')) return
     punchLocked.current = true
     punchMutation.mutate({
       kind,
@@ -610,8 +611,8 @@ function ModuleRetry({ className = '', label, onRetry }: { className?: string; l
 function WorkspaceSection({ items, metrics, title }: { items: HomeLink[]; metrics?: OverviewMetrics; title: string }) {
   function workspacePreview(item: HomeLink): string {
     if (item.path === '/scheduler') return metrics?.openShifts ? `${metrics.openShifts} open shift${metrics.openShifts === 1 ? '' : 's'} need coverage.` : 'No open shifts need attention.'
-    if (item.path === '/time/team') return metrics?.clockExceptions ? `${metrics.clockExceptions} clock exception${metrics.clockExceptions === 1 ? '' : 's'} need review.` : 'No clock exceptions need review.'
-    if (item.path === '/payroll') return metrics?.clockExceptions ? 'Resolve time exceptions before payroll handoff.' : 'Payroll review is ready for its next step.'
+    if (item.path === '/time/team') return metrics?.clockExceptions ? `${metrics.clockExceptions} clock exception${metrics.clockExceptions === 1 ? '' : 's'} need review.` : 'Open Team Time for current attendance. Payroll blockers are shown separately.'
+    if (item.path === '/payroll') return metrics?.clockExceptions ? 'Resolve time exceptions before payroll handoff.' : 'Open Payroll to check period totals, in-progress shifts and blockers.'
     return item.description
   }
 

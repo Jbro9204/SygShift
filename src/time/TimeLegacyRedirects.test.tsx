@@ -47,6 +47,7 @@ describe('Time Tools destinations', () => {
       </QueryClientProvider>,
     )
     expect(await screen.findByTestId('destination')).toHaveTextContent(path + suffix)
+    expect(screen.getByText(path === '/time/team' ? /Time Tools now opens Team Attendance/ : /Time Tools now opens My Time/)).toBeVisible()
     expect(Boolean(screen.queryByRole('link', { name: 'Team' }))).toBe(path === '/time/team')
   })
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, waitFor, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { TimeOperationsPage } from './TimeOperationsPage'
@@ -45,13 +45,15 @@ const workspaceState = vi.hoisted(() => ({
   callOffReports: [] as CallOffFixture[],
 }))
 
+const reviewDecision = vi.hoisted(() => vi.fn())
 vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true }))
 vi.mock('../data/auth', () => ({
-  getSessionContext: async () => ({ employeeId: '4c94b87b-2ac2-4abc-9d3f-46bd82e1989c' }),
+  getSessionContext: async () => ({ permissions: ['time.manage'], employeeId: '4c94b87b-2ac2-4abc-9d3f-46bd82e1989c' }),
 }))
 vi.mock('../data/timeOperations', async (original) => ({
   ...await original<typeof import('../data/timeOperations')>(),
   getMissingTimeRequestWorkspace: async () => ({ requests: [] }),
+  reviewTimeAdjustmentRequest: reviewDecision,
   getTimekeepingOperationsWorkspace: async () => ({
     adjustmentRequestActions: [],
     adjustmentRequests: [{
@@ -100,6 +102,8 @@ vi.mock('../data/timekeeping', async (original) => ({
 
 describe('Time Operations unified request queue', () => {
   beforeEach(() => {
+    HTMLDialogElement.prototype.showModal = vi.fn(function showModal(this: HTMLDialogElement) { this.open = true })
+    HTMLDialogElement.prototype.close = vi.fn(function close(this: HTMLDialogElement) { this.open = false })
     workspaceState.alerts = []
     workspaceState.callOffReports = []
   })
@@ -118,9 +122,49 @@ describe('Time Operations unified request queue', () => {
 
     const reviewLinks = screen.getAllByRole('link', { name: 'Review' })
     expect(reviewLinks).toHaveLength(1)
+    expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('request=679e0c0a-f4e8-4894-b8d3-6cda8d09f1cb'))
     expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('show=pending_correction'))
     expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('from=2026-09-06&through=2026-09-08'))
     expect(reviewLinks[0]).toHaveAttribute('href', expect.stringContaining('employee=f62ca89e-66fb-4d7c-bdf3-922d3b4e04a9'))
+  })
+
+  it.each([false, true])('never pre-authorizes undisclosed warnings on approval (warning: %s)', async (warning) => {
+    reviewDecision.mockReset().mockResolvedValue({})
+    if (warning) reviewDecision.mockRejectedValueOnce(new Error('Review and confirm these warnings before approval: long_shift.'))
+    render(<QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter initialEntries={['/time/operations?request=95b19ab2-5af6-483f-89cf-106e438cf3d1']}>
+        <TimeOperationsPage />
+      </MemoryRouter>
+    </QueryClientProvider>)
+    const dialog = within(await screen.findByRole('dialog'))
+    const save = dialog.getByRole('button', { name: 'Save decision' })
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'approved' } })
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Verified with supervisor' } })
+    fireEvent.click(dialog.getByRole('checkbox'))
+    fireEvent.click(save)
+    await waitFor(() => expect(reviewDecision.mock.calls[0][0].confirmWarnings).toBe(false))
+    if (warning) {
+      expect(await dialog.findByRole('alert')).toHaveTextContent('long shift')
+      expect(save).toBeDisabled()
+      fireEvent.click(dialog.getByRole('checkbox'))
+      fireEvent.click(save)
+      await waitFor(() => expect(reviewDecision.mock.calls[1][0].confirmWarnings).toBe(true))
+    }
+  })
+
+  it('opens the requested punch, not an unrelated adjustment, and requires a decision note', async () => {
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter initialEntries={['/time/operations?request=679e0c0a-f4e8-4894-b8d3-6cda8d09f1cb']}>
+        <TimeOperationsPage />
+      </MemoryRouter>
+    </QueryClientProvider>)
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText('Clock-in needs correction.')).toBeVisible()
+    const save = dialog.getByRole('button', { name: 'Save decision' })
+    fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'approve' } })
+    expect(save).toBeDisabled()
+    fireEvent.change(dialog.getByRole('textbox'), { target: { value: 'Verified with supervisor' } })
+    expect(save).toBeEnabled()
   })
 
   it('keeps urgent and call-off queues limited to the current response window', async () => {

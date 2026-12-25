@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { getSupabaseClient } from '../lib/supabase'
+import { personalNotice } from './personalNotice'
 
 const badgeSchema = z.object({ unread: z.number().int().nonnegative(), requiresAction: z.number().int().nonnegative(), urgent: z.number().int().nonnegative() })
 const notificationSchema = z.object({
@@ -45,7 +46,8 @@ export async function getMyNotifications(input: { filter: 'all' | 'unread' | 'ac
     target_filter: input.filter, target_category: input.category, target_page: input.page, target_page_size: input.pageSize,
   })
   if (error) notificationError(error, 'Your notifications could not be loaded.')
-  return inboxSchema.parse(data)
+  const result = inboxSchema.parse(data)
+  return { ...result, notifications: result.notifications.map(personalNotice) }
 }
 
 export async function markMyNotificationRead(notificationId: string) {

@@ -44,7 +44,7 @@ import {
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatOperationalDateTime } from '../lib/time'
-import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from './timekeepingReviewRetry'
+import { selectedReviewDates, shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from './timekeepingReviewRetry'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { canExportPayroll, canManageTime, canOverridePayrollAssignment, canViewTeamTime, timeToolsDestination } from './timePermissions'
 import { completedPayrollPeriod, currentPayrollPeriod, formatUsDateKey, shiftPayrollPeriod, type TimePeriod } from './timeRules'
@@ -100,10 +100,6 @@ function payrollWorkspaceSection(pathname: string): PayrollWorkspaceSection {
   if (pathname.startsWith('/payroll/export')) return 'export'
   if (pathname.startsWith('/payroll/rules')) return 'rules'
   return 'overview'
-}
-
-function validDateKey(value: string | null): value is string {
-  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value))
 }
 
 function TrainingPreview({ fromDate, throughDate }: Pick<TimePeriod, 'fromDate' | 'throughDate'>) {
@@ -328,7 +324,7 @@ function PeriodControls({
     <section className="time-card payroll-period-controls" aria-label="Payroll export date range">
       <TimeSectionHeader
         eyebrow="Pay period"
-        summary="The selected period stays with you across every Payroll page and after a reload."
+        summary="Choose up to 46 days. The selected period stays with you across Payroll pages and after a reload."
         title="Selected pay period"
       />
       {validPeriod ? <div className="payroll-period-status" aria-label="Selected payroll weeks">
@@ -341,7 +337,7 @@ function PeriodControls({
             {throughDate >= addDateDays(fromDate, 7) ? <span>Week 2 starts {formatUsDateKey(addDateDays(fromDate, 7))}</span> : null}
           </>
         )}
-      </div> : <p role="alert">Choose a valid date range of up to 46 days. No review has been requested for these dates.</p>}
+      </div> : <p role="alert">Choose a valid date range of up to 46 days. Enter both dates in order or choose Current open period. No review has been requested for these dates.</p>}
       <div className="payroll-period-controls__fields">
         <label>
           <span>From</span>
@@ -1048,13 +1044,7 @@ export function TimePayrollPage() {
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeSection = payrollWorkspaceSection(location.pathname)
-  const defaultPeriod = currentPayrollPeriod()
-  const requestedFromDate = searchParams.get('from')
-  const requestedThroughDate = searchParams.get('through')
-  const hasRequestedPeriod = validDateKey(requestedFromDate) && validDateKey(requestedThroughDate)
-  const [fromDate, setFromDate] = useState(hasRequestedPeriod ? requestedFromDate : defaultPeriod.fromDate)
-  const [throughDate, setThroughDate] = useState(hasRequestedPeriod ? requestedThroughDate : defaultPeriod.throughDate)
-  const [rangeTouched, setRangeTouched] = useState(hasRequestedPeriod)
+  const requestedDates = selectedReviewDates(searchParams)
   const [exportNote, setExportNote] = useState('')
   const [focusRequest, setFocusRequest] = useState<TimeMaintenanceFocusRequest | null>(null)
   const [selectedBlockerRow, setSelectedBlockerRow] = useState<TimekeepingReviewRow | null>(null)
@@ -1076,8 +1066,6 @@ export function TimePayrollPage() {
   const assignmentCorrectionAllowed = canOverridePayrollAssignment(sessionQuery.data)
   const toolsDestination = timeToolsDestination(sessionQuery.data)
   const rulesAllowed = sessionQuery.data?.role === 'admin'
-  const validPeriod = validTimeReviewPeriod(fromDate, throughDate)
-  const reviewNeeded = activeSection !== 'rules' && validPeriod
   const rulesQuery = useQuery({
     enabled: isSupabaseConfigured
       && sessionQuery.isSuccess
@@ -1085,14 +1073,17 @@ export function TimePayrollPage() {
     queryKey: ['time-payroll-rules'],
     queryFn: getPayrollRules,
   })
+  const { fromDate, throughDate } = requestedDates ?? currentPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
+  const validPeriod = validTimeReviewPeriod(fromDate, throughDate)
+  const reviewNeeded = activeSection !== 'rules' && validPeriod
   useEffect(() => {
-    if (rangeTouched || !rulesQuery.data) return
+    if (searchParams.has('from') || searchParams.has('through') || !rulesQuery.data) return
     const activePeriod = currentPayrollPeriod(undefined, rulesForPeriod(rulesQuery.data))
-    setFromDate(activePeriod.fromDate)
-    setThroughDate(activePeriod.throughDate)
-    setRangeTouched(true)
-    setSearchParams({ from: activePeriod.fromDate, through: activePeriod.throughDate }, { replace: true })
-  }, [rangeTouched, rulesQuery.data, setSearchParams])
+    const next = new URLSearchParams(searchParams)
+    next.set('from', activePeriod.fromDate)
+    next.set('through', activePeriod.throughDate)
+    setSearchParams(next, { replace: true })
+  }, [rulesQuery.data, searchParams, setSearchParams])
 
   const reviewQuery = useQuery({
     enabled: isSupabaseConfigured && sessionQuery.isSuccess && reviewAllowed && reviewNeeded,
@@ -1317,12 +1308,12 @@ export function TimePayrollPage() {
     },
   }
 
-  function setPeriod(period: Pick<TimePeriod, 'fromDate' | 'throughDate'>, touched = true) {
+  function setPeriod(period: Pick<TimePeriod, 'fromDate' | 'throughDate'>) {
     setTimecardReceipt('')
-    setFromDate(period.fromDate)
-    setThroughDate(period.throughDate)
-    setRangeTouched(touched)
-    setSearchParams({ from: period.fromDate, through: period.throughDate }, { replace: true })
+    const next = new URLSearchParams(searchParams)
+    next.set('from', period.fromDate)
+    next.set('through', period.throughDate)
+    setSearchParams(next, { replace: true })
   }
 
   function openRowBlocker(row: TimekeepingReviewRow) {
@@ -1752,25 +1743,25 @@ export function TimePayrollPage() {
           <div className="payroll-correction-modal__body">
             <div className="payroll-correction-modal__request">
               <TimeStatusBadge tone="warning">{selectedCorrection.voided ? 'Void requested' : 'Time change requested'}</TimeStatusBadge>
-              <strong>{selectedCorrection.employeeName}</strong>
+              <strong>{selectedCorrection.employeeName}</strong><small>Request #{selectedCorrection.id.slice(0, 8)}</small>
               <span>Original: {formatOperationalDateTime(selectedCorrection.recordedAt, { includeTimeZoneName: true })}</span>
               {selectedCorrection.replacementTime ? <span>Requested: {formatOperationalDateTime(selectedCorrection.replacementTime, { includeTimeZoneName: true })}</span> : null}
               <p>{selectedCorrection.reason}</p>
             </div>
             <label>
-              <span>Decision note <small>Optional</small></span>
+              <span>Decision note <small>Required · minimum 3 characters</small></span>
               <textarea
                 maxLength={240}
                 onChange={(event) => setCorrectionNote(event.target.value)}
-                placeholder="Add context for the payroll audit trail."
+                required minLength={3} placeholder="Explain the decision for the employee."
                 rows={3}
                 value={correctionNote}
               />
             </label>
             {correctionDecisionMutation.isError ? <p className="form-feedback form-feedback--error" role="alert">{correctionDecisionMutation.error.message}</p> : null}
             <div className="payroll-correction-modal__actions">
-              <TimeButton disabled={correctionDecisionMutation.isPending} onClick={() => correctionDecisionMutation.mutate({ approved: false, correctionId: selectedCorrection.id, note: correctionNote.trim() || null })} variant="danger">Decline</TimeButton>
-              <TimeButton disabled={correctionDecisionMutation.isPending} onClick={() => correctionDecisionMutation.mutate({ approved: true, correctionId: selectedCorrection.id, note: correctionNote.trim() || null })} variant="primary">Approve correction</TimeButton>
+              <TimeButton disabled={correctionDecisionMutation.isPending || correctionNote.trim().length < 3} onClick={() => correctionDecisionMutation.mutate({ approved: false, correctionId: selectedCorrection.id, note: correctionNote.trim() || null })} variant="danger">Decline</TimeButton>
+              <TimeButton disabled={correctionDecisionMutation.isPending || correctionNote.trim().length < 3} onClick={() => correctionDecisionMutation.mutate({ approved: true, correctionId: selectedCorrection.id, note: correctionNote.trim() || null })} variant="primary">Approve correction</TimeButton>
             </div>
           </div>
         </ModalDialog>

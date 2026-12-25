@@ -11,8 +11,24 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
     create function public.has_mfa() returns boolean language sql stable as $$select current_setting('fixture.mfa',true)='true'$$;
     ${legacy.slice(legacy.indexOf('create table public.schedule_acknowledgments'), legacy.indexOf('create trigger schedule_acknowledgments_updated_at'))}
     ${legacy.slice(legacy.indexOf('create or replace function private.create_schedule_acknowledgments'), legacy.indexOf('-- One query supplies a concise employee action queue'))}`)
-  seed({ secondClient:true })
+  seed({ secondClient:true, started:true })
+  const extract = (file, name) => {
+    const source = read('supabase/migrations/' + file + '.sql')
+    const begin = source.indexOf('create or replace function private.' + name + '(')
+    if (begin < 0) throw Error('Missing fixture function: ' + name)
+    return source.slice(begin,source.indexOf('$$;',begin)+3)
+  }
   sql(context() + `
+    alter table public.events add column location_name text;
+    alter table public.employees add column preferred_name text;
+    alter table public.time_events add column kind text default 'clock_in';
+    update public.employees set first_name='Test',last_name='McTester' where id='${otherGuard}';
+    insert into public.time_events(id,employee_id,shift_id,occurred_at,kind)
+    select md5('attendance-'||n)::uuid,'${otherGuard}','${id(51)}',starts_at+make_interval(mins=>5*n),
+      (array['clock_in','break_start','break_end','clock_out','clock_in','clock_out'])[n]
+    from public.shifts cross join generate_series(1,6) n where id='${id(51)}';
+    ${extract('20260906154620_dispatch_primary_shift_timekeeping','shift_assignment_type')}
+    ${extract('20260903132400_concurrent_dispatch_phone_duty','assignment_overlap_conflict')}
     insert into public.employees(id,first_name,last_name,status,time_zone)
       select md5(i::text)::uuid,'QA','Guard '||i,'active','America/Denver' from generate_series(1,25) i;
     insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,created_by)
@@ -33,6 +49,22 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   const enforcement = read('supabase/migrations/20261224214522_enforce_reviewed_publication.sql')
   sql(`begin;\n${migrationBody(enforcement)}\nrollback;`)
   sql(enforcement)
+  const windows = read('supabase/migrations/20261225020000_schedule_review_windows_and_overlap.sql')
+  sql(`begin;\n${migrationBody(windows)}\nrollback;`)
+  check(sql("select to_regprocedure('private.publication_windows_v1(jsonb,jsonb)') is null"),'t','Window migration rehearsal rolls back')
+  sql(windows)
+  check(sql(`select count(*) from public.time_events where employee_id='${otherGuard}' and shift_id='${id(51)}'`),'6','Edited guard has a break and two completed time segments')
+  // Exercise the real conflict lookup on every copied assignment in both
+  // publication and rebase. The isolated cluster has no production triggers.
+  sql(`create function private.validate_fixture_overlap() returns trigger language plpgsql as $fn$
+    begin
+      if private.assignment_overlap_conflict(new.id,new.shift_id,new.employee_id) is not null then
+        raise check_violation using message='Unexpected overlapping assignment.';
+      end if;
+      return new;
+    end $fn$;
+    create trigger validate_fixture_overlap before insert on public.shift_assignments
+      for each row execute function private.validate_fixture_overlap();`)
   for (const role of ['anon', 'authenticated', 'service_role']) {
     for (const endpoint of ['publish_schedule_draft(uuid)', 'publish_employee_schedule_slice(uuid,uuid)']) {
       check(sql(`select has_function_privilege('${role}','public.${endpoint}','execute')`),'f',
@@ -56,6 +88,11 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
     update public.shifts set notes='Unrelated draft instruction' where id='${selected}';`)
   const scoped = preview(draft,otherGuard)
   check([scoped.affected,scoped.reviews,scoped.unchanged,scoped.changed],[1,1,26,1],'Preview reflects employee scope and changes, not unrelated edits')
+  const [person] = scoped.people
+  check([person.name,person.liveWindows.length,person.draftWindows.length],['Test McTester',1,1],'Exact guard and changed windows only')
+  check(Date.parse(person.draftWindows[0].endsAt)-Date.parse(person.liveWindows[0].endsAt),20*60_000,'Preview shows the actual changed end time')
+  check(person.draftWindows[0].timeZone,'America/Denver','Preview preserves the saved zone')
+  check(JSON.stringify(scoped).includes('Unrelated draft instruction'),false,'Only safe fields in scoped preview')
   check(preview(draft).affected,2,'Full-week review includes both draft changes')
   const employeePublish = token => `public.publish_employee_schedule_slice_v2('${draft}','${otherGuard}','${token}')`
   rejected(context()+`perform ${employeePublish(unchanged.token)};`,'23514')
@@ -74,6 +111,9 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   check(acks(unaffected),before,'All 26 unaffected reviews, including the original signature, are byte-for-byte unchanged')
   check(sql(`select string_agg(status,',' order by schedule_revision) from public.schedule_acknowledgments where employee_id='${otherGuard}'`),'superseded,pending','Viewed schedule superseded once for a changed shift')
   check(protectedSnapshot(),existing,'Scoped publication leaves evidence, original assignments, punches and payroll intact')
+  rejected(context()+`perform ${employeePublish(scoped.token)};`,'23514')
+  check(sql(`select count(*) from public.schedule_acknowledgments where employee_id='${otherGuard}' and status='pending'`),'1','Retry does not create another pending acknowledgment')
+  sql('drop trigger validate_fixture_overlap on public.shift_assignments; alter table public.time_events drop column kind;')
   const final = preview(next.id)
   check([final.affected,final.reviews,final.changed],[1,1,1],'Instruction update still exists in the rebased draft')
   sql(context()+`set role authenticated; select public.publish_schedule_draft_v2('${next.id}','${final.token}');`)

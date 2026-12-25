@@ -6,6 +6,31 @@ async function openReview(page: Page, scenario: string) {
   await expect(page.getByRole('heading', { name: 'Payroll Review Queue' })).toBeVisible()
 }
 
+test('McTester: the Guard clock and tabs fit a 320 px phone without a scroll strip', async ({page}) => {
+  await page.context().route('**/*', route => route.request().url().startsWith('http://127.0.0.1:4298/') ? route.continue() : route.abort())
+  await page.setViewportSize({width:320,height:700})
+  await page.goto('/tests/fixtures/payroll-review.html?guard-clock')
+  await expect(page.getByText('SygShift Time')).toBeVisible()
+  await expect(page.getByRole('button', {name:'Clock in'})).toBeDisabled()
+  await expect(page.getByRole('link', {name:'Report Missing Shift'})).toBeVisible()
+  for (const selector of ['body','.time-workspace-tabs','.time-workspace-clock','.time-workspace-header']) {
+    expect(await page.locator(selector).evaluate(el => el.scrollWidth-el.clientWidth),selector).toBeLessThanOrEqual(1)
+  }
+})
+
+test('Team dates: an invalid link blocks the review until the correct period is selected', async ({page}) => {
+  await page.context().route('**/*', route => route.request().url().startsWith('http://127.0.0.1:4298/') ? route.continue() : route.abort())
+  await page.goto('/tests/fixtures/payroll-review.html?invalid-team')
+  await expect(page.getByRole('alert')).toContainText('46 days')
+  await expect(page.getByRole('button',{name:'Use current week'})).toBeVisible()
+  await expect(page.getByText('Test McTester')).toHaveCount(0)
+  await page.getByLabel('From',{exact:true}).fill('2026-12-20')
+  await expect(page.getByText('Test McTester').first()).toBeVisible()
+  await page.getByLabel('Through',{exact:true}).fill('')
+  await expect(page.getByRole('alert')).toContainText('46 days')
+  await expect(page.getByText('Test McTester')).toHaveCount(0)
+})
+
 async function exportLock(page: Page) {
   await page.getByRole('link', { name: 'Export & History' }).click()
   await page.getByLabel('Export note').fill('Check eligibility only; never lock')

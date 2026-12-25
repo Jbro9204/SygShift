@@ -71,14 +71,16 @@ function OpportunityCard({
         </div>
         <div>
           <dt>Job details</dt>
-          <dd>{opportunityDescription(opportunity) ?? 'No extra description has been entered yet.'}</dd>
+          <dd>{canRequest
+            ? [opportunity.requires_armed ? 'Armed' : 'Unarmed', opportunity.event ? 'event' : 'post', 'at', opportunityLocation(opportunity)].join(' ')
+            : opportunityDescription(opportunity) ?? 'No extra description has been entered yet.'}</dd>
         </div>
         <div>
           <dt>Pay</dt>
           <dd>{opportunityPayLabel(opportunity)}</dd>
         </div>
       </dl>
-      {source.reviewNeeded ? (
+      {source.reviewNeeded && !canRequest ? (
         <div className="opportunity-card__source-note" aria-label="Schedule assignment review">
           {source.assignee ? <span><strong>Original assignee:</strong> {source.assignee}</span> : null}
           {source.context ? <span><strong>Schedule context:</strong> {source.context}</span> : null}
@@ -174,8 +176,7 @@ export function EventsPage() {
           <p className="eyebrow">Operations</p>
           <h1>Events &amp; openings</h1>
           <p className="page-summary">
-            Published opportunities in one place, with armed-work safeguards and supervisor review
-            markers kept visible before a guard requests the work.
+            Check the location, qualifications and hours before requesting a published opening.
           </p>
         </div>
       </section>

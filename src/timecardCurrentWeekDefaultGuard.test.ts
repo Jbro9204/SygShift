@@ -14,7 +14,9 @@ describe('timecard current-week defaults', () => {
   })
 
   it('opens Team Attendance to the current week and preserves deliberate ranges in the URL', () => {
-    expect(teamAttendancePage).toContain('requestedPeriod ?? currentPayrollWeek()')
+    expect(teamAttendancePage).toContain('selectedReviewDates(searchParams) ?? activePeriod')
+    expect(teamAttendancePage).toContain('validTimeReviewPeriod(fromDate, throughDate)')
+    expect(teamAttendancePage).toContain('teamAllowed && validPeriod')
     expect(teamAttendancePage).toContain('currentPayrollWeek(undefined, rulesForWeek(rulesQuery.data))')
     expect(teamAttendancePage).toContain("nextSearchParams.set('from', period.fromDate)")
     expect(teamAttendancePage).toContain("nextSearchParams.set('through', period.throughDate)")

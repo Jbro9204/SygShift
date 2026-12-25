@@ -33,6 +33,8 @@ describe('employee missing-time request guardrails', () => {
     })
 
     await submitMissingTimeRequest({
+      employeeTimeZone: 'America/Denver',
+      confirmedOvernight: false,
       workDate: '2026-08-21',
       requestedClockInAt: '2026-08-21T14:00:00.000Z',
       requestedClockOutAt: '2026-08-21T22:30:00.000Z',
@@ -42,7 +44,9 @@ describe('employee missing-time request guardrails', () => {
     })
 
     expect(rpc).toHaveBeenCalledOnce()
-    expect(rpc).toHaveBeenCalledWith('submit_missing_time_request', {
+    expect(rpc).toHaveBeenCalledWith('submit_employee_missing_time_request', {
+      expected_employee_zone: 'America/Denver',
+      confirmed_overnight: false,
       target_work_date: '2026-08-21',
       target_requested_clock_in_at: '2026-08-21T14:00:00.000Z',
       target_requested_clock_out_at: '2026-08-21T22:30:00.000Z',

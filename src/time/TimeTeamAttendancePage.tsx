@@ -29,6 +29,7 @@ import { currentPayrollWeek, formatUsDateKey, type TimePeriod } from './timeRule
 import { canManageTime, canViewTeamTime } from './timePermissions'
 import { timeCorrectionReviewPath } from './timeCorrectionWorkflow'
 import { teamAttendanceReviewState } from './teamAttendanceReviewState'
+import { selectedReviewDates, validTimeReviewPeriod } from './timekeepingReviewRetry'
 import { buildTeamRows, type TeamClockState } from './teamAttendanceRows'
 import {
   TimeAlertCard,
@@ -47,19 +48,6 @@ function rulesForWeek(rules?: Awaited<ReturnType<typeof getPayrollRules>>): Para
   return {
     weekStartsOn: rules.weekStartsOn,
   }
-}
-
-function isDateKey(value: string | null): value is string {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
-  const parsed = new Date(`${value}T12:00:00`)
-  return !Number.isNaN(parsed.getTime()) && value === parsed.toLocaleDateString('en-CA')
-}
-
-function periodFromSearch(searchParams: URLSearchParams): Pick<TimePeriod, 'fromDate' | 'throughDate'> | null {
-  const fromDate = searchParams.get('from')
-  const throughDate = searchParams.get('through')
-  if (!isDateKey(fromDate) || !isDateKey(throughDate) || fromDate > throughDate) return null
-  return { fromDate, throughDate }
 }
 
 function statusTone(state: TeamClockState): 'neutral' | 'good' | 'warning' {
@@ -103,15 +91,22 @@ export function TimeTeamAttendancePage() {
   const [detailPeriod, setDetailPeriod] = useState<Pick<TimePeriod, 'fromDate' | 'throughDate'> | null>(null)
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
   const [expandedEmployeeId, setExpandedEmployeeId] = useState<string | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState(() => searchParams.get('q') ?? '')
+  const routeText = searchParams.get('q') ?? ''
+  useEffect(() => { setSearchQuery(routeText) }, [routeText])
+  useEffect(() => {
+    if (routeText === searchQuery) return
+    const timer = window.setTimeout(() => {
+      const next = new URLSearchParams(searchParams)
+      if (searchQuery) next.set('q', searchQuery)
+      else next.delete('q')
+      setSearchParams(next, { replace: true })
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [routeText, searchParams, searchQuery, setSearchParams])
   const [sortOrder, setSortOrder] = useState<TeamAttendanceSort>('status')
   const [pageSize, setPageSize] = useState(10)
   const [page, setPage] = useState(1)
-  const requestedPeriod = periodFromSearch(searchParams)
-  const defaultPeriod = requestedPeriod ?? currentPayrollWeek()
-  const [fromDate, setFromDate] = useState(defaultPeriod.fromDate)
-  const [throughDate, setThroughDate] = useState(defaultPeriod.throughDate)
-  const [rangeTouched, setRangeTouched] = useState(requestedPeriod !== null)
   const [statusFilter, setStatusFilter] = useState<TeamAttendanceFilter>(statusFilterFromSearch(searchParams.get('status')))
 
   const sessionQuery = useQuery({
@@ -128,20 +123,9 @@ export function TimeTeamAttendancePage() {
     queryKey: ['time-team-rules'],
   })
 
-  useEffect(() => {
-    if (rangeTouched || !rulesQuery.data) return
-    const activePeriod = currentPayrollWeek(undefined, rulesForWeek(rulesQuery.data))
-    setFromDate(activePeriod.fromDate)
-    setThroughDate(activePeriod.throughDate)
-  }, [rangeTouched, rulesQuery.data])
-
-  useEffect(() => {
-    const requested = periodFromSearch(searchParams)
-    if (!requested) return
-    setFromDate((current) => current === requested.fromDate ? current : requested.fromDate)
-    setThroughDate((current) => current === requested.throughDate ? current : requested.throughDate)
-    setRangeTouched(true)
-  }, [searchParams])
+  const activePeriod = currentPayrollWeek(undefined, rulesForWeek(rulesQuery.data))
+  const { fromDate, throughDate } = selectedReviewDates(searchParams) ?? activePeriod
+  const validPeriod = validTimeReviewPeriod(fromDate, throughDate)
 
   useEffect(() => {
     const nextFilter = statusFilterFromSearch(searchParams.get('status'))
@@ -149,7 +133,7 @@ export function TimeTeamAttendancePage() {
   }, [searchParams])
 
   const summaryQuery = useQuery({
-    enabled: isSupabaseConfigured && sessionQuery.isSuccess && teamAllowed,
+    enabled: isSupabaseConfigured && sessionQuery.isSuccess && teamAllowed && validPeriod,
     queryFn: () => getTeamAttendanceSummary({ fromDate, throughDate }),
     queryKey: ['time-team-summary', fromDate, throughDate],
     refetchInterval: 30_000,
@@ -210,9 +194,6 @@ export function TimeTeamAttendancePage() {
   const paidMinutes = teamRows.reduce((total, row) => total + row.paidMinutes, 0)
 
   function setPeriod(period: Pick<TimePeriod, 'fromDate' | 'throughDate'>) {
-    setFromDate(period.fromDate)
-    setThroughDate(period.throughDate)
-    setRangeTouched(true)
     const nextSearchParams = new URLSearchParams(searchParams)
     nextSearchParams.set('from', period.fromDate)
     nextSearchParams.set('through', period.throughDate)
@@ -285,9 +266,13 @@ export function TimeTeamAttendancePage() {
       <section className="time-card time-team-controls" aria-label="Team attendance date range and filters">
         <TimeSectionHeader
           eyebrow="Review range"
-          summary={`Current view: ${periodLabel({ fromDate, throughDate })}`}
+          summary={validPeriod ? `Current view: ${periodLabel({ fromDate, throughDate })} · Up to 46 days` : 'No attendance requested for these dates.'}
           title="Team time period"
         />
+        {!validPeriod && <div role="alert">
+          <p>Choose both dates in order, covering up to 46 days.</p>
+          <TimeButton variant="secondary" onClick={() => setPeriod(activePeriod)}>Use current week</TimeButton>
+        </div>}
         <div className="time-team-controls__grid time-team-controls__grid--searchable">
           <label className="time-team-search">
             <span>Find employee</span>
@@ -324,6 +309,7 @@ export function TimeTeamAttendancePage() {
         </div>
       </section>
 
+      {validPeriod && <>
       <section className="time-command-grid" aria-label="Team attendance summary">
         <TimeMetricCard ariaLabel="Clocked In: open the current live roster" detail="Employees with a current live working punch." icon={Timer} label="Clocked In" to="/time/on-duty" tone={(activeCount ?? 0) > 0 ? 'good' : 'neutral'} value={activeCount ?? '—'} />
         <TimeMetricCard detail="Employees currently marked on break in the live roster." icon={Clock3} label="On Break" tone={(breakCount ?? 0) > 0 ? 'warning' : 'neutral'} value={breakCount ?? '—'} />
@@ -416,7 +402,8 @@ export function TimeTeamAttendancePage() {
         ) : null}
       </section>
 
-      {manageAllowed && selectedEmployee ? (
+      </>}
+      {validPeriod && manageAllowed && selectedEmployee ? (
         <ModalDialog
           className="modal-dialog--wide modal-dialog--time-maintenance"
           description={`Review and correct ${selectedEmployee.employeeName}'s punch history for ${periodLabel(detailPeriod ?? { fromDate, throughDate })}.`}

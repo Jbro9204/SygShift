@@ -206,7 +206,11 @@ export function TimeCommandCenterPage() {
         </article>
       </section>
 
-      {employeeView ? (
+      {reviewQuery.isError || periodQuery.isError
+        ? <p role="alert">Payroll status is unavailable. Check the selected period and retry before making payroll decisions.</p>
+        : !reviewQuery.data || !periodQuery.data
+          ? <p role="status">Checking recorded time and payroll status…</p>
+          : employeeView ? (
         <EmployeeTimeOverview model={model} loadingMetrics={loadingMetrics} />
       ) : (
         <OperationsTimeOverview
@@ -296,12 +300,12 @@ function OperationsTimeOverview({
         <TimeMetricCard
           detail={model.payrollReadiness.waitingOnly
             ? `Awaiting clock-out: ${model.payrollReadiness.inProgress}. No correction needed.`
-            : model.payrollReadiness.onHold ? 'Open Payroll Review Queue to check outstanding items.' : model.payrollReadiness.percent === null ? 'No review rows are available yet.' : `${model.payrollReadiness.ready} of ${model.payrollReadiness.total} rows ready.`}
+            : model.payrollReadiness.onHold ? 'Open Payroll Review Queue to check outstanding items.' : model.payrollReadiness.percent === null ? 'No eligible payroll rows for this period. Check Team Time and the review dates.' : `${model.payrollReadiness.ready} of ${model.payrollReadiness.total} rows ready.`}
           icon={CheckCircle2}
           label="Payroll Ready"
           tone={model.payrollReadiness.blocked > 0 || model.payrollReadiness.onHold ? 'warning' : 'good'}
           to={payrollAllowed ? reviewPath('/payroll/review', model.period) : undefined}
-          value={model.payrollReadiness.waitingOnly ? 'In progress' : model.payrollReadiness.percent === null ? 'Not ready' : `${model.payrollReadiness.percent}%`}
+          value={model.payrollReadiness.waitingOnly ? 'In progress' : model.payrollReadiness.percent === null ? (model.payrollReadiness.onHold ? 'On hold' : 'No rows') : `${model.payrollReadiness.percent}%`}
         />
         <TimeMetricCard
           detail={`Blocked rows · ${model.exceptions.highPriority} high priority · ${model.exceptions.adminAction} pending requests.`}

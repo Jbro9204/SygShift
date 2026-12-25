@@ -5,11 +5,18 @@ import {
   importedScheduleRows,
   scheduleRows,
   shiftOperationalDate,
+  shiftTimeRange,
   type ImportedSchedulePreview,
   type ScheduleBuilderEmployee,
   type ScheduleShift,
   type WeeklySchedule,
 } from './schedule'
+
+it('shows actual shift zones on both sides of the fall clock change independently of the browser', () => {
+  const repeated = {starts_at:'2026-11-01T07:30:00Z',ends_at:'2026-11-01T08:30:00Z',time_zone:'America/Denver'}
+  expect(shiftTimeRange(repeated)).toMatch(/1:30 AM .*MDT.*1:30 AM .*MST/)
+  expect(shiftTimeRange(repeated,'America/Chicago')).toMatch(/1:30 AM .*CST.*2:30 AM .*CST/)
+})
 
 const siteShift: ScheduleShift = {
   id: '10000000-0000-0000-0000-000000000001',

@@ -92,6 +92,7 @@ import { currentPayrollWeek, formatUsDateKey } from '../time/timeRules'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from '../time/timekeepingReviewRetry'
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
 import { TimecardChangePreview, TimecardTimeline } from '../time/TimecardTimeline'
+import { PunchEditHistory } from '../time/PunchEditHistory'
 import { missingEndpoint, previewTimecard, resolveDraftInstant, timecardGroups, timecardShiftId } from '../time/timecardPreview'
 import { exactExceptionPunch, exceptionPunchCandidates, needsExceptionPunchPicker, punchSourceLabel, reviewPunchEvidence } from '../time/exceptionPunchFocus'
 import {
@@ -836,6 +837,12 @@ export function TimeMaintenanceWorkbench({
     }) : null
   const unchanged = correctionMode === 'adjust' && selectedEvent && correctionKind === selectedEvent.kind
     && correctionAt && Math.floor(Date.parse(correctionAt) / 60000) === Math.floor(Date.parse(selectedEvent.effectiveAt) / 60000)
+  function closeCorrection() {
+    if (correctionMutation.isPending) return
+    if ((!unchanged || correctionReason.trim() || confirmedChange) &&
+      !window.confirm('Discard unsaved punch changes? Cancel to keep editing.')) return
+    setSelectedEvent(null)
+  }
   const canCorrect = !unchanged && selectedEvent !== null && !eventChanged && targetReady && !repairError
     && (!timedCorrection || Boolean(correctionPreview)) && !correctionPreview?.blocker
     && (!needsConfirmation || (confirmedChange && correctionReason.trim().length >= 8))
@@ -1366,7 +1373,7 @@ export function TimeMaintenanceWorkbench({
               busyLabel="Saving time correction..."
               className="modal-dialog--time-workflow modal-dialog--time-correction"
               description={`${selectedEvent.employeeName} · Workday ${formatDateOnly(selectedEvent.operationalDate)} · Punch ${formatOperationalDateTime(selectedEvent.effectiveAt, { includeTimeZoneName: true })}`}
-              onClose={() => setSelectedEvent(null)}
+              onClose={closeCorrection}
               title="Correct punch"
             >
               <form
@@ -1557,7 +1564,7 @@ export function TimeMaintenanceWorkbench({
               </label> : null}
               {correctionMutation.isError ? <div className="inline-alert time-correction-editor__error" role="alert">{correctionMutation.error.message}</div> : null}
               <div className="time-correction-editor__actions">
-                <button className="secondary-button" disabled={correctionMutation.isPending} onClick={() => setSelectedEvent(null)} type="button">Cancel</button>
+                <button className="secondary-button" disabled={correctionMutation.isPending} onClick={closeCorrection} type="button">Cancel</button>
                 {unchanged && <span role="status">Change the punch type or time before saving.</span>}
                 <button className={correctionMode === 'void' ? 'danger-primary' : 'primary-action'} disabled={!canCorrect} type="submit">
                   {correctionMutation.isPending ? 'Saving...' : correctionMode === 'void' ? 'Void punch' : correctionMode === 'move' ? 'Move punch' : correctionMode === 'restore' ? 'Restore punch' : correctionMode === 'site_post' ? 'Save Site/Post' : correctionMode === 'work_type' ? 'Save work type' : correctionMode === 'payroll_category' ? 'Save payroll category' : 'Save corrected punch'}
@@ -1698,7 +1705,7 @@ export function TimeMaintenanceWorkbench({
                       </td>
                       <td>
                         <MaintenanceEventStatus event={event} />
-                        {event.latestNote ? <small>{event.latestNote}</small> : null}
+                        <PunchEditHistory event={event} />
                       </td>
                       <td>
                         <div className="time-maintenance-actions">
@@ -1896,6 +1903,7 @@ function PunchControls({
             key={kind}
             onClick={() => {
               if (kind === 'clock_in' && !plan.target) return
+              if (kind === 'clock_in' && plan?.resume && !window.confirm('Resume work on the same shift? This starts a new time segment and keeps your previous punches.')) return
               onPunch(kind, kind === 'clock_in' ? plan.target?.shiftId : undefined)
             }}
             type="button"
@@ -2214,13 +2222,13 @@ function CorrectionReviewCard({
   pending: boolean
   onDecision: (approved: boolean, note: string | null) => void
 }) {
-  const [declineNote, setDeclineNote] = useState('')
+  const [decisionNote, setDecisionNote] = useState('')
 
   return (
     <article className="correction-card">
       <div>
         <span className="payroll-status payroll-status--hold">{correction.voided ? 'Void requested' : 'Time change requested'}</span>
-        <h3>{correction.employeeName}</h3>
+        <h3>{correction.employeeName}</h3><small>Request #{correction.id.slice(0, 8)}</small>
         <p>
           {eventLabels[correction.kind]} at {formatTime(correction.recordedAt)}
           {correction.replacementTime ? ` → ${formatTime(correction.replacementTime)}` : ''}
@@ -2230,26 +2238,26 @@ function CorrectionReviewCard({
       <div className="correction-card__actions">
         <button
           className="secondary-button"
-          disabled={pending}
-          onClick={() => onDecision(true, null)}
+          disabled={pending || decisionNote.trim().length < 3}
+          onClick={() => onDecision(true, decisionNote.trim())}
           type="button"
         >
           Approve
         </button>
         <label>
-          <span className="visually-hidden">Decline reason for {correction.employeeName}</span>
+          <span >Decision note for {correction.employeeName}</span>
           <textarea
             maxLength={700}
-            onChange={(event) => setDeclineNote(event.target.value)}
-            placeholder="Reason if declined"
+            onChange={(event) => setDecisionNote(event.target.value)}
+            required minLength={3} placeholder="Required for either decision (at least 3 characters)"
             rows={2}
-            value={declineNote}
+            value={decisionNote}
           />
         </label>
         <button
           className="danger-primary"
-          disabled={pending || declineNote.trim().length === 0}
-          onClick={() => onDecision(false, declineNote.trim())}
+          disabled={pending || decisionNote.trim().length < 3}
+          onClick={() => onDecision(false, decisionNote.trim())}
           type="button"
         >
           Decline

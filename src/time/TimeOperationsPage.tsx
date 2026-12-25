@@ -2,19 +2,20 @@ import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, format } from 'date-fns'
 import { BellRing, CheckCircle2, Clock3, FileClock, ShieldAlert } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { CoverageWorkflowDialog } from '../pages/RequestsPage'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import { getSessionContext } from '../data/auth'
-import { getPendingTimeEventCorrections, type PendingCorrection } from '../data/timekeeping'
+import { getPendingTimeEventCorrections, reviewTimeEventCorrection, type PendingCorrection } from '../data/timekeeping'
 import {
   acknowledgeOperationalAlert,
   cancelTimeAdjustmentRequest,
   cancelEmployeeCallOff,
   createManualTimeEntry,
   editManualTimeEntry,
+  voidManualTimeEntry,
   formatTimeOperationsPostLabel,
   getMissingTimeRequestWorkspace,
   getTimekeepingOperationsWorkspace,
@@ -38,7 +39,7 @@ import { dateKeyInTimeZone, formatOperationalDateTime, operationalToday } from '
 import { reviewPath, useReviewScope } from './reviewScope'
 import { adjacentOperationalDate } from './manualPunchWorkday'
 import { TimeButton, TimePageHeader, TimeStatusBadge } from './TimeKit'
-import { pendingTimeRequestCount, timeCorrectionReviewPath } from './timeCorrectionWorkflow'
+import { pendingTimeRequestCount } from './timeCorrectionWorkflow'
 import { ZonedDateTimeField } from './ZonedDateTimeField'
 
 type DialogName = 'adjustment' | 'manual' | 'calloff' | null
@@ -92,7 +93,15 @@ export function TimeOperationsPage() {
   }, 366)
   const [receipt, setReceipt] = useState('')
   const [dialog, setDialog] = useState<DialogName>(null)
-  const [selectedRequest, setSelectedRequest] = useState<TimeAdjustmentRequest | null>(null)
+  const [parameters, setParameters] = useSearchParams()
+  const requestId = parameters.get('request')
+  const [voidEntry, setVoidEntry] = useState<ManualTimeEntry | null>(null)
+  function chooseRequest(id?: string) {
+    const next = new URLSearchParams(parameters)
+    if (id) next.set('request', id)
+    else next.delete('request')
+    setParameters(next, { replace: true })
+  }
   const [exceptionId, setExceptionId] = useState<string | null>(null)
   const [selectedManualEntry, setSelectedManualEntry] = useState<ManualTimeEntry | null>(null)
   const [selectedCallOff, setSelectedCallOff] = useState<EmployeeCallOffReport | null>(null)
@@ -154,6 +163,12 @@ export function TimeOperationsPage() {
   const pending = adjustmentRequests.filter((request) => request.status === 'submitted' || request.status === 'under_review')
   const visiblePending = workspace.canReviewAdjustments ? pending : ownRequests.filter((request) => request.status === 'submitted' || request.status === 'under_review')
   const visibleEventCorrections = workspace.canReviewAdjustments ? eventCorrections : ownEventCorrections
+  const selectedRequest = workspace.canReviewAdjustments ? visiblePending.find((request) => request.id === requestId) : undefined
+  const selectedCorrection = visibleEventCorrections.find((request) => request.id === requestId)
+  const completedRequests = (workspace.canReviewAdjustments ? adjustmentRequests : ownRequests)
+    .filter((request) => request.status !== 'submitted' && request.status !== 'under_review')
+  const punchDecisions = (missingTimeWorkspaceQuery.data?.punchDecisions ?? [])
+    .filter((decision) => workspace.canReviewAdjustments || decision.employeeId === sessionQuery.data.employeeId)
   const pendingRequestTotal = pendingTimeRequestCount(visiblePending.length, visibleEventCorrections.length)
   const ownOpenRequestTotal = pendingTimeRequestCount(
     ownRequests.filter((request) => request.status === 'submitted' || request.status === 'under_review').length,
@@ -178,6 +193,12 @@ export function TimeOperationsPage() {
       />
 
       {dateControls}
+      {requestId && !selectedRequest && !selectedCorrection ? (
+        <p className="inline-alert" role="status">
+          This request is not pending in your current range. Check decision history or change the dates.
+          <TimeButton onClick={() => chooseRequest()} variant="secondary">Show queue</TimeButton>
+        </p>
+      ) : null}
       {receipt ? <p className="inline-success" role="status">{receipt}</p> : null}
 
       {urgent.length > 0 ? <AlertQueue alerts={urgent} onChanged={() => invalidateOperations(queryClient)} /> : null}
@@ -194,7 +215,7 @@ export function TimeOperationsPage() {
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Exception queue</p><h2>Operational time exceptions</h2></div><TimeStatusBadge tone={unresolved.length ? 'warning' : 'good'}>{unresolved.length ? `${unresolved.length} open` : 'Clear'}</TimeStatusBadge></div>
           {workspace.canViewOperations ? unresolved.length ? visibleUnresolved.map((exception) => (
             <article className="time-workflow-row time-workflow-row--compact" key={exception.id}>
-              <div><strong>{exception.employeeName}</strong><span>{readableStatus(exception.exceptionCode)} · {exception.location}</span><small>{formatOperationalDateTime(exception.scheduledStartAt, { timeZone: 'America/Denver' })} – {formatOperationalDateTime(exception.scheduledEndAt, { timeZone: 'America/Denver' })}</small></div>
+              <div><strong>{exception.employeeName}</strong><span>{readableStatus(exception.exceptionCode)} · {exception.location}</span><small>{zonedTimestamp(exception.scheduledStartAt, 'America/Denver')} – {zonedTimestamp(exception.scheduledEndAt, 'America/Denver')}</small></div>
               {workspace.canResolveExceptions || sessionQuery.data.permissions?.includes('time.manage') ?
                 <TimeButton onClick={() => { setReceipt(''); setExceptionId(exception.id) }} variant="secondary">Review</TimeButton> : null}
             </article>
@@ -216,8 +237,8 @@ export function TimeOperationsPage() {
             <>
               {visiblePending.map((request) => (
                 <article className="time-workflow-row" key={request.id}>
-                  <div><strong>{request.employeeName}</strong><span>{readableStatus(request.issueType)} · {request.workDate}</span><small>{request.reason} · {readableStatus(request.status)}</small><RequestDecisionHistory actions={workspace.adjustmentRequestActions.filter((action) => action.requestId === request.id)} /></div>
-                  {workspace.canReviewAdjustments ? <TimeButton onClick={() => setSelectedRequest(request)} variant="secondary">Review</TimeButton> : <CancelRequestButton id={request.id} onChanged={() => invalidateOperations(queryClient)} />}
+                  <div><strong>{request.employeeName}</strong><span>{readableStatus(request.issueType)} · {request.employeeWorkDate ?? request.workDate} · #{request.id.slice(0, 8)}</span><small>{request.reason} · {readableStatus(request.status)}</small><RequestDecisionHistory actions={workspace.adjustmentRequestActions.filter((action) => action.requestId === request.id)} /></div>
+                  {workspace.canReviewAdjustments ? <TimeButton onClick={() => chooseRequest(request.id)} variant="secondary">Review</TimeButton> : <CancelRequestButton id={request.id} onChanged={() => invalidateOperations(queryClient)} />}
                 </article>
               ))}
               {visibleEventCorrections.map((correction) => (
@@ -230,6 +251,27 @@ export function TimeOperationsPage() {
               ))}
             </>
           ) : <EmptyMessage icon={FileClock} title="No time-adjustment requests in this range" />}
+          {punchDecisions.length ? <details className="time-request-history">
+            <summary>Reviewed punches ({punchDecisions.length})</summary>
+            {punchDecisions.map((row) => <p key={row.id}>
+              {row.employeeName} · #{row.id.slice(0, 8)} · {readableStatus(row.kind)} · {zonedTimestamp(row.recordedAt)}
+              <br />{row.approved ? 'Approved' : 'Declined'} · {zonedTimestamp(row.reviewedAt)} · {row.decisionNote || 'No decision note recorded.'}
+            </p>)}
+          </details> : null}
+          {completedRequests.length ? (
+            <details className="time-request-history">
+              <summary>Reviewed requests ({completedRequests.length})</summary>
+              {completedRequests.map((request) => <article className="time-workflow-row" key={request.id}>
+                <div>
+                  <strong>{request.employeeName} · {readableStatus(request.status)}</strong>
+                  <span>{request.employeeWorkDate ?? request.workDate} · {readableStatus(request.issueType)} · #{request.id.slice(0, 8)}</span>
+                  <small>{request.decisionNote || 'No decision note recorded.'}</small>
+                  <small>{request.reviewer} {request.reviewedAt ? zonedTimestamp(request.reviewedAt) : null}</small>
+                  <RequestDecisionHistory actions={workspace.adjustmentRequestActions.filter((action) => action.requestId === request.id)} />
+                </div>
+              </article>)}
+            </details>
+          ) : null}
         </section>
       </div>
 
@@ -238,8 +280,24 @@ export function TimeOperationsPage() {
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Audit history</p><h2>Manual time entries</h2></div></div>
           {workspace.manualEntries.length ? workspace.manualEntries.map((entry) => (
             <article className="time-workflow-row time-workflow-row--wide" key={entry.id}>
-              <div><strong>{entry.employeeName}</strong><span>{formatOperationalDateTime(entry.clockInAt)} – {formatOperationalDateTime(entry.clockOutAt)}</span><small>{entry.reason} · entered by {entry.createdBy}{entry.lastEditedAt ? ` · last edited ${formatOperationalDateTime(entry.lastEditedAt)}` : ''}</small></div>
-              <div className="time-workflow-row__actions"><TimeStatusBadge tone="good">{readableStatus(entry.approvalStatus)}</TimeStatusBadge>{workspace.canEditManualEntry ? <TimeButton onClick={() => setSelectedManualEntry(entry)} variant="secondary">Edit</TimeButton> : null}</div>
+              <div><strong>{entry.employeeName}</strong><span>{zonedTimestamp(entry.clockInAt)} – {zonedTimestamp(entry.clockOutAt)}</span><small>{entry.reason} · entered by {entry.createdBy}{entry.lastEditedAt ? ` · last edited ${zonedTimestamp(entry.lastEditedAt)}` : ''}</small>
+                {entry.history.length ? <details className="time-request-history">
+                  <summary>Entry history</summary>
+                  {entry.history.map((item) => <p key={item.id}>
+                    {item.afterValues?.voided ? 'Voided' : readableStatus(item.action)} · {item.actor} · {zonedTimestamp(item.createdAt)} · {item.reason}
+                  </p>)}
+                </details> : null}
+              </div>
+              <div className="time-workflow-row__actions">
+                <TimeStatusBadge tone={entry.approvalStatus === 'approved' ? 'good' : 'warning'}>
+                  {entry.history.some((item) => item.afterValues?.voided) ? 'Voided' : readableStatus(entry.approvalStatus)}
+                </TimeStatusBadge>
+                {workspace.canEditManualEntry && entry.approvalStatus === 'approved' ? <>
+                  <TimeButton onClick={() => setSelectedManualEntry(entry)} variant="secondary">Edit</TimeButton>
+                  {entry.employeeId !== sessionQuery.data.employeeId ?
+                    <TimeButton onClick={() => setVoidEntry(entry)} variant="danger">Void pair</TimeButton> : null}
+                </> : null}
+              </div>
             </article>
           )) : <EmptyMessage icon={Clock3} title="No manual entries in this range" />}
         </section>
@@ -250,7 +308,7 @@ export function TimeOperationsPage() {
           <div className="time-operations-panel__heading"><div><p className="eyebrow">Active attendance</p><h2>Current sick and call-off records</h2></div><TimeStatusBadge tone={activeCallOffReports.length ? 'warning' : 'good'}>{activeCallOffReports.length ? `${activeCallOffReports.length} active` : 'Clear'}</TimeStatusBadge></div>
           {activeCallOffReports.length ? activeCallOffReports.map((report) => (
             <article className="time-workflow-row time-workflow-row--wide" key={report.id}>
-              <div><strong>{report.employeeName}</strong><span>{readableStatus(report.callOffType)} · {report.location}</span><small>{formatOperationalDateTime(report.startsAt, { timeZone: report.timeZone })} – {formatOperationalDateTime(report.endsAt, { timeZone: report.timeZone })} · received by {report.receivedBy || 'authorized user'}</small></div>
+              <div><strong>{report.employeeName}</strong><span>{readableStatus(report.callOffType)} · {report.location}</span><small>{zonedTimestamp(report.startsAt, report.timeZone)} – {zonedTimestamp(report.endsAt, report.timeZone)} · received by {report.receivedBy || 'authorized user'}</small></div>
               <div className="time-workflow-row__actions"><TimeStatusBadge tone="warning">{coverageStatusLabel(report)}</TimeStatusBadge>{workspace.canReportCallOff ? <><TimeButton onClick={() => setCoverageCallOff(report)} variant="primary">{report.coverageStatus ? 'Review coverage' : 'Finish coverage'}</TimeButton><TimeButton onClick={() => setSelectedCallOff(report)} variant="secondary">Maintain</TimeButton></> : null}</div>
             </article>
           )) : <EmptyMessage icon={CheckCircle2} title="No active call-offs in this range" />}
@@ -260,7 +318,13 @@ export function TimeOperationsPage() {
       {dialog === 'adjustment' ? <AdjustmentDialog onClose={() => setDialog(null)} onSaved={() => invalidateOperations(queryClient)} workspace={workspace} employeeId={sessionQuery.data.employeeId} /> : null}
       {dialog === 'manual' ? <ManualEntryDialog onClose={() => setDialog(null)} onSaved={() => saved('Manual clock-in and clock-out saved. Check any remaining exceptions before adding more time.')} workspace={workspace} /> : null}
       {dialog === 'calloff' ? <CallOffDialog onClose={() => setDialog(null)} onSaved={() => invalidateOperations(queryClient)} workspace={workspace} /> : null}
-      {selectedRequest ? <RequestReviewDialog onClose={() => setSelectedRequest(null)} onSaved={() => invalidateOperations(queryClient)} request={selectedRequest} /> : null}
+      {selectedRequest ? <RequestReviewDialog key={JSON.stringify(selectedRequest)} onClose={() => chooseRequest()}
+        onSaved={() => saved('Decision recorded. Check the updated request and decision history.')} request={selectedRequest} /> : null}
+      {selectedCorrection ? <PunchReviewDialog key={selectedCorrection.id} correction={selectedCorrection}
+        canReview={sessionQuery.data.permissions?.includes('time.manage') === true && selectedCorrection.requestedBy !== sessionQuery.data.employeeId}
+        onClose={() => chooseRequest()} onSaved={() => saved('Punch decision recorded with its review note.')} /> : null}
+      {voidEntry ? <VoidPairDialog entry={voidEntry} onClose={() => setVoidEntry(null)}
+        onSaved={() => saved('Both punches voided. The original pair and reason remain in entry history.')} /> : null}
       {selectedException && workspace.canViewOperations ? <ExceptionReviewDialog
         canCorrect={sessionQuery.data.permissions?.includes('time.manage') ?? false}
         canResolve={workspace.canResolveExceptions}
@@ -278,6 +342,116 @@ export function TimeOperationsPage() {
 
 const manualEntryChangedMessage = 'This manual entry changed. Close this window and reopen the updated entry before saving.'
 
+function zonedTimestamp(value: string, timeZone = 'America/Denver') {
+  return formatOperationalDateTime(value, { timeZone, includeTimeZoneName: true })
+}
+
+function VoidPairDialog({ entry, onClose, onSaved }: { entry: ManualTimeEntry; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [reason, setReason] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const valid = confirmed && reason.trim().length >= 10
+  const mutation = useMutation({
+    mutationFn: voidManualTimeEntry,
+    onSuccess: async () => { await onSaved(); onClose() },
+  })
+  return (
+    <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" onClose={onClose}
+      title="Void both punches?" description="Use only when the entire pair was entered in error. For a wrong time, edit instead.">
+      <form className="time-workflow-form" inert={mutation.isPending} onSubmit={(event) => {
+        event.preventDefault()
+        if (valid && !mutation.isPending) mutation.mutate({ entry, reason })
+      }}>
+        <div className="time-request-summary">
+          <strong>{entry.employeeName} · #{entry.id.slice(0, 8)}</strong>
+          <span>In: {zonedTimestamp(entry.clockInAt)}</span>
+          <span>Out: {zonedTimestamp(entry.clockOutAt)}</span>
+          <small>{entry.reason}</small>
+        </div>
+        <label><span>Reason for voiding both punches</span>
+          <textarea required minLength={10} maxLength={1000} rows={3} value={reason}
+            onChange={(event) => { setReason(event.target.value); setConfirmed(false) }} />
+          <small>At least 10 characters. This decision is recorded in entry history.</small>
+        </label>
+        <label className="time-workflow-confirm">
+          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+          <span>I verified that neither punch should count toward paid time.</span>
+        </label>
+        {mutation.isError ? <p className="inline-alert" role="alert">{mutation.error.message}</p> : null}
+        <div className="time-workflow-form__actions">
+          <TimeButton onClick={onClose} type="button" variant="secondary">Keep both punches</TimeButton>
+          <TimeButton type="submit" variant="danger" loading={mutation.isPending} disabled={!valid}>Void both punches</TimeButton>
+        </div>
+      </form>
+    </ModalDialog>
+  )
+}
+
+function PunchReviewDialog({ correction, canReview, onClose, onSaved }: {
+  correction: PendingCorrection; canReview: boolean; onClose: () => void; onSaved: () => Promise<void>
+}) {
+  const [note, setNote] = useState('')
+  const [decision, setDecision] = useState('')
+  const mutation = useMutation({
+    mutationFn: reviewTimeEventCorrection,
+    onSuccess: async () => { await onSaved(); onClose() },
+  })
+  const valid = canReview && Boolean(decision) && note.trim().length >= 3
+  return (
+    <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" onClose={onClose}
+      title="Review punch correction" description="Approval changes the effective time. The original punch is retained.">
+      <form className="time-workflow-form" inert={mutation.isPending} onSubmit={(event) => {
+        event.preventDefault()
+        if (valid && !mutation.isPending) mutation.mutate({ correctionId: correction.id, approved: decision === 'approve', note: note.trim() })
+      }}>
+        <div className="time-request-summary">
+          <strong>{correction.employeeName} · {readableStatus(correction.kind)} · #{correction.id.slice(0, 8)}</strong>
+          <span>Original: {zonedTimestamp(correction.recordedAt)}</span>
+          <span>Requested: {correction.voided ? 'Void punch' : correction.replacementTime ? zonedTimestamp(correction.replacementTime) : 'No replacement time'}</span>
+          <small>{correction.reason}</small>
+        </div>
+        {canReview ? <>
+          <label><span>Decision</span><select required value={decision} onChange={(event) => setDecision(event.target.value)}>
+            <option value="">Choose a decision</option>
+            <option value="approve">Approve</option>
+            <option value="decline">Decline</option>
+          </select></label>
+          <label><span>Decision note</span>
+            <textarea required minLength={3} maxLength={1000} rows={3} value={note} onChange={(event) => setNote(event.target.value)} />
+            <small>At least 3 characters. The employee will see this note.</small>
+          </label>
+        </> : <p>This request needs another authorized time manager to review it.</p>}
+        {mutation.isError ? <p className="inline-alert" role="alert">{mutation.error.message}</p> : null}
+        <div className="time-workflow-form__actions">
+          <TimeButton onClick={onClose} type="button" variant="secondary">Close</TimeButton>
+          {canReview ? <TimeButton type="submit" variant="primary" loading={mutation.isPending} disabled={!valid}>Save decision</TimeButton> : null}
+        </div>
+      </form>
+    </ModalDialog>
+  )
+}
+
+function checkManualClockOut(clockOut: string, serverTime: string) {
+  if (Date.parse(clockOut) > Date.parse(serverTime) + 15 * 60_000) {
+    throw new Error('Manual time cannot be more than 15 minutes ahead of server time. Check the date and time zone.')
+  }
+}
+
+function warningDisclosed(message?: string) {
+  return Boolean(message && /^(?:Confirmation required|Review and confirm these warnings before approval): [a-z_]+(?:, [a-z_]+)*\.?$/i.test(message))
+}
+
+// The first submission always asks the server to evaluate the entry. Only
+// a second explicit confirmation of the same payload can accept warnings.
+function withDisclosedWarnings<T extends object>(next: T, previous: (Partial<T> & { confirmWarnings?: boolean }) | undefined,
+  error: Error | null, confirmed: boolean) {
+  const same = previous && JSON.stringify({ ...previous, confirmWarnings: false }) === JSON.stringify({ ...next, confirmWarnings: false })
+  return { ...next, confirmWarnings: Boolean(confirmed && same && warningDisclosed(error?.message)) }
+}
+
+function warningText(message: string) {
+  return warningDisclosed(message) ? message.replaceAll('_', ' ') : message
+}
+
 function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: ManualTimeEntry; onClose: () => void; onSaved: () => Promise<unknown>; workspace: TimeOperationsWorkspace }) {
   const queryClient = useQueryClient()
   const [confirmWarnings, setConfirmWarnings] = useState(false)
@@ -288,6 +462,7 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
     mutationFn: editManualTimeEntry,
     onSuccess: async () => { await onSaved(); onClose() },
     onError: async (error) => {
+      setConfirmWarnings(false)
       if (error.message === manualEntryChangedMessage) {
         await queryClient.invalidateQueries({ queryKey: ['time-operations-workspace'] })
       }
@@ -305,7 +480,7 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
     ?? workspace.posts.find((post) => post.id === entry.postId)?.timeZone ?? 'America/Denver'
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (submitting.current || changed) return
+    if (submitting.current || changed || !confirmWarnings) return
     const data = new FormData(event.currentTarget)
     setFormError('')
     if (entry.shiftId && !linkedShift) {
@@ -313,20 +488,21 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
       return
     }
     try {
+      const clockOutAt = resolveZonedFormDateTime(data, 'clockOutAt', timeZone, entry.clockOutAt, originalTimeZone)
+      checkManualClockOut(clockOutAt, workspace.serverTimestamp)
       submitting.current = true
-      mutation.mutate({
+      mutation.mutate(withDisclosedWarnings({
         id: entry.id,
         expectedClockInAt: entry.clockInAt,
         expectedClockOutAt: entry.clockOutAt,
         expectedLastEditedAt: entry.lastEditedAt,
         clockInAt: resolveZonedFormDateTime(data, 'clockInAt', timeZone, entry.clockInAt, originalTimeZone),
-        clockOutAt: resolveZonedFormDateTime(data, 'clockOutAt', timeZone, entry.clockOutAt, originalTimeZone),
+        clockOutAt,
         shiftId: entry.shiftId,
         postId: linkedShift ? linkedShift.postId : (postId || null),
         reason: String(data.get('reason')),
         notes: String(data.get('notes') || '') || null,
-        confirmWarnings,
-      })
+      }, mutation.variables, mutation.error, confirmWarnings))
     } catch (failure) {
       submitting.current = false
       setFormError(failure instanceof Error ? failure.message : 'Check the corrected date and time.')
@@ -334,12 +510,18 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
   }
   return (
     <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" description="The source punches remain intact. SygShift appends corrections and a before-and-after audit record." onClose={onClose} title={`Edit ${entry.employeeName}'s manual time`}>
-      <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit}>
+      <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit} onChangeCapture={(event) => {
+        if (!(event.target instanceof HTMLInputElement && event.target.type === 'checkbox')) {
+          setConfirmWarnings(false)
+          if (warningDisclosed(mutation.error?.message)) mutation.reset()
+        }
+      }}>
+        <p>Enter times in {timeZone}. Only completed time can be entered.</p>
         <label>
           <span>Related scheduled shift</span>
           <select disabled value={entry.shiftId ?? ''}>
             <option value={entry.shiftId ?? ''}>{linkedShift
-              ? `${formatOperationalDateTime(linkedShift.startsAt, { timeZone: linkedShift.timeZone })} · ${linkedShift.location}`
+              ? `${zonedTimestamp(linkedShift.startsAt, linkedShift.timeZone)} · ${linkedShift.location}`
               : entry.shiftId ? 'Original shift unavailable' : 'No related shift'}</option>
           </select>
         </label>
@@ -357,10 +539,10 @@ function ManualEntryEditDialog({ entry, onClose, onSaved, workspace }: { entry: 
         <div className="time-workflow-form__two"><ZonedDateTimeField label="Clock-in" name="clockInAt" originalInstant={entry.clockInAt} originalTimeZone={originalTimeZone} required showError={false} timeZone={timeZone} /><ZonedDateTimeField label="Clock-out" name="clockOutAt" originalInstant={entry.clockOutAt} originalTimeZone={originalTimeZone} required showError={false} timeZone={timeZone} /></div>
         <label><span>Edit reason</span><input maxLength={200} name="reason" required /></label>
         <label><span>Notes</span><textarea defaultValue={entry.notes ?? ''} maxLength={1000} name="notes" rows={3} /></label>
-        <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>I reviewed the corrected times and authorize saving if SygShift detects a disclosed warning.</span></label>
-        {error ? <div className="inline-alert" role="alert">{error}</div> : null}
+        <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>{warningDisclosed(mutation.error?.message) ? 'I authorize the warnings shown below.' : 'I verified the corrected times and location.'}</span></label>
+        {error ? <div className="inline-alert" role="alert">{warningText(error)}</div> : null}
         {entry.shiftId && !linkedShift ? <p role="alert">The linked shift is unavailable. Verify the original shift before editing.</p> : null}
-        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={changed || Boolean(entry.shiftId && !linkedShift)} loading={mutation.isPending} type="submit" variant="primary">Save correction</TimeButton></div>
+        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={!confirmWarnings || changed || Boolean(entry.shiftId && !linkedShift)} loading={mutation.isPending} type="submit" variant="primary">Save correction</TimeButton></div>
       </form>
     </ModalDialog>
   )
@@ -387,11 +569,13 @@ function PunchCorrectionRequestRow({
     <article className="time-workflow-row" key={correction.id}>
       <div>
         <strong>{correction.employeeName}</strong>
-        <span>{correction.voided ? 'Void punch' : `Correct ${readableStatus(correction.kind)}`} · {formatOperationalDateTime(correction.recordedAt)}</span>
+        <span>{correction.voided ? 'Void punch' : `Correct ${readableStatus(correction.kind)}`} · {zonedTimestamp(correction.recordedAt)} · #{correction.id.slice(0, 8)}</span>
         <small>{correction.reason} · Awaiting review</small>
       </div>
       {canReview ? (
-        <Link className="time-button time-button--secondary" to={timeCorrectionReviewPath({ employeeId: correction.employeeId, fromDate, throughDate })}>Review</Link>
+        <Link className="time-button time-button--secondary" to={'/time/operations?' + new URLSearchParams({
+          from: fromDate, through: throughDate, show: 'pending_correction', employee: correction.employeeId, request: correction.id,
+        })}>Review</Link>
       ) : <TimeStatusBadge tone="warning">Awaiting review</TimeStatusBadge>}
     </article>
   )
@@ -399,7 +583,7 @@ function PunchCorrectionRequestRow({
 
 function RequestDecisionHistory({ actions }: { actions: TimeOperationsWorkspace['adjustmentRequestActions'] }) {
   if (actions.length === 0) return null
-  return <details className="time-request-history"><summary>Decision history</summary><ol>{actions.map((action) => <li key={action.id}><strong>{readableStatus(action.action)}</strong><span>{action.note || 'No additional note.'}</span><small>{action.actor} · {formatOperationalDateTime(action.createdAt)}</small></li>)}</ol></details>
+  return <details className="time-request-history"><summary>Decision history</summary><ol>{actions.map((action) => <li key={action.id}><strong>{readableStatus(action.action)}</strong><span>{action.note || 'No additional note.'}</span><small>{action.actor} · {zonedTimestamp(action.createdAt)}</small></li>)}</ol></details>
 }
 
 function AdjustmentDialog({ employeeId, onClose, onSaved, workspace }: { employeeId: string; onClose: () => void; onSaved: () => Promise<unknown>; workspace: TimeOperationsWorkspace }) {
@@ -423,7 +607,7 @@ function AdjustmentDialog({ employeeId, onClose, onSaved, workspace }: { employe
   }
   return <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" description="Submitting a request does not change payroll until an authorized reviewer approves it." onClose={onClose} title="Request a time adjustment">
     <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit}>
-      <label><span>Scheduled shift (optional)</span><select name="shiftId" onChange={(event) => { setShiftId(event.target.value); if (event.target.value) setIssueType('both_punches') }} value={shiftId}><option value="">No scheduled shift / missing shift</option>{employeeShifts.map((shift) => <option key={shift.shiftId} value={shift.shiftId}>{formatOperationalDateTime(shift.startsAt, { timeZone: shift.timeZone })} · {shift.location}</option>)}</select></label>
+      <label><span>Scheduled shift (optional)</span><select name="shiftId" onChange={(event) => { setShiftId(event.target.value); if (event.target.value) setIssueType('both_punches') }} value={shiftId}><option value="">No scheduled shift / missing shift</option>{employeeShifts.map((shift) => <option key={shift.shiftId} value={shift.shiftId}>{zonedTimestamp(shift.startsAt, shift.timeZone)} · {shift.location}</option>)}</select></label>
       <label><span>Work date</span><input name="workDate" required type="date" /></label>
       <label><span>What needs correction?</span><select onChange={(event) => setIssueType(event.target.value as typeof issueType)} value={issueType}><option value="clock_in">Clock-in</option><option value="clock_out">Clock-out</option><option value="both_punches">Both punches</option><option value="missing_shift">Missing shift</option><option value="other">Other issue</option></select></label>
       <div className="time-workflow-form__two"><ZonedDateTimeField label="Requested clock-in" name="clockInAt" showError={false} timeZone={timeZone} /><ZonedDateTimeField label="Requested clock-out" name="clockOutAt" showError={false} timeZone={timeZone} /></div>
@@ -453,6 +637,7 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
     && item.shiftId === linkedShift.shiftId && dateKeyInTimeZone(new Date(item.scheduledStartAt)) === workDate) : []
   const mutation = useMutation({
     mutationFn: (entry: Parameters<typeof createManualTimeEntry>[0]) => createManualTimeEntry(entry),
+    onError: () => setConfirmWarnings(false),
     onSuccess: async () => { await onSaved(); onClose() },
     onSettled: () => { submitting.current = false },
   })
@@ -482,21 +667,23 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
       const clockInAt = resolveZonedFormDateTime(data, 'clockInAt', timeZone)
       const clockOutAt = resolveZonedFormDateTime(data, 'clockOutAt', timeZone)
       if (Date.parse(clockOutAt) <= Date.parse(clockInAt)) throw new Error('Clock-out must follow clock-in. Check both dates for overnight work.')
+      checkManualClockOut(clockOutAt, workspace.serverTimestamp)
+      if (!confirmWarnings) throw new Error('Check the box to confirm the employee, times and location.')
       const exception = eligible.find((item) => item.id === exceptionId)
       if (exceptionId && (!exception || Date.parse(clockOutAt) <= Date.parse(exception.scheduledStartAt)
         || Date.parse(clockInAt) >= Date.parse(exception.scheduledEndAt))) {
         throw new Error('The selected exception must still be open and match this employee, shift and worked time.')
       }
-      if (workspace.manualEntries.some((entry) => entry.employeeId === employeeId
+      if (workspace.manualEntries.some((entry) => entry.approvalStatus === 'approved' && entry.employeeId === employeeId
         && Date.parse(entry.clockInAt) === Date.parse(clockInAt) && Date.parse(entry.clockOutAt) === Date.parse(clockOutAt))) {
         throw new Error('This clock-in and clock-out are already recorded. Review the existing manual entry instead.')
       }
       submitting.current = true
-      mutation.mutate({
+      mutation.mutate(withDisclosedWarnings({
         employeeId, workDate, clockInAt, clockOutAt, shiftId: linkedShift?.shiftId ?? null,
         postId: linkedShift ? linkedShift.postId : (postId || null), exceptionId: exception?.id ?? null,
-        reason: String(data.get('reason')).trim(), notes: String(data.get('notes') || '') || null, confirmWarnings,
-      })
+        reason: String(data.get('reason')).trim(), notes: String(data.get('notes') || '') || null,
+      }, mutation.variables, mutation.error, confirmWarnings))
     } catch (error) {
       submitting.current = false
       setFormError(error instanceof Error ? error.message : 'Check the manual entry.')
@@ -506,10 +693,13 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
     <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" description="Use this only when both punches are missing. For a single missing punch, check the existing time record and add only the missing event." onClose={onClose} title="Add manual time">
       <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit} key={formVersion}
         onChangeCapture={(event) => {
-          if (!(event.target instanceof HTMLInputElement && event.target.type === 'checkbox')) setConfirmWarnings(false)
+          if (!(event.target instanceof HTMLInputElement && event.target.type === 'checkbox')) {
+            setConfirmWarnings(false)
+            if (warningDisclosed(mutation.error?.message)) mutation.reset()
+          }
         }}>
         <label><span>Employee</span><select onChange={(event) => resetTarget(event.target.value, '')} required value={employeeId}><option value="">Choose employee</option>{workspace.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select></label>
-        <label><span>Related scheduled shift</span><select onChange={(event) => resetTarget(employeeId, event.target.value)} value={shiftId}><option value="">No related shift</option>{shifts.map((shift) => <option key={shift.shiftId} value={shift.shiftId}>{formatOperationalDateTime(shift.startsAt, { timeZone: shift.timeZone })} · {shift.location}</option>)}</select></label>
+        <label><span>Related scheduled shift</span><select onChange={(event) => resetTarget(employeeId, event.target.value)} value={shiftId}><option value="">No related shift</option>{shifts.map((shift) => <option key={shift.shiftId} value={shift.shiftId}>{zonedTimestamp(shift.startsAt, shift.timeZone)} · {shift.location}</option>)}</select></label>
         <label>
           <span>Site / post</span>
           <select disabled={Boolean(linkedShift)} onChange={(event) => setPostId(event.target.value)} required={!linkedShift} value={linkedShift ? (linkedShift.postId ?? '') : postId}>
@@ -522,16 +712,17 @@ function ManualEntryDialog({ onClose, onSaved, workspace }: { onClose: () => voi
         {eligible.length || exceptionId ? <label><span>Exception being resolved</span>
           <select name="exceptionId" onChange={(event) => setExceptionId(event.target.value)} value={exceptionId}>
             <option value="">None</option>
-            {eligible.map((item) => <option key={item.id} value={item.id}>{readableStatus(item.exceptionCode)} · {item.location} · {formatOperationalDateTime(item.scheduledStartAt)}</option>)}
+            {eligible.map((item) => <option key={item.id} value={item.id}>{readableStatus(item.exceptionCode)} · {item.location} · {zonedTimestamp(item.scheduledStartAt)}</option>)}
             {exceptionId && !eligible.some((item) => item.id === exceptionId) ? <option disabled value={exceptionId}>No longer available — review selection</option> : null}
           </select>
         </label> : null}
         <div className="time-workflow-form__two"><ZonedDateTimeField label="Clock-in" name="clockInAt" required showError={false} timeZone={timeZone} /><ZonedDateTimeField label="Clock-out" name="clockOutAt" required showError={false} timeZone={timeZone} /></div>
+        <p>Enter times in {timeZone}. Only completed time can be entered.</p>
         <label><span>Entry reason</span><input maxLength={200} name="reason" required /></label>
         <label><span>Notes</span><textarea maxLength={1000} name="notes" rows={3} /></label>
-        <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>I reviewed the times and authorize saving if SygShift detects a schedule, overlap, or long-shift warning.</span></label>
-        {formError || mutation.isError ? <div className="inline-alert" role="alert">{formError || mutation.error?.message}</div> : null}
-        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton loading={mutation.isPending} type="submit" variant="primary">Save manual entry</TimeButton></div>
+        <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>{warningDisclosed(mutation.error?.message) ? 'I authorize the warnings shown below.' : 'I verified both punches are missing, the employee, times and location.'}</span></label>
+        {formError || mutation.isError ? <div className="inline-alert" role="alert">{warningText(formError || mutation.error?.message || '')}</div> : null}
+        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={!confirmWarnings} loading={mutation.isPending} type="submit" variant="primary">Save manual entry</TimeButton></div>
       </form>
     </ModalDialog>
   )
@@ -547,7 +738,7 @@ function CallOffDialog({ onClose, onSaved, workspace }: { onClose: () => void; o
   return <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow modal-dialog--call-off" description="Creates a persistent urgent alert and keeps the original scheduled shift in the audit record." onClose={onClose} title="Report Sick / Call-Off">
     <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit}>
       <label><span>Employee</span><select onChange={(event) => setEmployeeId(event.target.value)} required value={employeeId}><option value="">Choose employee</option>{workspace.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select></label>
-      <label><span>Scheduled shift</span><select name="shiftId" required><option value="">Choose shift</option>{shifts.map((shift) => <option key={shift.shiftId} value={shift.shiftId}>{formatOperationalDateTime(shift.startsAt, { timeZone: shift.timeZone })} · {shift.location}</option>)}</select></label>
+      <label><span>Scheduled shift</span><select name="shiftId" required><option value="">Choose shift</option>{shifts.map((shift) => <option key={shift.shiftId} value={shift.shiftId}>{zonedTimestamp(shift.startsAt, shift.timeZone)} · {shift.location}</option>)}</select></label>
       <div className="time-workflow-form__two"><label><span>Call-off type</span><select name="callOffType"><option value="sick">Sick</option><option value="other">Other</option></select></label><ZonedDateTimeField label="Call received" name="callReceivedAt" originalInstant={workspace.serverTimestamp} originalTimeZone="America/Denver" required showError={false} timeZone="America/Denver" /></div>
       <label><span>Reason</span><input maxLength={200} name="reason" required /></label>
       <label><span>Notes</span><textarea maxLength={1000} name="notes" rows={3} /></label>
@@ -576,12 +767,15 @@ function CallOffMaintenanceDialog({ onClose, onSaved, report }: { onClose: () =>
     onSuccess: async () => { await onSaved(); onClose() },
   })
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); mutation.mutate(new FormData(event.currentTarget)) }
-  return <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow modal-dialog--call-off" description="Updates and cancellations are permission-checked and added to the permanent call-off audit history." onClose={onClose} title={`Maintain ${report.employeeName}'s call-off`}><form className="time-workflow-form" onSubmit={submit}><div className="time-request-summary"><strong>{report.location}</strong><span>{formatOperationalDateTime(report.startsAt, { timeZone: report.timeZone })} – {formatOperationalDateTime(report.endsAt, { timeZone: report.timeZone })}</span><small>Received by {report.receivedBy || 'authorized user'} · {formatOperationalDateTime(report.callReceivedAt, { timeZone: report.timeZone })}</small></div><div className="time-workflow-mode" role="group" aria-label="Maintenance action"><TimeButton onClick={() => setMode('update')} type="button" variant={mode === 'update' ? 'primary' : 'secondary'}>Update record</TimeButton><TimeButton onClick={() => setMode('cancel')} type="button" variant={mode === 'cancel' ? 'danger' : 'secondary'}>Cancel call-off</TimeButton></div>{mode === 'update' ? <><label><span>Call-off type</span><select defaultValue={report.callOffType} name="callOffType"><option value="sick">Sick</option><option value="other">Other</option></select></label><label><span>Reason</span><input defaultValue={report.reason} maxLength={200} name="reason" required /></label><label><span>Update notes</span><textarea maxLength={1000} name="notes" rows={3} /></label><label><span>Operational details</span><textarea defaultValue={report.operationalDetails ?? ''} maxLength={1000} name="operationalDetails" rows={3} /></label><label className="time-workflow-confirm"><input defaultChecked={report.replacementNeeded} name="replacementNeeded" type="checkbox" /><span>Replacement coverage is needed.</span></label></> : <label><span>Cancellation reason</span><textarea maxLength={1000} name="cancellationReason" required rows={4} /></label>}{mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}<div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Close</TimeButton><TimeButton type="submit" variant={mode === 'cancel' ? 'danger' : 'primary'}>{mode === 'cancel' ? 'Confirm cancellation' : 'Save call-off update'}</TimeButton></div></form></ModalDialog>
+  return <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow modal-dialog--call-off" description="Updates and cancellations are permission-checked and added to the permanent call-off audit history." onClose={onClose} title={`Maintain ${report.employeeName}'s call-off`}><form className="time-workflow-form" onSubmit={submit}><div className="time-request-summary"><strong>{report.location}</strong><span>{zonedTimestamp(report.startsAt, report.timeZone)} – {zonedTimestamp(report.endsAt, report.timeZone)}</span><small>Received by {report.receivedBy || 'authorized user'} · {zonedTimestamp(report.callReceivedAt, report.timeZone)}</small></div><div className="time-workflow-mode" role="group" aria-label="Maintenance action"><TimeButton onClick={() => setMode('update')} type="button" variant={mode === 'update' ? 'primary' : 'secondary'}>Update record</TimeButton><TimeButton onClick={() => setMode('cancel')} type="button" variant={mode === 'cancel' ? 'danger' : 'secondary'}>Cancel call-off</TimeButton></div>{mode === 'update' ? <><label><span>Call-off type</span><select defaultValue={report.callOffType} name="callOffType"><option value="sick">Sick</option><option value="other">Other</option></select></label><label><span>Reason</span><input defaultValue={report.reason} maxLength={200} name="reason" required /></label><label><span>Update notes</span><textarea maxLength={1000} name="notes" rows={3} /></label><label><span>Operational details</span><textarea defaultValue={report.operationalDetails ?? ''} maxLength={1000} name="operationalDetails" rows={3} /></label><label className="time-workflow-confirm"><input defaultChecked={report.replacementNeeded} name="replacementNeeded" type="checkbox" /><span>Replacement coverage is needed.</span></label></> : <label><span>Cancellation reason</span><textarea maxLength={1000} name="cancellationReason" required rows={4} /></label>}{mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}<div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Close</TimeButton><TimeButton type="submit" variant={mode === 'cancel' ? 'danger' : 'primary'}>{mode === 'cancel' ? 'Confirm cancellation' : 'Save call-off update'}</TimeButton></div></form></ModalDialog>
 }
 
 function RequestReviewDialog({ onClose, onSaved, request }: { onClose: () => void; onSaved: () => Promise<unknown>; request: TimeAdjustmentRequest }) {
   const [decision, setDecision] = useState<'under_review' | 'approved' | 'partially_approved' | 'rejected'>('under_review')
   const [confirmWarnings, setConfirmWarnings] = useState(false)
+  const [decisionNote, setDecisionNote] = useState('')
+  const approving = decision === 'approved' || decision === 'partially_approved'
+  const validDecision = decisionNote.trim().length >= 3 && (!approving || confirmWarnings)
   const isMissingTimeRequest = request.issueType === 'missing_shift' && Boolean(request.requestedPostId)
   const requestTimeZone = request.requestedTimeZone ?? 'America/Denver'
   const mutation = useMutation({
@@ -593,31 +787,44 @@ function RequestReviewDialog({ onClose, onSaved, request }: { onClose: () => voi
       return reviewTimeAdjustmentRequest(input)
     },
     onSuccess: async () => { await onSaved(); onClose() },
+    onError: () => setConfirmWarnings(false),
   })
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); mutation.mutate({ id: request.id, status: decision, decisionNote: String(data.get('decisionNote')), confirmWarnings }) }
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!validDecision || mutation.isPending) return
+    mutation.mutate(withDisclosedWarnings({ id: request.id, status: decision, decisionNote: decisionNote.trim() },
+      mutation.variables, mutation.error, approving && confirmWarnings))
+  }
+  function resetApproval() {
+    setConfirmWarnings(false)
+    if (warningDisclosed(mutation.error?.message)) mutation.reset()
+  }
   return (
     <ModalDialog busy={mutation.isPending} className="modal-dialog--time-workflow" description="The original request and every decision remain in audit history." onClose={onClose} title={`Review ${request.employeeName}'s request`}>
-      <form className="time-workflow-form" onSubmit={submit}>
+      <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit}>
         <div className="time-request-summary">
-          <strong>{readableStatus(request.issueType)} · {request.workDate}</strong>
+          <strong>{readableStatus(request.issueType)} · {request.employeeWorkDate ?? request.workDate} · #{request.id.slice(0, 8)}</strong>
+          <small>Times shown in {requestTimeZone}.</small>
+          {request.requestedSiteTimeZone && request.requestedSiteTimeZone !== requestTimeZone && request.requestedClockInAt && request.requestedClockOutAt ?
+            <small>Site equivalent: {zonedTimestamp(request.requestedClockInAt, request.requestedSiteTimeZone)} – {zonedTimestamp(request.requestedClockOutAt, request.requestedSiteTimeZone)}</small> : null}
           {request.requestedLocation ? <span>{request.requestedLocation}</span> : null}
           <span>{request.reason}</span>
-          <small>{request.requestedClockInAt ? `Requested in: ${formatOperationalDateTime(request.requestedClockInAt, { timeZone: requestTimeZone })}` : 'No clock-in requested'} · {request.requestedClockOutAt ? `Requested out: ${formatOperationalDateTime(request.requestedClockOutAt, { timeZone: requestTimeZone })}` : 'No clock-out requested'}</small>
+          <small>{request.requestedClockInAt ? `Requested in: ${zonedTimestamp(request.requestedClockInAt, requestTimeZone)}` : 'No clock-in requested'} · {request.requestedClockOutAt ? `Requested out: ${zonedTimestamp(request.requestedClockOutAt, requestTimeZone)}` : 'No clock-out requested'}</small>
           {isMissingTimeRequest ? <small>{request.requestedUnpaidBreakMinutes > 0 ? `${request.requestedUnpaidBreakMinutes} unpaid break minutes` : 'No unpaid break reported'} · No payroll effect until approved</small> : null}
         </div>
         <label>
           <span>Decision</span>
-          <select onChange={(event) => setDecision(event.target.value as typeof decision)} value={decision}>
+          <select onChange={(event) => { resetApproval(); setDecision(event.target.value as typeof decision) }} value={decision}>
             <option value="under_review">Mark under review</option>
             <option value="approved">Approve</option>
             {!isMissingTimeRequest ? <option value="partially_approved">Partially approve</option> : null}
             <option value="rejected">Reject</option>
           </select>
         </label>
-        <label><span>Decision note</span><textarea maxLength={1000} name="decisionNote" required rows={4} /></label>
-        {decision === 'approved' || decision === 'partially_approved' ? <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>I reviewed the requested times, Site/Post, unpaid break, and authorize any disclosed validation warnings.</span></label> : null}
-        {mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}
-        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton type="submit" variant="primary">Save decision</TimeButton></div>
+        <label><span>Decision note</span><textarea minLength={3} maxLength={1000} name="decisionNote" required rows={4} onChange={(event) => { resetApproval(); setDecisionNote(event.target.value) }} value={decisionNote} /><small>Explain your decision in at least 3 characters.</small></label>
+        {decision === 'approved' || decision === 'partially_approved' ? <label className="time-workflow-confirm"><input checked={confirmWarnings} onChange={(event) => setConfirmWarnings(event.target.checked)} type="checkbox" /><span>{warningDisclosed(mutation.error?.message) ? 'I authorize the warnings shown below.' : 'I verified the requested times, Site/Post and unpaid break.'}</span></label> : null}
+        {mutation.isError ? <div className="inline-alert" role="alert">{warningText(mutation.error.message)}</div> : null}
+        <div className="time-workflow-form__actions"><TimeButton onClick={onClose} type="button" variant="secondary">Cancel</TimeButton><TimeButton disabled={!validDecision} loading={mutation.isPending} type="submit" variant="primary">Save decision</TimeButton></div>
       </form>
     </ModalDialog>
   )
@@ -674,7 +881,7 @@ function ExceptionReviewDialog({ canCorrect, canResolve, exception, onClose, onS
       <form className="time-workflow-form" inert={mutation.isPending} onSubmit={submit}>
         <div className="time-request-summary">
           <strong>{exception.employeeName}</strong><span>{exception.location}</span>
-          <small>{formatOperationalDateTime(exception.scheduledStartAt, { timeZone: 'America/Denver' })} – {formatOperationalDateTime(exception.scheduledEndAt, { timeZone: 'America/Denver' })}</small>
+          <small>{zonedTimestamp(exception.scheduledStartAt, 'America/Denver')} – {zonedTimestamp(exception.scheduledEndAt, 'America/Denver')}</small>
         </div>
         <p>If you already corrected the time, verify the saved punches. Do not add another clock-in or a manual pair to clear this alert.</p>
         {canCorrect ? <div className="time-workflow-form__actions">
@@ -711,5 +918,5 @@ function CancelRequestButton({ id, onChanged }: { id: string; onChanged: () => P
 
 function AlertQueue({ alerts, onChanged }: { alerts: TimeOperationsWorkspace['alerts']; onChanged: () => Promise<unknown> }) {
   const mutation = useMutation({ mutationFn: acknowledgeOperationalAlert, onSuccess: onChanged })
-  return <section className="operational-alert-queue" aria-label="Urgent operational alerts"><div className="operational-alert-queue__heading"><BellRing aria-hidden="true" size={24} /><div><strong>Urgent attendance action required</strong><span>Corrected attendance and schedule changes clear automatically. Unresolved items move to payroll review after the live response window.</span></div></div>{alerts.map((alert) => <article key={alert.id}><div><strong>{alert.title}</strong><span>{alert.summary}</span><small>{formatOperationalDateTime(alert.createdAt)}</small></div><div className="time-workflow-row__actions">{alert.directPath ? <Link className="time-button time-button--primary" to={alert.directPath}><span>Handle coverage</span></Link> : null}<TimeButton disabled={mutation.isPending} onClick={() => mutation.mutate(alert.id)} variant="secondary">Acknowledge</TimeButton></div></article>)}</section>
+  return <section className="operational-alert-queue" aria-label="Urgent operational alerts"><div className="operational-alert-queue__heading"><BellRing aria-hidden="true" size={24} /><div><strong>Urgent attendance action required</strong><span>Corrected attendance and schedule changes clear automatically. Unresolved items move to payroll review after the live response window.</span></div></div>{alerts.map((alert) => <article key={alert.id}><div><strong>{alert.title}</strong><span>{alert.summary}</span><small>{zonedTimestamp(alert.createdAt)}</small></div><div className="time-workflow-row__actions">{alert.directPath ? <Link className="time-button time-button--primary" to={alert.directPath}><span>Handle coverage</span></Link> : null}<TimeButton disabled={mutation.isPending} onClick={() => mutation.mutate(alert.id)} variant="secondary">Acknowledge</TimeButton></div></article>)}</section>
 }

@@ -1,0 +1,18 @@
+@media (max-width: 460px) {
+  .page--sygshift-time :is(.my-time-dashboard-grid, .my-time-two-column, .my-time-row, .my-time-row__hours, .my-time-self-service-card__actions, .my-time-period-picker, .my-time-period-picker select, .time-event-list--day .time-event, .my-time-correction-card) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .page--sygshift-time .time-card .recent-punch-day-tabs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr));
+    overflow: visible;
+  }
+
+  .page--sygshift-time .time-card .recent-punch-day-tab {
+    min-inline-size: 0;
+    white-space: normal;
+  }
+}

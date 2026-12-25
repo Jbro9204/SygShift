@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { eventDateDisplayText } from '../lib/announcementDisplay'
 import { shiftDisplayTitle } from '../lib/shiftDisplay'
 import { getSupabaseClient } from '../lib/supabase'
-import { visibleShiftNotes } from './sourceNotes'
+import { parseImportedScheduleNote, visibleShiftNotes } from './sourceNotes'
 
 const requestSchema = z.object({
   id: z.string().uuid(),
@@ -47,6 +47,17 @@ export interface OpportunityContext {
   opportunities: Opportunity[]
 }
 
+// Keep older payloads out of the personal query cache during a rolling release.
+// The API is authoritative. Never display a partial supervisor note or try to
+// infer a public job description from the remainder of a multiline audit log.
+function personalOpeningSummary(notes: string | null): string | null {
+  if (!notes) return null
+  const pay = notes.split(/[\r\n]+/).map((line) => line.trim())
+    .find((line) => /^(pay|rate)\s*[:=-]\s*\$?[0-9]{1,4}(?:\.[0-9]{1,2})?(?:\s*(?:per\s+|\/)?(?:hourly|hour|hr))?$/i.test(line))
+  const review = parseImportedScheduleNote(notes).reviewNeeded ? 'Assignment status: needs supervisor review' : null
+  return [review, pay].filter(Boolean).join('\n') || null
+}
+
 export async function getOpenOpportunities(): Promise<OpportunityContext> {
   const client = getSupabaseClient()
   const { data, error } = await client.rpc('get_open_opportunities_payload')
@@ -63,6 +74,7 @@ export async function getOpenOpportunities(): Promise<OpportunityContext> {
   const opportunities = payload.opportunities
     .map((item) => ({
       ...item,
+      notes: payload.role === 'guard' ? personalOpeningSummary(item.notes) : item.notes,
       assignments: item.assignments.filter((assignment) => assignment.status !== 'canceled'),
       requests: item.requests.filter((request) => request.employee_id === payload.employeeId),
     }))
@@ -131,7 +143,7 @@ export function opportunityCoverageLabel(opportunity: Opportunity): string {
 }
 
 export function opportunityDescription(opportunity: Opportunity): string | null {
-  const text = visibleShiftNotes(opportunity.notes).trim()
+  const text = visibleShiftNotes(opportunity.notes).split(/^\s*supervisor\s+(?:reviewed|resolution|notes?)\b/im, 1)[0].trim()
   if (!text) return null
 
   const cleanLines = text
