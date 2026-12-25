@@ -352,11 +352,26 @@ export function MyTimePage() {
       <section className="my-time-dashboard-grid">
         <section className="time-card my-time-summary-card">
           <TimeSectionHeader
-            eyebrow={selectedPeriod.offset === 0 ? 'Current pay period' : 'Previous pay period'}
+            eyebrow={selectedPeriod.offset === 0 ? 'Current pay period' : selectedPeriod.offset === 1 ? 'Previous pay period' : 'Two periods ago'}
             summary={`${formatUsDateKey(reviewPeriod.fromDate)} - ${formatUsDateKey(reviewPeriod.throughDate)}`}
             title="Your Hours"
           />
-          <label className="my-time-period-picker"><span>Pay period</span><select aria-label="Pay period" onChange={(event) => selectPayPeriod(Number(event.target.value))} value={selectedPeriod.offset}>{availablePeriods.map((period) => <option key={period.offset} value={period.offset}>{period.offset === 0 ? 'Current period' : period.offset === 1 ? 'Previous period' : 'Two periods ago'} · {formatUsDateKey(period.fromDate)} – {formatUsDateKey(period.throughDate)}</option>)}</select><small>History is for review. Contact Timekeeping about errors; selecting a period does not change your live clock or approved payroll.</small></label>
+          <label className="my-time-period-picker">
+            <span>Pay period</span>
+            <select aria-label="Pay period" onChange={(event) => selectPayPeriod(Number(event.target.value))} value={selectedPeriod.offset}>
+              {availablePeriods.map((period) => {
+                const start = formatUsDateKey(period.fromDate)
+                const end = formatUsDateKey(period.throughDate)
+                const label = period.offset === 0 ? 'Current' : period.offset === 1 ? 'Previous' : 'Earlier'
+                return (
+                  <option key={period.offset} value={period.offset} aria-label={`${label}: ${start} – ${end}`}>
+                    {label} · {start.slice(0, 5)}–{end.slice(0, 5)}
+                  </option>
+                )
+              })}
+            </select>
+            <small>History is for review. Contact Timekeeping about errors; selecting a period does not change your live clock or approved payroll.</small>
+          </label>
           <div className="time-command-grid my-time-summary-card__metrics" aria-busy={periodQuery.isPending || reviewQuery.isPending}>
             <TimeMetricCard detail="Full shifts starting today." icon={Clock3} label="Today" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.today)} hrs`} />
             <TimeMetricCard detail="Paid time for the current week." icon={CalendarDays} label="This Week" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.week)} hrs`} />

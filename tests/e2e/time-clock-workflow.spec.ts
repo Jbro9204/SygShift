@@ -228,9 +228,12 @@ test('populated personal hours: dates, actions, periods and all seven punch days
     await expect(tabs.nth(i)).toHaveAttribute('aria-selected', 'true')
     await expect(page.locator('.time-event-list--day .time-event')).toHaveCount(4)
   }
+  // Exercise a larger system font, not just the desktop runner's default metrics.
+  await page.addStyleTag({ content: '.my-time-period-picker select { font-size: 20px !important; }' })
   for (const offset of ['1', '2', '0']) {
     await period.selectOption(offset)
     await expect(period).toHaveValue(offset)
+    await expect(page.locator('.my-time-summary-card')).toContainText(['12/13/2026 - 12/26/2026', '11/29/2026 - 12/12/2026', '11/15/2026 - 11/28/2026'][Number(offset)])
     await expect.poll(() => period.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
   }
   await page.getByRole('button', { name: 'Request missing time' }).click()

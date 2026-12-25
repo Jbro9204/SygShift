@@ -9,7 +9,8 @@ export default defineConfig({
   workers: 1,
   forbidOnly: true,
   retries: 0,
-  reporter: 'list',
+  // Include the failing synthetic browser assertion in the hosted check, not just the process exit code.
+  reporter: process.env.GITHUB_ACTIONS === 'true' ? [['list'], ['github']] : 'list',
   use: { trace: 'retain-on-failure' },
   projects: [
     { name: 'desktop-chromium', use: { ...devices['Desktop Chrome'] } },
