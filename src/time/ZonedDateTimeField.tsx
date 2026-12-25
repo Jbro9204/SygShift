@@ -13,8 +13,8 @@ interface OccurrenceProps {
 }
 
 export function ZonedTimeOccurrenceChoice({
-  label, name, value, timeZone = 'America/Denver', originalInstant, originalTimeZone, disabled = false, showError = true,
-}: OccurrenceProps) {
+  label, name, value, timeZone = 'America/Denver', originalInstant, originalTimeZone, disabled = false, showError = true, occurrence,
+}: OccurrenceProps & { occurrence?: { value: string; onChange: (instant: string) => void } }) {
   const id = useId()
   const scope = `${timeZone}|${value}`
   const [selection, setSelection] = useState<{ scope: string; instant: string } | null>(null)
@@ -31,11 +31,16 @@ export function ZonedTimeOccurrenceChoice({
     && toZonedLocalDateTimeInput(originalInstant, timeZone) === value
   const preservedOccurrence = originalMatches
     ? new Date(Math.floor(Date.parse(originalInstant) / 60_000) * 60_000).toISOString() : ''
-  const selected = selection?.scope === scope ? selection.instant
+  const selected = occurrence ? (candidates.includes(occurrence.value) ? occurrence.value : '')
+    : selection?.scope === scope ? selection.instant
     : candidates.includes(preservedOccurrence) ? preservedOccurrence : ''
+  function choose(instant: string) {
+    if (occurrence) occurrence.onChange(instant)
+    else setSelection({ scope, instant })
+  }
   return <label htmlFor={id}>
     <span id={`${id}-label`}>{label} clock occurrence</span>
-    <select aria-describedby={`${id}-help`} aria-labelledby={`${id}-label`} disabled={disabled} id={id} name={`${name}Occurrence`} onChange={(event) => setSelection({ scope, instant: event.target.value })} required value={selected}>
+    <select aria-describedby={`${id}-help`} aria-labelledby={`${id}-label`} disabled={disabled} id={id} name={`${name}Occurrence`} onChange={(event) => choose(event.target.value)} required value={selected}>
       <option value="">Choose first or second occurrence</option>
       {candidates.map((candidate, index) => <option key={candidate} value={candidate}>
         {index === 0 ? 'First occurrence' : 'Second occurrence'} — {new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone, timeZoneName: 'shortOffset' }).format(new Date(candidate))}

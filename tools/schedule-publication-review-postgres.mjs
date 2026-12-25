@@ -11,7 +11,7 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
     create function public.has_mfa() returns boolean language sql stable as $$select current_setting('fixture.mfa',true)='true'$$;
     ${legacy.slice(legacy.indexOf('create table public.schedule_acknowledgments'), legacy.indexOf('create trigger schedule_acknowledgments_updated_at'))}
     ${legacy.slice(legacy.indexOf('create or replace function private.create_schedule_acknowledgments'), legacy.indexOf('-- One query supplies a concise employee action queue'))}`)
-  seed({ secondClient:true, started:true })
+  seed({ secondClient:true, started:true, punchedEvening:true })
   const extract = (file, name) => {
     const source = read('supabase/migrations/' + file + '.sql')
     const begin = source.indexOf('create or replace function private.' + name + '(')
@@ -24,7 +24,7 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
     alter table public.time_events add column kind text default 'clock_in';
     update public.employees set first_name='Test',last_name='McTester' where id='${otherGuard}';
     insert into public.time_events(id,employee_id,shift_id,occurred_at,kind)
-    select md5('attendance-'||n)::uuid,'${otherGuard}','${id(51)}',starts_at+make_interval(mins=>5*n),
+    select md5('attendance-'||n)::uuid,'${otherGuard}','${id(51)}',starts_at+make_interval(secs=>(array[1472,1617,1761,1882,1934,2067])[n]),
       (array['clock_in','break_start','break_end','clock_out','clock_in','clock_out'])[n]
     from public.shifts cross join generate_series(1,6) n where id='${id(51)}';
     ${extract('20260906154620_dispatch_primary_shift_timekeeping','shift_assignment_type')}
@@ -86,11 +86,19 @@ export function testPublicationReview({ sql, read, migrationBody, seed, check, r
   check([unchanged.affected,unchanged.reviews,unchanged.unchanged,unchanged.expectedPeople],[0,0,27,undefined],'Exact prior reviews survive revision-key churn')
   sql(`update public.shifts set ends_at=ends_at+interval '20 minutes' where id='${otherSlot}';
     update public.shifts set notes='Unrelated draft instruction' where id='${selected}';`)
+  const extraPreview = preview(draft,otherGuard).people[0]
+  check(Date.parse(extraPreview.draftWindows[0].endsAt)-Date.parse(extraPreview.liveWindows[0].endsAt),20*60_000,'Preview shows a twenty-minute extension')
+  // Reproduce the six-punch incident's 18:00–20:45 local window and 21:00
+  // revision in the active fixture week, independent of the runner's time zone.
+  sql(`update public.shifts set ends_at=starts_at+interval '3 hours' where id='${otherSlot}';`)
   const scoped = preview(draft,otherGuard)
   check([scoped.affected,scoped.reviews,scoped.unchanged,scoped.changed],[1,1,26,1],'Preview reflects employee scope and changes, not unrelated edits')
   const [person] = scoped.people
   check([person.name,person.liveWindows.length,person.draftWindows.length],['Test McTester',1,1],'Exact guard and changed windows only')
-  check(Date.parse(person.draftWindows[0].endsAt)-Date.parse(person.liveWindows[0].endsAt),20*60_000,'Preview shows the actual changed end time')
+  check(Date.parse(person.draftWindows[0].endsAt)-Date.parse(person.liveWindows[0].endsAt),15*60_000,'Preview shows the actual changed end time')
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone:'America/Denver',hour:'2-digit',minute:'2-digit' })
+  check([person.liveWindows[0].startsAt, person.liveWindows[0].endsAt, person.draftWindows[0].endsAt]
+    .map(instant=>clock.format(new Date(instant))),['18:00','20:45','21:00'],'McTester scope and exact local times')
   check(person.draftWindows[0].timeZone,'America/Denver','Preview preserves the saved zone')
   check(JSON.stringify(scoped).includes('Unrelated draft instruction'),false,'Only safe fields in scoped preview')
   check(preview(draft).affected,2,'Full-week review includes both draft changes')

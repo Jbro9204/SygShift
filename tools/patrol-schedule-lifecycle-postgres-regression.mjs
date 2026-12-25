@@ -121,7 +121,7 @@ insert into public.posts values('${postA}','${siteA}','Post A',true,false),('${p
 let checks = 0
 const check = (actual, expected, label) => { assert.deepEqual(actual, expected, label); checks += 1 }
 const rejected = (statement, state) => { sql(`do $test$ begin begin ${statement} raise exception 'Expected rejection did not occur'; exception when sqlstate '${state}' then null; end; end $test$;`); checks += 1 }
-const seed = ({ completed = false, started = false, secondClient = false, recorded = true } = {}) => {
+const seed = ({ completed = false, started = false, secondClient = false, recorded = true, punchedEvening = false } = {}) => {
   sql(`truncate public.schedules,public.patrol_routes,public.time_events,private.payroll_rows,public.sygilant_reports,public.sygilant_report_versions,public.sygilant_report_evidence,private.audit_events restart identity cascade;
     ${context()}
     insert into public.schedules(id,week_starts_on,revision,status,created_by,published_at) values('${sourceSchedule}',current_date-extract(dow from current_date)::integer,1,'published','${actor}',now()-interval '2 days');
@@ -143,7 +143,10 @@ const seed = ({ completed = false, started = false, secondClient = false, record
     insert into public.sygilant_report_evidence values('${id(132)}','${id(130)}','synthetic/report-photo.jpg');
     insert into public.time_events values('${id(140)}','${guard}','${sourceShift}',now()-interval '1 hour');` : ''}
     insert into private.payroll_rows values('${id(141)}','${guard}',8.00);
-    ${secondClient ? `insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,created_by) select '${id(51)}',schedule_id,'${postB}',starts_at,ends_at,time_zone,created_by from public.shifts where id='${sourceShift}';
+    ${secondClient ? `insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,created_by) select '${id(51)}',schedule_id,'${postB}',
+        ${punchedEvening ? `((starts_at at time zone 'America/Denver')::date + time '18:00') at time zone 'America/Denver',
+          ((starts_at at time zone 'America/Denver')::date + time '20:45') at time zone 'America/Denver'` : 'starts_at,ends_at'},
+        time_zone,created_by from public.shifts where id='${sourceShift}';
       insert into public.shift_assignments(shift_id,employee_id,status,assigned_by) values('${id(51)}','${otherGuard}','confirmed','${actor}');
       insert into public.patrol_assignments(id,route_id,route_version_id,shift_id,employee_id,service_date,status,assigned_by) select '${id(101)}','${routeB}','${versionB}',id,'${otherGuard}',(starts_at at time zone 'America/Denver')::date,'active','${actor}' from public.shifts where id='${id(51)}';
       insert into public.patrol_hit_obligations(id,assignment_id,stop_id,requirement_id,hit_number,due_start_at,due_end_at,status) select '${id(111)}','${id(101)}','${stopB}','${requirementB}',1,starts_at,ends_at,'scheduled' from public.shifts where id='${id(51)}';` : ''}`)

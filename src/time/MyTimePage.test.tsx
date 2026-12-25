@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   payrollFromDate: '2026-09-06',
   payrollThroughDate: '2026-09-19',
   recentEvents: [] as Array<Record<string, unknown>>,
+  missingWorkspace: vi.fn(),
   requestCorrection: vi.fn(),
   review: vi.fn(),
   serverTimestamp: '2026-09-06T16:00:00Z',
@@ -62,9 +63,14 @@ vi.mock('../data/timekeeping', async (original) => ({ ...await original<typeof i
     { offset: 0, fromDate: mocks.payrollFromDate, throughDate: mocks.payrollThroughDate }, { offset: 1, fromDate: '2026-08-23', throughDate: '2026-09-05' }, { offset: 2, fromDate: '2026-08-09', throughDate: '2026-08-22' },
   ] }), getOwnTimekeepingReview: mocks.review, requestTimeEventCorrection: mocks.requestCorrection,
 }))
-vi.mock('../data/timeOperations', async (original) => ({ ...await original<typeof import('../data/timeOperations')>(), getMissingTimeRequestWorkspace: async () => ({ requests: [], posts: [] }) }))
+vi.mock('../data/timeOperations', async (original) => ({ ...await original<typeof import('../data/timeOperations')>(), getMissingTimeRequestWorkspace: mocks.missingWorkspace }))
 
 describe('My Time pay-period history', () => {
+  function reviewWindow() {
+    return { fromDate: mocks.payrollFromDate, throughDate: mocks.payrollThroughDate,
+      pendingCorrections: [], rows: [], serverTimestamp: mocks.serverTimestamp }
+  }
+
   it.each(['2026-11-01T05:30:47.123Z', '2026-11-01T06:30:47.123Z'])('preserves the exact original repeated-hour punch %s when only the correction reason changes', async (originalInstant) => {
     HTMLDialogElement.prototype.showModal = vi.fn(function showModal(this: HTMLDialogElement) { this.open = true })
     HTMLDialogElement.prototype.close = vi.fn(function close(this: HTMLDialogElement) { this.open = false })
@@ -91,10 +97,57 @@ describe('My Time pay-period history', () => {
     mocks.payrollFromDate = '2026-09-06'
     mocks.payrollThroughDate = '2026-09-19'
     mocks.recentEvents = []
+    mocks.missingWorkspace.mockReset().mockResolvedValue({ requests: [], posts: [] })
     mocks.requestCorrection.mockReset()
     mocks.requestCorrection.mockResolvedValue({})
     mocks.serverTimestamp = '2026-09-06T16:00:00Z'
     window.sessionStorage.clear()
+  })
+
+  it('does not show a zero or an all-clear when missing requests failed; retry restores the employee-only total', async () => {
+    mocks.review.mockResolvedValue(reviewWindow())
+    mocks.missingWorkspace.mockRejectedValue(new Error('Temporary failure'))
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MyTimePage /></MemoryRouter></QueryClientProvider>)
+    const retry = await screen.findByRole('button', { name: 'Retry corrections' })
+    expect(retry).toBeEnabled()
+    const metric = screen.getByText('Needs Review').closest('article')!
+    expect(metric).toHaveTextContent('Unavailable')
+    expect(metric).toHaveClass('time-metric--warning')
+    expect(screen.queryByText('No pending correction requests')).not.toBeInTheDocument()
+    const request = { id: 'test-001', employeeId: mocks.sessionEmployeeId, employeeName: 'Test McTester',
+      workDate: '2026-09-06', status: 'under_review', reason: 'Check this shift.' }
+    mocks.missingWorkspace.mockResolvedValue({ requests: [request, { ...request, id: 'test-002', employeeId: 'another' }], posts: [] })
+    fireEvent.click(retry)
+    expect(mocks.missingWorkspace).toHaveBeenCalledTimes(2)
+    expect(await screen.findByText('Request #test-001')).toBeVisible()
+    expect(screen.queryByText('Request #test-002')).not.toBeInTheDocument()
+    expect(metric.querySelector('strong')).toHaveTextContent(/^1$/)
+    expect(screen.queryByText('Correction status unavailable')).not.toBeInTheDocument()
+  })
+
+  it('does not report an empty queue until both sources load and keeps known punch requests visible on failure', async () => {
+    let rejectWorkspace!: (error: Error) => void
+    mocks.missingWorkspace.mockReturnValue(new Promise((_, reject) => { rejectWorkspace = reject }))
+    mocks.review.mockResolvedValue({ ...reviewWindow(), pendingCorrections: [{ id: 'test-003', employeeName: 'Test McTester',
+      kind: 'clock_in', recordedAt: mocks.serverTimestamp, reason: 'Review clock-in.' }] })
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MyTimePage /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByText('Request #test-003')).toBeVisible()
+    expect(screen.getByText('Needs Review').closest('article')).toHaveTextContent('Loading…')
+    rejectWorkspace(new Error('Temporary failure'))
+    expect(await screen.findByText('Correction status unavailable')).toBeVisible()
+    expect(screen.getByText('Request #test-003')).toBeVisible()
+    expect(screen.getByText('Needs Review').closest('article')).toHaveTextContent('Unavailable')
+  })
+
+  it('also withholds an all-clear when the punch review failed and restores it after a successful retry', async () => {
+    mocks.review.mockRejectedValue(new Error('Temporary failure'))
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MyTimePage /></MemoryRouter></QueryClientProvider>)
+    const retry = await screen.findByRole('button', { name: 'Retry corrections' })
+    expect(screen.queryByText('No pending correction requests')).not.toBeInTheDocument()
+    mocks.review.mockResolvedValue(reviewWindow())
+    fireEvent.click(retry)
+    expect(await screen.findByText('No pending correction requests')).toBeVisible()
+    expect(screen.getByText('Needs Review').closest('article')).toHaveClass('time-metric--good')
   })
 
   it('offers the next-day assigned shift in the call-off form', async () => {

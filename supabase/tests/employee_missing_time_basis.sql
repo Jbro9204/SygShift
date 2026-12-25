@@ -19,6 +19,7 @@ declare
   test_guard uuid := (select id from public.employees where username='fixture8');
   jwt text := current_setting('request.jwt.claims');
   afternoon_id uuid;
+  fold_id uuid;
   site_id uuid := gen_random_uuid();
   post_id uuid := gen_random_uuid();
   result jsonb;
@@ -57,6 +58,9 @@ begin
   exception when check_violation then assert sqlerrm like 'Confirm the overnight%'; end;
   result := public.submit_employee_missing_time_request('2025-12-23','2025-12-24 06:30+00','2025-12-24 07:30+00',
     post_id,0,'Test overnight','America/Denver',true);
+  -- Both instants read 01:30 locally in Denver, one before and one after rollback.
+  fold_id := (public.submit_employee_missing_time_request('2025-11-02','2025-11-02 01:30-06','2025-11-02 01:30-07',
+    post_id,0,'Test both occurrences at Site T','America/Denver',false)->>'id')::uuid;
   update public.employees set time_zone='America/New_York' where id=test_guard;
   request := public.get_missing_time_request_workspace('2025-12-23','2025-12-23')->'requests'->0;
   assert request->>'id'=result->>'id' and request->>'requestedTimeZone'='America/Denver'
@@ -74,4 +78,9 @@ begin
   assert (select count(*) from public.time_events where employee_id=test_guard and
     ((kind='clock_in' and recorded_at='2025-12-24 20:00+00') or (kind='clock_out' and recorded_at='2025-12-24 21:00+00')))=2;
   assert (select count(*) from public.time_events)=punches+2;
+  result := public.review_missing_time_request(fold_id,'approved','Verified both occurrences at Site T',false);
+  assert result->>'status'='approved';
+  assert (select count(*) from public.time_events where employee_id=test_guard and
+    ((kind='clock_in' and recorded_at='2025-11-02 07:30+00') or (kind='clock_out' and recorded_at='2025-11-02 08:30+00')))=2;
+  assert (select count(*) from public.time_events)=punches+4;
 end $basis$;

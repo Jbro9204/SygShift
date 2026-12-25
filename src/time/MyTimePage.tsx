@@ -20,6 +20,7 @@ import { getSessionContext } from '../data/auth'
 import {
   formatTimeOperationsPostLabel,
   getMissingTimeRequestWorkspace,
+  possibleZonedLocalDateTimeInstants,
   submitMissingTimeRequest,
   zonedLocalDateTimeToUtc,
   type MissingTimeRequestWorkspace,
@@ -241,6 +242,8 @@ export function MyTimePage() {
 
   const selfMissing = useMemo(() => (missingTimeWorkspaceQuery.data?.requests ?? [])
     .filter((request) => request.employeeId === dashboard?.employee.id), [dashboard?.employee.id, missingTimeWorkspaceQuery.data?.requests])
+  const correctionsUnavailable = reviewQuery.isError || missingTimeWorkspaceQuery.isError
+  const correctionsLoading = reviewQuery.isPending || missingTimeWorkspaceQuery.isPending
   const totals = useMemo(() => {
     const payrollToday = periodQuery.data
       ? dateKeyInTimeZone(new Date(periodQuery.data.serverTimestamp), periodQuery.data.timeZone)
@@ -372,16 +375,16 @@ export function MyTimePage() {
             </select>
             <small>History is for review. Contact Timekeeping about errors; selecting a period does not change your live clock or approved payroll.</small>
           </label>
-          <div className="time-command-grid my-time-summary-card__metrics" aria-busy={periodQuery.isPending || reviewQuery.isPending}>
+          <div className="time-command-grid my-time-summary-card__metrics" aria-busy={periodQuery.isPending || correctionsLoading}>
             <TimeMetricCard detail="Full shifts starting today." icon={Clock3} label="Today" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.today)} hrs`} />
             <TimeMetricCard detail="Paid time for the current week." icon={CalendarDays} label="This Week" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.week)} hrs`} />
             <TimeMetricCard detail={totals.overtime ? `Includes ${payrollHours(totals.overtime)} hrs overtime.` : 'Paid time in the selected pay period.'} icon={FileClock} label="Selected Period" value={reviewQuery.isPending ? 'Loading…' : reviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.payPeriod)} hrs`} />
             <TimeMetricCard
-              detail="Correction requests waiting for review."
+              detail={correctionsUnavailable ? 'Retry in Correction Status below.' : 'Correction requests waiting for review.'}
               icon={AlertTriangle}
               label="Needs Review"
-              tone={totals.pendingCorrections > 0 ? 'warning' : 'good'}
-              value={totals.pendingCorrections}
+              tone={correctionsUnavailable ? 'warning' : correctionsLoading ? 'neutral' : totals.pendingCorrections > 0 ? 'warning' : 'good'}
+              value={correctionsUnavailable ? 'Unavailable' : correctionsLoading ? 'Loading…' : totals.pendingCorrections}
             />
           </div>
         </section>
@@ -419,7 +422,13 @@ export function MyTimePage() {
           corrections={reviewQuery.data?.pendingCorrections ?? []}
           employeeTimeZone={dashboard.employee.timeZone}
           employeeUsername={dashboard.employee.username}
-          loading={reviewQuery.isPending || missingTimeWorkspaceQuery.isPending}
+          loading={correctionsLoading}
+          onRetry={correctionsUnavailable ? () => {
+            if (reviewQuery.isError) void reviewQuery.refetch()
+            if (missingTimeWorkspaceQuery.isError) void missingTimeWorkspaceQuery.refetch()
+          } : undefined}
+          retrying={(reviewQuery.isError && reviewQuery.isFetching)
+            || (missingTimeWorkspaceQuery.isError && missingTimeWorkspaceQuery.isFetching)}
           missingRequests={selfMissing}
           punchDecisions={missingTimeWorkspaceQuery.data?.punchDecisions?.filter((row) => row.employeeId === dashboard.employee.id)}
         />
@@ -580,6 +589,8 @@ export function CorrectionPanel({
   employeeUsername,
   loading,
   missingRequests,
+  onRetry,
+  retrying,
 }: {
   punchDecisions?: MissingTimeRequestWorkspace['punchDecisions']
   corrections: PendingCorrection[]
@@ -587,6 +598,8 @@ export function CorrectionPanel({
   employeeUsername: string
   loading: boolean
   missingRequests: TimeAdjustmentRequest[]
+  onRetry?: () => void
+  retrying?: boolean
 }) {
   const pendingMissingRequests = missingRequests.filter((request) => request.status === 'submitted' || request.status === 'under_review')
   const hasPendingRequests = corrections.length > 0 || pendingMissingRequests.length > 0
@@ -598,7 +611,13 @@ export function CorrectionPanel({
         summary="Corrections never overwrite the original punch. They remain visible until reviewed."
         title="Correction Status"
       />
-      {loading ? (
+      {onRetry ? (
+        <TimeAlertCard icon={AlertTriangle} title="Correction status unavailable" tone="warning">
+          <p role="alert">Some requests may be missing or out of date. Retry before submitting another request.</p>
+          <TimeButton loading={retrying} onClick={onRetry}>Retry corrections</TimeButton>
+        </TimeAlertCard>
+      ) : null}
+      {loading && !hasPendingRequests && !onRetry ? (
         <DataStatePanel icon={Timer} title="Loading corrections">
           <p>Checking your correction requests.</p>
         </DataStatePanel>
@@ -637,7 +656,7 @@ export function CorrectionPanel({
             </article>
           ))}
         </div>
-      ) : (
+      ) : onRetry ? null : (
         <TimeAlertCard icon={CheckCircle2} title="No pending correction requests" tone="good">
           <p>Select Request correction beside a punch, or Request missing time for a whole shift.</p>
         </TimeAlertCard>
@@ -662,6 +681,19 @@ export function CorrectionPanel({
       ) : null}
     </section>
   )
+}
+
+function missingTimeCandidates(day: string, time: string, zone: string) {
+  if (!day || !time) return { choices: [], error: '' }
+  try {
+    return { choices: possibleZonedLocalDateTimeInstants(`${day}T${time}`, zone), error: '' }
+  } catch (error) {
+    return { choices: [], error: error instanceof Error ? error.message : 'Check the date and time.' }
+  }
+}
+
+function chosenInstant(choices: string[], occurrence: string) {
+  return choices.length === 1 ? choices[0] : choices.includes(occurrence) ? occurrence : ''
 }
 
 export function MissingTimeRequestModal({
@@ -698,54 +730,57 @@ export function MissingTimeRequestModal({
   const [postId, setPostId] = useState('')
   const [unpaidBreakMinutes, setUnpaidBreakMinutes] = useState(0)
   const [reason, setReason] = useState('')
-  const [conversionError, setConversionError] = useState<string | null>(null)
+  const [inOccurrence, setInOccurrence] = useState('')
+  const [outOccurrence, setOutOccurrence] = useState('')
+  const [nextDay, setNextDay] = useState(false)
   const selectedPost = posts.find((post) => post.id === postId)
   const [confirmedRange, setConfirmedRange] = useState('')
-  const startMinutes = Number(clockInTime.slice(0, 2)) * 60 + Number(clockInTime.slice(3, 5))
-  const endMinutes = Number(clockOutTime.slice(0, 2)) * 60 + Number(clockOutTime.slice(3, 5))
-  const overnight = Boolean(workDate && clockInTime && clockOutTime && endMinutes < startMinutes)
-  const endDate = overnight
-    ? format(addDays(new Date(`${workDate}T12:00:00`), 1), 'yyyy-MM-dd')
-    : workDate
-  const range = [workDate, clockInTime, clockOutTime, postId].join('|')
-  const ready = Boolean(selectedPost && workDate && clockInTime && clockOutTime && startMinutes !== endMinutes
+  const { start, end, repeatedRange, overnight, endDate, tomorrow } = useMemo(() => {
+    const start = missingTimeCandidates(workDate, clockInTime, employeeTimeZone)
+    const sameDayEnd = missingTimeCandidates(workDate, clockOutTime, employeeTimeZone)
+    // When the clock rolls back, even an earlier wall time can be later on the same day.
+    const repeatedRange = clockOutTime <= clockInTime && start.choices.length > 1 && sameDayEnd.choices.length > 1
+    const overnight = repeatedRange ? nextDay : Boolean(workDate && clockOutTime && clockOutTime < clockInTime)
+    const tomorrow = workDate ? format(addDays(new Date(`${workDate}T12:00:00`), 1), 'yyyy-MM-dd') : ''
+    const endDate = overnight ? tomorrow : workDate
+    const end = overnight ? missingTimeCandidates(endDate, clockOutTime, employeeTimeZone) : sameDayEnd
+    return { start, end, repeatedRange, overnight, endDate, tomorrow }
+  }, [workDate, clockInTime, clockOutTime, employeeTimeZone, nextDay])
+  const requestedClockInAt = chosenInstant(start.choices, inOccurrence)
+  const requestedClockOutAt = chosenInstant(end.choices, outOccurrence)
+  const elapsed = requestedClockInAt && requestedClockOutAt
+    ? (Date.parse(requestedClockOutAt) - Date.parse(requestedClockInAt)) / 60000 : null
+  const conversionError = start.error || end.error || (elapsed === null ? ''
+    : elapsed <= 0 ? 'Clock-out must follow clock-in. Check the times and any repeated-hour selections.'
+    : elapsed > 1440 ? 'Report up to 24 hours at a time.'
+    : elapsed <= unpaidBreakMinutes ? 'The unpaid break must be shorter than the elapsed time.' : '')
+  const range = [employeeTimeZone, requestedClockInAt, requestedClockOutAt, postId, unpaidBreakMinutes].join('|')
+  const ready = Boolean(selectedPost && elapsed !== null && !conversionError
     && reason.trim().length >= 10 && (!overnight || confirmedRange === range))
-  const equivalent = (day: string, time: string) => {
-    if (!day || !time || !selectedPost) return ''
+
+  function resetEnd(useNextDay = false) {
+    setNextDay(useNextDay)
+    setOutOccurrence('')
+    setConfirmedRange('')
+  }
+
+  function preview(timeZone: string) {
+    const options = { timeZone, includeTimeZoneName: true }
     try {
-      return formatOperationalDateTime(zonedLocalDateTimeToUtc(day + 'T' + time, employeeTimeZone), {
-        timeZone: selectedPost.timeZone, includeTimeZoneName: true,
-      })
-    } catch { return 'Confirm the local time below' }
+      return formatOperationalDateTime(requestedClockInAt, options) + ' – ' + formatOperationalDateTime(requestedClockOutAt, options)
+    } catch {
+      return 'Time zone unavailable. Confirm the site with Timekeeping.'
+    }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!ready || !selectedPost || pending) return
 
-    const startLocal = `${workDate}T${clockInTime}`
-    const data = new FormData(event.currentTarget)
-    try {
-      const input = {
-        employeeTimeZone, confirmedOvernight: overnight && confirmedRange === range,
-        postId,
-        reason: reason.trim(),
-        requestedClockInAt: zonedLocalDateTimeToUtc(startLocal, employeeTimeZone, {
-          occurrenceInstant: String(data.get('missingClockInOccurrence') ?? '') || undefined,
-        }),
-        requestedClockOutAt: zonedLocalDateTimeToUtc(`${endDate}T${clockOutTime}`, employeeTimeZone, {
-          occurrenceInstant: String(data.get('missingClockOutOccurrence') ?? '') || undefined,
-        }),
-        unpaidBreakMinutes,
-        workDate,
-      }
-      const elapsed = Date.parse(input.requestedClockOutAt) - Date.parse(input.requestedClockInAt)
-      if (elapsed <= unpaidBreakMinutes * 60000 || elapsed > 86400000) throw new Error('Check the times and unpaid break. Report up to 24 hours at a time.')
-      setConversionError(null)
-      onSubmit(input)
-    } catch (failure) {
-      setConversionError(failure instanceof Error ? failure.message : 'Check the requested times and their time zone.')
-    }
+    onSubmit({
+      employeeTimeZone, confirmedOvernight: overnight && confirmedRange === range,
+      postId, reason: reason.trim(), requestedClockInAt, requestedClockOutAt, unpaidBreakMinutes, workDate,
+    })
   }
 
   return (
@@ -767,24 +802,33 @@ export function MissingTimeRequestModal({
         <div className="missing-time-request-grid">
           <label>
             <span>Work date</span>
-            <input disabled={pending} max={operationalDate} onChange={(event) => setWorkDate(event.target.value)} required type="date" value={workDate} />
+            <input disabled={pending} max={operationalDate} onChange={(event) => { setWorkDate(event.target.value); setInOccurrence(''); resetEnd() }} required type="date" value={workDate} />
           </label>
           <label>
             <span>Clock-in time</span>
-            <input disabled={pending} onChange={(event) => setClockInTime(event.target.value)} required type="time" value={clockInTime} />
+            <input disabled={pending} onChange={(event) => { setClockInTime(event.target.value); setInOccurrence(''); resetEnd() }} required type="time" value={clockInTime} />
           </label>
           <label>
             <span>Clock-out time</span>
-            <input disabled={pending} onChange={(event) => setClockOutTime(event.target.value)} required type="time" value={clockOutTime} />
+            <input disabled={pending} onChange={(event) => { setClockOutTime(event.target.value); resetEnd() }} required type="time" value={clockOutTime} />
             <small>For overnight work, confirm the next day's date below.</small>
           </label>
-          {selectedPost ? <>
-            <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-in time" name="missingClockIn" showError={false} timeZone={employeeTimeZone} value={`${workDate}T${clockInTime}`} />
-            <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-out time" name="missingClockOut" showError={false} timeZone={employeeTimeZone} value={`${endDate}T${clockOutTime}`} />
-          </> : null}
+          {repeatedRange ? <label>
+            <span>Clock-out day</span>
+            <select disabled={pending} value={endDate} onChange={(event) => resetEnd(event.target.value === tomorrow)}>
+              <option value={workDate}>Same day · {formatUsDateKey(workDate)}</option>
+              <option value={tomorrow}>Next day · {formatUsDateKey(tomorrow)}</option>
+            </select>
+          </label> : null}
+          {start.choices.length > 1 ? <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-in time" name="missingClockIn" showError={false}
+            occurrence={{ value: inOccurrence, onChange: (instant) => { setInOccurrence(instant); setConfirmedRange('') } }}
+            timeZone={employeeTimeZone} value={`${workDate}T${clockInTime}`} /> : null}
+          {end.choices.length > 1 ? <ZonedTimeOccurrenceChoice disabled={pending} label="Clock-out time" name="missingClockOut" showError={false}
+            occurrence={{ value: outOccurrence, onChange: (instant) => { setOutOccurrence(instant); setConfirmedRange('') } }}
+            timeZone={employeeTimeZone} value={`${endDate}T${clockOutTime}`} /> : null}
           <label>
             <span>Unpaid break</span>
-            <select disabled={pending} onChange={(event) => setUnpaidBreakMinutes(Number(event.target.value))} value={unpaidBreakMinutes}>
+            <select disabled={pending} onChange={(event) => { setUnpaidBreakMinutes(Number(event.target.value)); setConfirmedRange('') }} value={unpaidBreakMinutes}>
               <option value={0}>No unpaid break</option>
               <option value={15}>15 minutes</option>
               <option value={30}>30 minutes</option>
@@ -797,17 +841,20 @@ export function MissingTimeRequestModal({
         {conversionError ? <p className="form-feedback form-feedback--error" role="alert">{conversionError}</p> : null}
         <label className="missing-time-request-post">
           <span>Site / Post</span>
-          <select disabled={pending} onChange={(event) => setPostId(event.target.value)} required value={postId}>
+          <select disabled={pending} onChange={(event) => { setPostId(event.target.value); setConfirmedRange('') }} required value={postId}>
             <option value="">Choose where you worked</option>
             {posts.map((post) => <option key={post.id} value={post.id}>{formatTimeOperationsPostLabel(post)}</option>)}
           </select>
         </label>
 
-        {selectedPost && selectedPost.timeZone !== employeeTimeZone ? (
-          <p>At the site ({selectedPost.timeZone}): {equivalent(workDate, clockInTime)} – {equivalent(endDate, clockOutTime)}</p>
-        ) : null}
-        {startMinutes === endMinutes ? <p role="alert">Clock-in and clock-out must differ.</p> : null}
-        {overnight ? <label className="time-workflow-confirm">
+        {elapsed !== null && !conversionError ? <div aria-live="polite">
+          <p>{preview(employeeTimeZone)}</p>
+          <p>{elapsed} elapsed min · {unpaidBreakMinutes} unpaid break min · {elapsed - unpaidBreakMinutes} worked min</p>
+          {selectedPost && selectedPost.timeZone !== employeeTimeZone ? (
+            <p>At the site ({selectedPost.timeZone}): {preview(selectedPost.timeZone)}</p>
+          ) : null}
+        </div> : null}
+        {overnight && elapsed !== null && !conversionError ? <label className="time-workflow-confirm">
           <input checked={confirmedRange === range} disabled={pending} type="checkbox"
             onChange={(event) => setConfirmedRange(event.target.checked ? range : '')} />
           <span>Confirm overnight work: clock-out is on {formatUsDateKey(endDate)} at {clockOutTime} in {employeeTimeZone}.</span>
