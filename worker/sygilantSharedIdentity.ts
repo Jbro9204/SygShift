@@ -62,6 +62,7 @@ type SygilantDestination =
   | `/incident-reports?report=${string}`
   | `/vehicle-inspections?report=${string}`
   | `/security?employeeId=${string}`
+  | '/fire-watch'
   | '/security'
   | '/dashboard'
 
@@ -509,6 +510,7 @@ function bearerToken(request: Request): string {
 
 function isSygilantDestination(value: unknown): value is SygilantDestination {
   return value === dashboardDestination
+    || value === '/fire-watch'
     || value === '/security'
     || (typeof value === 'string' && (
       dispatchDestinationPattern.test(value)

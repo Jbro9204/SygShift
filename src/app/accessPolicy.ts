@@ -42,6 +42,8 @@ export const reportRoutePermissions = [
 export const routeAccessPolicies: Readonly<Record<string, RouteAccessPolicy>> = {
   '/': { anyOf: [] },
   '/home': { anyOf: [] },
+  '/fire-watch': { anyOf: [sygilantPlatformAccessPermission] },
+  '/open/fire-watch': { anyOf: [sygilantPlatformAccessPermission] },
   '/dashboard': { anyOf: [] },
   '/account': { anyOf: [] },
   '/account-security': { anyOf: [] },

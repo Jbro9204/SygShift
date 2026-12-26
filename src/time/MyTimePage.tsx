@@ -528,15 +528,17 @@ function RecentPunchesPanel({
                   <small>{formatOperationalDateTime(event.effectiveAt ?? event.recordedAt, { includeTimeZoneName: true, timeZone: employeeTimeZone })}</small>
                   <small>{event.workType === 'training' ? 'Paid training' : 'Worked time'}</small>
                 </div>
-                {event.voided ? <em>Voided</em> : null}
-                <button
-                  className="secondary-button secondary-button--small time-event__correction-button"
-                  disabled={Boolean(event.voided)}
-                  onClick={() => onRequestCorrection(event)}
-                  type="button"
-                >
-                  Request correction
-                </button>
+                {event.voided || event.pendingCorrection ? (
+                  <em>{event.voided ? 'Voided' : 'Correction pending'}</em>
+                ) : (
+                  <button
+                    className="secondary-button secondary-button--small time-event__correction-button"
+                    onClick={() => onRequestCorrection(event)}
+                    type="button"
+                  >
+                    Request correction
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -998,10 +1000,11 @@ function MyTimecardRow({
         {visibleExceptions.length > 0 ? <small>{visibleExceptions.join(', ')}</small> : null}
       </div>
       <div className="my-time-row__actions">
-        {correctionEvent ? (
+        {correctionEvent?.voided || correctionEvent?.pendingCorrection ? (
+          <small>{correctionEvent.voided ? 'Voided' : 'Correction pending'}</small>
+        ) : correctionEvent ? (
           <button
             className="secondary-button secondary-button--small"
-            disabled={correctionEvent.voided}
             onClick={() => onRequestCorrection(correctionEvent)}
             type="button"
           >

@@ -35,6 +35,9 @@ const body = (name) => {
 const [schema, seed, scenarios] = read(join(root,'supabase/tests/timecard_write_integrity.sql')).split('-- Install reviewed functions here.')
 assert(scenarios)
 const workflows = '20260818121000_timekeeping_operations_workflows.sql'
+const requestRouting = '20260910110000_time_segments_and_request_notifications.sql'
+const trainingRequests = read(join(root,'supabase/tests/training_request_boundary.sql'))
+assert.equal(trainingRequests.split('-- Install training delivery here.').length,2)
 // Reconstruct the deployed job from versioned fragments, not a live snapshot.
 const molecular = migration('20261026165219_scheduled_runtime_molecular_repair.sql')
 let automation = sourceFunction(root,'20260826100000_auto_clock_out_revision_continuity.sql',
@@ -138,12 +141,23 @@ const rehearsal = [
     sourceFunction(root,'20261005123949_call_off_alert_lifecycle_retirement.sql','public.get_timekeeping_operations_workspace'),
     body('20261225160100_manual_entry_employee_time.sql'),
   ].join('\n')),
-  read(join(root,'supabase/tests/training_request_boundary.sql')).replace('-- Install scoped requests here.', () => [
+  trainingRequests.replace('-- Install scoped requests here.', () => [
     sourceFunction(root,'20261224132602_isolate_training_activity.sql','private.payroll_account_scope'),
     sourceFunction(root,'20260910060000_unify_time_correction_workflow.sql','public.get_pending_time_event_corrections'),
     sourceFunction(root,'20260818123000_timekeeping_operations_integrity_hardening.sql','public.review_time_adjustment_request'),
     sourceFunction(root,'20260910110000_time_segments_and_request_notifications.sql','private.create_workflow_notification'),
     body('20261225221000_training_request_boundary.sql'),
+  ].join('\n')).replace('-- Install training delivery here.', () => [
+    read(join(root,'supabase/tests/training_notification_isolation.sql')).replace('-- Install delivery guards here.', () => [
+      sourceFunction(root,requestRouting,'private.resolve_workflow_notifications'),
+      sourceFunction(root,requestRouting,'private.notify_authorized_workflow_reviewers'),
+      sourceFunction(root,requestRouting,'private.notify_workflow_status'),
+      sourceFunction(root,'20260906133034_employee_notification_center.sql','private.create_employee_notification'),
+      sourceFunction(root,'20260925175035_explicit_employee_time_zone_and_misty_repair.sql','public.get_timekeeping_dashboard'),
+      between(migration('20261007182434_restore_future_calloff_shift_visibility.sql'),
+        'do $restore_next_call_off_shift$', '-- Accountability history filters'),
+      body('20261226180000_training_delivery_and_pending_counts.sql'),
+    ].join('\n')),
   ].join('\n')),
   'rollback;',
 ].join('\n')
@@ -201,6 +215,11 @@ try {
   console.log('Microsoft mail health admin access and aggregate-only status passed in isolated PostgreSQL. All fixture data rolled back.')
   sql(payroll)
   sql(rehearsal)
+  const handoff = migration('20261226180100_fire_watch_launch.sql')
+  assert.match(handoff, /^begin;[\s\S]+commit;$/)
+  const launchFixture = read(join(root, 'supabase/tests/fire_watch_launch.sql')).split('-- Install destination here.')
+  assert.equal(launchFixture.length, 2)
+  sql(launchFixture.join(handoff.slice(6, -7)))
   assert.equal(sql("select to_regclass('public.time_events') is null and to_regnamespace('private') is null;"), 't')
   console.log('Timecard writes, correction lifecycle, audit, payroll locks and rollback passed in isolated PostgreSQL.')
 } catch (error) { priorError = error; throw error } finally { stopIsolatedPostgres({ data, run, started, priorError }) }

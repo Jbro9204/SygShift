@@ -124,6 +124,10 @@ begin
   assert (select count(*) from public.time_events)=punches;
 end $scope$;
 
+-- The prior check recreates a historical reviewer notice. Install the new
+-- boundary on top of it, then run the real B7 workflow under that boundary.
+-- Install training delivery here.
+
 -- B7: submit as McTester and approve as a different, verified reviewer. Use
 -- a completed historical day and a new post with no assignment, so this also
 -- exercises the unassigned supervisor punches used by training cycle review.
@@ -131,7 +135,7 @@ do $approved_break$
 declare
   reviewer uuid := private.current_employee_id();
   reviewer_jwt text := current_setting('request.jwt.claims');
-  trainee uuid := (select employee_id from private.training_accounts);
+  trainee uuid := (select e.id from public.employees e join private.training_accounts t on t.employee_id=e.id where e.username='fixture8');
   site uuid := gen_random_uuid();
   post uuid := gen_random_uuid();
   day date := '2025-11-13';
@@ -151,6 +155,7 @@ begin
     30,'McTester missed this test shift',(select time_zone from public.employees where id=trainee),false);
   request_id := (receipt->>'id')::uuid;
   assert receipt->>'status'='submitted' and request_id is not null;
+  assert not exists(select from public.employee_notifications n where n.source_id=request_id);
   assert public.get_my_missing_time_request_workspace(day,day)#>>'{requests,0,id}'=request_id::text;
   perform set_config('request.jwt.claims',reviewer_jwt,true);
   assert private.current_employee_id()=reviewer;
@@ -186,6 +191,7 @@ begin
       and e.idempotency_key=concat('approved-missing-time:',request_id,':',i.n)
       and p.manual_entry_id is null and not p.voided and p.effective_at=e.recorded_at and p.effective_kind=e.kind);
   assert public.get_training_missing_time_request_workspace(day,day)#>>'{requests,0,status}'='approved';
+  assert not exists(select from public.employee_notifications n where n.source_id=request_id);
   assert public.get_missing_time_request_workspace(day,day)->'requests'='[]'::jsonb;
   begin
     perform public.review_missing_time_request(request_id,'approved','Second approval must not replay',false,true);

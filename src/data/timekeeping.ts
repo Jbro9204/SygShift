@@ -50,6 +50,7 @@ const timekeepingEventSchema = z.object({
   clientRecordedAt: z.string().nullable().optional(),
   source: timeEventSourceSchema,
   voided: z.boolean().optional(),
+  pendingCorrection: z.boolean().optional(),
   workType: workTypeSchema.optional().default('post'),
 })
 

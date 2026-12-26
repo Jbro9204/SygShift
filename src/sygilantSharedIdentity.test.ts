@@ -215,6 +215,7 @@ describe('SygShift to Sygilant protected platform launch', () => {
     '/dispatch?call=4896f7c0-7143-48f9-9978-d1f6a342186f',
     '/daily-activity-reports?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
     '/incident-reports?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
+    '/fire-watch',
     '/vehicle-inspections?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
   ] as const)('signs and records the exact allowlisted operational destination %s', async (destination) => {
     let issuedPayload: Record<string, unknown> | null = null
@@ -248,6 +249,7 @@ describe('SygShift to Sygilant protected platform launch', () => {
     '/dispatch?call=not-a-uuid',
     '/dispatch?call=4896f7c0-7143-48f9-9978-d1f6a342186f&admin=true',
     '/incident-reports?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5&edit=true',
+    '/fire-watch?next=/security',
     '/security?employeeId=not-a-uuid',
     '/security?employeeId=a25a5f5f-45b6-4e43-87a6-79298ed9347f&action=suspend',
     '/review-queues?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
@@ -470,6 +472,7 @@ describe('SygShift to Sygilant protected platform launch', () => {
     '/dispatch?call=4896f7c0-7143-48f9-9978-d1f6a342186f',
     '/daily-activity-reports?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
     '/incident-reports?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
+    '/fire-watch',
     '/vehicle-inspections?report=eacdc293-e7ff-4d14-8f8e-38340e26a2c5',
   ] as const)('revalidates and atomically consumes an issued assertion for %s', async (destination) => {
     let issuedPayload: Record<string, unknown> | null = null

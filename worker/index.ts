@@ -10265,7 +10265,7 @@ export default {
       && url.origin === 'https://app.sygilant.us') {
       // Hand off to the protected register without forwarding user-supplied parameters.
       response = new Response(null, { status: 302, headers: {
-        location: 'https://sygilant.us/fire-watch', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+        location: 'https://app.sygilant.us/open/fire-watch', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
       } })
     } else if (url.pathname === '/api/v1/health') {
       if (request.method !== 'GET' && request.method !== 'HEAD') {

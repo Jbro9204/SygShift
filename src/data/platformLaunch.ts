@@ -15,6 +15,7 @@ export type SygilantPlatformDestination =
   | `/incident-reports?report=${string}`
   | `/vehicle-inspections?report=${string}`
   | `/security?employeeId=${string}`
+  | '/fire-watch'
   | '/security'
   | '/dashboard'
 
@@ -22,6 +23,7 @@ const sygilantPlatformDestinationSchema = z.custom<SygilantPlatformDestination>(
   (value) => typeof value === 'string'
     && (
       value === '/dashboard'
+      || value === '/fire-watch'
       || value === '/security'
       || sygilantDispatchDestinationPattern.test(value)
       || sygilantReportDestinationPattern.test(value)

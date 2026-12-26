@@ -2,11 +2,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunicationWorkspace } from '../data/announcements'
-import { ComposerModal } from './AnnouncementsPage'
+import { AnnouncementsPage, ComposerModal } from './AnnouncementsPage'
 
-const calls = vi.hoisted(() => ({ preview: vi.fn(), save: vi.fn(), publish: vi.fn() }))
+const calls = vi.hoisted(() => ({ pilot: vi.fn(), preview: vi.fn(), save: vi.fn(), publish: vi.fn() }))
 vi.mock('../data/announcements', async (load) => ({
   ...await load<typeof import('../data/announcements')>(),
+  getCommunicationWorkspace: async () => ({ ...workspace, permissions: { ...workspace.permissions, canManageBanners: false } }),
+  getAnnouncementHistory: async () => ({ items: [], page: { number: 1, total: 0, totalPages: 1 } }),
+  getAnnouncementWorkItems: async () => ({ items: [], page: { number: 1, total: 0, totalPages: 1 } }),
+  workEmailDeliveryPilot: calls.pilot,
   previewAnnouncementWorkItem: calls.preview,
   saveAnnouncementWorkItem: calls.save,
   publishAnnouncementWorkItem: calls.publish,
@@ -19,6 +23,19 @@ const workspace: CommunicationWorkspace = {
   roles: ['admin'], posts: [], overview: { active: [], drafts: [], recent: [] },
   templates: [{ key: 'qa', name: 'Test notice', description: 'Internal test', kind: 'general', requiredFields: [], recipientRoles: ['guard'], displayOrder: 1 }],
 }
+
+it('shows a previously queued work email only in history and never sends from navigation', async () => {
+  calls.pilot.mockResolvedValue({ state: 'queued' })
+  render(<QueryClientProvider client={new QueryClient()}>
+    <AnnouncementsPage />
+  </QueryClientProvider>)
+  fireEvent.click(await screen.findByRole('button', { name: /History & Acknowledgments/ }))
+  const note = await screen.findByText(/work email test was previously queued/i)
+  expect(note.closest('[role="alert"], .inline-alert')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
+  expect(screen.queryByText(/work email test was previously queued/i)).toBeNull()
+  expect(calls.pilot.mock.calls).toEqual([[false]])
+})
 
 describe('announcement composer timing', () => {
   beforeEach(() => {

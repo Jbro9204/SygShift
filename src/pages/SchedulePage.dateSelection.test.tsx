@@ -327,7 +327,8 @@ describe('Schedule date retention', () => {
         </MemoryRouter>
       </QueryClientProvider>,
     )
-    expect(await screen.findByText('Draft revision 5 is open')).toBeVisible()
+    expect(await screen.findByText('Working draft is open')).toBeVisible()
+    expect(screen.queryByText(/Draft revision 5|Draft · Revision 5/i)).toBeNull()
     expect(screen.getByText('Draft changes are not live')).toBeVisible()
     expect(screen.getAllByText('Unpublished site').length).toBeGreaterThan(0)
     expect(screen.queryByRole('button', { name: 'Add to calendar' })).toBeNull()
@@ -355,7 +356,8 @@ describe('Schedule date retention', () => {
     expect(screen.queryByText('Draft shifts')).toBeNull()
 
     fireEvent.click(screen.getByRole('link', { name: 'Open Scheduler' }))
-    expect(await screen.findByText('Draft revision 5 is open')).toBeVisible()
+    expect(await screen.findByText('Working draft is open')).toBeVisible()
+    expect(screen.queryByText(/Draft revision 5|Draft · Revision 5/i)).toBeNull()
   })
 
   it('drops the previous employee range and falls back to the current employee-local week on account change', async () => {

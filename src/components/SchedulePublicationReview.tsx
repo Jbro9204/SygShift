@@ -41,7 +41,7 @@ export function SchedulePublicationReview({ scope, busy, error, onClose, onPubli
       busyLabel="Publishing reviewed changes..."
       title="Review schedule changes"
       eyebrow={personal ? 'One employee' : 'Entire week'}
-      description={`Week of ${format(new Date(scope.week + 'T12:00:00'), 'MM/dd/yyyy')} · Draft revision ${scope.revision}`}
+      description={`Week of ${format(new Date(scope.week + 'T12:00:00'), 'MM/dd/yyyy')} · Unpublished changes`}
       onClose={onClose}
     >
       {review.isPending ? <p role="status">Comparing the draft with the live schedule...</p> : null}

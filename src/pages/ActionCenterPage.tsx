@@ -67,10 +67,10 @@ function formatDate(value: string | null | undefined): string {
   return new Intl.DateTimeFormat('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' }).format(new Date(value))
 }
 
-function formatDateTime(value: string | null | undefined): string {
+function formatDateTime(value: string | null | undefined, timeZone: string): string {
   if (!value) return 'Not yet'
   return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit',
+    month: '2-digit', day: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone, timeZoneName: 'short',
   }).format(new Date(value))
 }
 
@@ -198,7 +198,7 @@ function EmployeeActions({ data, employeeTimeZone, busyId, emptyCopy, onOpen, on
                 <div className="action-item__body">
                   <div className="action-item__title"><h3>{announcementDisplayText(item.title)}</h3><ActionStatus status={item.status} /></div>
                   <p>{announcementDisplayText(item.body)}</p>
-                  <small>Version {item.version} · Due {formatDate(item.dueAt)} · Viewed {formatDateTime(item.viewedAt)}</small>
+                  <small>Version {item.version} · Due {formatDate(item.dueAt)} · Viewed {formatDateTime(item.viewedAt, employeeTimeZone)}</small>
                 </div>
                 <button className="primary-action" disabled={busyId === item.id} onClick={(event) => {
                   event.stopPropagation()
@@ -258,7 +258,7 @@ function EmployeeActions({ data, employeeTimeZone, busyId, emptyCopy, onOpen, on
                 <div className="action-item__icon"><CalendarCheck2 aria-hidden="true" size={22} /></div>
                 <div className="action-item__body">
                   <div className="action-item__title"><h3>Week of {actionCalendarDate(item.weekStartsOn)}</h3><ActionStatus status={item.status} /></div>
-                  <p>Published revision {item.scheduleRevision} on {formatDateTime(item.publishedAt)}.</p>
+                  <p>Published revision {item.scheduleRevision} on {formatDateTime(item.publishedAt, employeeTimeZone)}.</p>
                   <div className="schedule-ack-shifts">
                     {item.shifts.map((shift) => (
                       <div key={shift.shiftId}>
@@ -308,7 +308,7 @@ function scheduleHistoryLocations(item: EmployeeActionHistoryItem): string[] {
   return [...new Set(locations)]
 }
 
-function ActionHistoryDetails({ item, onClose }: { item: EmployeeActionHistoryItem; onClose: () => void }) {
+function ActionHistoryDetails({ item, onClose, employeeTimeZone }: { employeeTimeZone: string; item: EmployeeActionHistoryItem; onClose: () => void }) {
   const locations = scheduleHistoryLocations(item)
   return (
     <ModalDialog className="modal-dialog--action-history" description="This is a read-only audit record. Corrections create a new linked action instead of changing this outcome." onClose={onClose} title={item.actionType === 'announcement' ? announcementDisplayText(item.title) : item.title}>
@@ -317,11 +317,11 @@ function ActionHistoryDetails({ item, onClose }: { item: EmployeeActionHistoryIt
         <dl>
           <div><dt>Employee</dt><dd>{item.employeeName}</dd></div>
           <div><dt>Action type</dt><dd>{historyTypeLabel(item.actionType)}</dd></div>
-          <div><dt>Assigned</dt><dd>{formatDateTime(item.assignedAt)}</dd></div>
-          <div><dt>Viewed</dt><dd>{formatDateTime(item.viewedAt)}</dd></div>
-          <div><dt>Resolved</dt><dd>{formatDateTime(item.resolvedAt)}</dd></div>
+          <div><dt>Assigned</dt><dd>{formatDateTime(item.assignedAt, employeeTimeZone)}</dd></div>
+          <div><dt>Viewed</dt><dd>{formatDateTime(item.viewedAt, employeeTimeZone)}</dd></div>
+          <div><dt>Resolved</dt><dd>{formatDateTime(item.resolvedAt, employeeTimeZone)}</dd></div>
           <div><dt>Resolved by</dt><dd>{item.resolvedByName ?? 'SygShift automation'}</dd></div>
-          {item.dueAt ? <div><dt>Due</dt><dd>{formatDateTime(item.dueAt)}</dd></div> : null}
+          {item.dueAt ? <div><dt>Due</dt><dd>{formatDateTime(item.dueAt, employeeTimeZone)}</dd></div> : null}
           {item.contextLabel ? <div><dt>Record context</dt><dd>{item.contextLabel}</dd></div> : null}
         </dl>
         {item.description ? <section><p className="eyebrow">Original details</p><p>{item.actionType === 'announcement' ? announcementDisplayText(item.description) : item.description}</p></section> : null}
@@ -332,7 +332,7 @@ function ActionHistoryDetails({ item, onClose }: { item: EmployeeActionHistoryIt
   )
 }
 
-function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
+function ActionHistoryWorkspace({ canViewTeam, employeeTimeZone }: { employeeTimeZone: string; canViewTeam: boolean }) {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<5 | 10 | 20>(10)
   const [search, setSearch] = useRecoveredSearch('ActionCenterPage-1')
@@ -369,7 +369,7 @@ function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
           <article key={`${item.actionType}-${item.id}`}>
             <div className="action-history-list__main"><span className="action-history-type">{historyTypeLabel(item.actionType)}</span><strong>{item.actionType === 'announcement' ? announcementDisplayText(item.title) : item.title}</strong><small>{item.employeeName} · {item.contextLabel ?? 'Action Center record'}</small></div>
             <div><span>Outcome</span><ActionStatus status={item.status} /></div>
-            <div><span>Resolved</span><strong>{formatDateTime(item.resolvedAt)}</strong><small>{item.resolvedByName ?? 'SygShift automation'}</small></div>
+            <div><span>Resolved</span><strong>{formatDateTime(item.resolvedAt, employeeTimeZone)}</strong><small>{item.resolvedByName ?? 'SygShift automation'}</small></div>
             <button className="secondary-button" onClick={() => setSelected(item)} type="button"><Eye aria-hidden="true" size={16} />View details</button>
           </article>
         ))}</div> : null}
@@ -380,7 +380,7 @@ function ActionHistoryWorkspace({ canViewTeam }: { canViewTeam: boolean }) {
           <button className="secondary-button" disabled={page >= totalPages || historyQuery.isFetching} onClick={() => setPage((value) => value + 1)} type="button">Next<ChevronRight aria-hidden="true" size={16} /></button>
         </div>
       </section>
-      {selected ? <ActionHistoryDetails item={selected} onClose={() => setSelected(null)} /> : null}
+      {selected ? <ActionHistoryDetails employeeTimeZone={employeeTimeZone} item={selected} onClose={() => setSelected(null)} /> : null}
     </>
   )
 }
@@ -621,7 +621,7 @@ export function ActionCenterPage() {
       ) : null}
       {tab === 'attention' && attentionActions ? <><CorrectiveActionItems items={attentionCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={attentionHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={attentionActions} busyId={busyId} emptyCopy={{ title: 'Nothing needs your attention', body: 'New required announcements, training, schedules, HR actions, and private employment records will appear here.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={allSourcesReady && !attentionHrTasks.length && !attentionCorrectiveActions.length} /></> : null}
       {tab === 'in_progress' && inProgressActions ? <><CorrectiveActionItems items={inProgressCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={inProgressHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={inProgressActions} busyId={busyId} emptyCopy={{ title: 'Nothing is in progress', body: 'Opening an assigned action moves it here until it is completed.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={allSourcesReady && !inProgressHrTasks.length && !inProgressCorrectiveActions.length} /></> : null}
-      {tab === 'history' ? <ActionHistoryWorkspace canViewTeam={canViewTeamHistory} /> : null}
+      {tab === 'history' ? <ActionHistoryWorkspace employeeTimeZone={sessionQuery.data.timeZone} canViewTeam={canViewTeamHistory} /> : null}
       {tab === 'history' && canViewTeamHistory ? <RequiredActionsTeamQueue /> : null}
       {tab === 'history' && canReport ? <section className="panel action-report"><div className="section-heading"><div><p className="eyebrow">Compliance</p><h2>Completion reporting</h2></div><button className="secondary-button" disabled={!reportQuery.data} onClick={() => reportQuery.data && downloadText(trainingComplianceCsv(reportQuery.data), `sygshift-training-completion-${new Date().toISOString().slice(0, 10)}.csv`)} type="button"><Download aria-hidden="true" size={17} />Export training</button></div><div className="action-report-grid"><article><span>Announcement records</span><strong>{reportQuery.data?.announcements.length ?? 0}</strong></article><article><span>Training records</span><strong>{reportQuery.data?.training.length ?? 0}</strong></article><article><span>Schedule records</span><strong>{reportQuery.data?.schedules.length ?? 0}</strong></article></div></section> : null}
       {trainingOpen ? <TrainingEditor onClose={() => setTrainingOpen(false)} onPublished={async () => { setTrainingOpen(false); await Promise.all([queryClient.invalidateQueries({ queryKey: ['training-catalog'] }), queryClient.invalidateQueries({ queryKey: ['employee-action-center'] }), queryClient.invalidateQueries({ queryKey: ['employee-action-report'] })]) }} /> : null}
@@ -636,7 +636,7 @@ export function ActionCenterPage() {
             }
             hrTaskMutation.mutate({ taskId: selectedHrTask.id, note })
           }}>
-            <section className="hr-action-instructions"><p className="eyebrow">Required action</p><p>{selectedHrTask.instructions ?? 'Complete the requested HR action, then document what was completed.'}</p><small>Due {formatDateTime(selectedHrTask.dueAt)} · Status {selectedHrTask.status}</small></section>
+            <section className="hr-action-instructions"><p className="eyebrow">Required action</p><p>{selectedHrTask.instructions ?? 'Complete the requested HR action, then document what was completed.'}</p><small>Due {formatDateTime(selectedHrTask.dueAt, sessionQuery.data.timeZone)} · Status {selectedHrTask.status}</small></section>
             <label className="form-field"><span>Completion note</span><textarea autoFocus onChange={(event) => setHrCompletionNote(event.target.value)} placeholder="Describe what was completed and include any relevant follow-up." required rows={5} value={hrCompletionNote} /></label>
             {hrTaskError ? <div className="inline-alert" role="alert">{hrTaskError}</div> : null}
             <div className="modal-actions"><button className="secondary-button" onClick={() => { setSelectedHrTask(null); setHrCompletionNote(''); setHrTaskError(null) }} type="button">Cancel</button><button className="primary-action" type="submit"><CheckCircle2 aria-hidden="true" size={17} />Complete action</button></div>

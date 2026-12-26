@@ -44,6 +44,8 @@ describe('Sygilant platform launch boundary', () => {
     const reportId = 'eacdc293-e7ff-4d14-8f8e-38340e26a2c5'
     const employeeId = 'a25a5f5f-45b6-4e43-87a6-79298ed9347f'
     expect(parseSygilantPlatformDestination('/dashboard')).toBe('/dashboard')
+    expect(parseSygilantPlatformDestination('/fire-watch')).toBe('/fire-watch')
+    expect(parseSygilantPlatformDestination('/fire-watch?next=/security')).toBeNull()
     expect(parseSygilantPlatformDestination('/security')).toBe('/security')
     expect(parseSygilantPlatformDestination(`/security?employeeId=${employeeId}`)).toBe(`/security?employeeId=${employeeId}`)
     expect(parseSygilantPlatformDestination(`/dispatch?call=${callId}`)).toBe(`/dispatch?call=${callId}`)

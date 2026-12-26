@@ -2302,7 +2302,7 @@ function CopyWeekDialog({
           <article>
             <span>Source week</span>
             <strong>{format(weekStart, 'MM/dd/yyyy')} - {format(weekEnd, 'MM/dd/yyyy')}</strong>
-            <small>Revision {schedule.revision} · {schedule.status === 'draft' ? 'Working draft' : 'Published schedule'}</small>
+            <small>{schedule.status === 'draft' ? 'Working draft · Not published' : `Revision ${schedule.revision} · Published schedule`}</small>
           </article>
           <article>
             <span>Destination</span>
@@ -2414,7 +2414,7 @@ function ScheduleNotificationDialog({
           <article>
             <span>Published week</span>
             <strong>{format(startsOn, 'MM/dd/yyyy')} - {format(endsOn, 'MM/dd/yyyy')}</strong>
-            <small>Revision {schedule.revision}</small>
+            <small>{schedule.status === 'draft' ? 'Working draft' : `Revision ${schedule.revision}`}</small>
           </article>
           <article>
             <span>Notification</span>
@@ -3083,7 +3083,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     onSuccess: ({ draft }) => {
       if (draft) {
         queryClient.setQueryData(schedulerWeekKey(draft.week_starts_on), draft)
-        setBuilderMessage(`Working draft opened for revision ${draft.revision}. Publish when ready.`)
+        setBuilderMessage('Working draft opened. The published revision only changes when you publish.')
       }
     },
     onError: (error) => {
@@ -4009,7 +4009,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           ) : (
             <strong>
               {scheduleQuery.data
-                ? `${scheduleQuery.data.status === 'draft' ? 'Draft' : 'Published'} · Revision ${scheduleQuery.data.revision}`
+                ? scheduleQuery.data.status === 'draft' ? 'Working draft · Not published' : `Published · Revision ${scheduleQuery.data.revision}`
                 : 'Scheduler'}
             </strong>
           )}
@@ -4067,7 +4067,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         <ModalDialog
           busy={cancelDraftMutation.isPending}
           busyLabel="Discarding schedule draft..."
-          description={`This will discard draft revision ${scheduleQuery.data.revision} for ${format(weekStart, 'MM/dd/yyyy')} - ${format(weekEnd, 'MM/dd/yyyy')}.`}
+          description={`This will discard the unpublished changes for ${format(weekStart, 'MM/dd/yyyy')} - ${format(weekEnd, 'MM/dd/yyyy')}.`}
           onClose={() => setCancelDraftConfirmOpen(false)}
           title="Cancel this schedule draft?"
         >
@@ -4134,7 +4134,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               <p className="eyebrow">Planning command center</p>
               <h2>
                 {scheduleQuery.data?.status === 'draft'
-                  ? `Draft revision ${scheduleQuery.data.revision} is open`
+                  ? 'Working draft is open'
                   : 'Plan the next six weeks'}
               </h2>
               <p>
@@ -5143,7 +5143,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
       {scheduleQuery.data && canViewTeamSchedule && (!isSchedulerHome || workspace.summary) ? (
         <section className="schedule-admin-summary" aria-label={scheduleQuery.data.status === 'draft' ? 'Draft schedule summary' : 'Published schedule summary'}>
-          <article><span>{scheduleQuery.data.status === 'draft' ? 'Draft shifts' : 'Published shifts'}</span><strong>{scheduleSummary.shifts}</strong><small>Revision {scheduleQuery.data.revision}</small></article>
+          <article><span>{scheduleQuery.data.status === 'draft' ? 'Draft shifts' : 'Published shifts'}</span><strong>{scheduleSummary.shifts}</strong><small>{scheduleQuery.data.status === 'draft' ? 'Not published' : `Revision ${scheduleQuery.data.revision}`}</small></article>
           <article><span>Assigned slots</span><strong>{scheduleSummary.assigned}</strong><small>{scheduleSummary.employees} employee{scheduleSummary.employees === 1 ? '' : 's'} on schedule</small></article>
           <article className={scheduleSummary.open ? 'import-metric--attention' : ''}>
             <span>{isSchedulerHome ? 'Open slots · full week' : 'Open slots'}</span><strong>{scheduleSummary.open}</strong>

@@ -104,6 +104,23 @@ describe('My Time pay-period history', () => {
     window.sessionStorage.clear()
   })
 
+  it('identifies pending and voided punches individually and only offers a correction on the remaining punch', async () => {
+    mocks.review.mockResolvedValue(reviewWindow())
+    const punch = { kind: 'clock_in', shiftId: null, source: 'web', workType: 'post' }
+    mocks.recentEvents = [
+      { ...punch, id: 'void', recordedAt: '2026-09-06T15:00:00Z', voided: true, pendingCorrection: true },
+      { ...punch, id: 'open', recordedAt: '2026-09-06T14:00:00Z', pendingCorrection: true },
+      { ...punch, id: 'valid', recordedAt: '2026-09-06T13:00:00Z', pendingCorrection: false },
+    ]
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter><MyTimePage /></MemoryRouter>
+    </QueryClientProvider>)
+    expect((await screen.findByText('Voided')).closest('li')).toHaveTextContent('9:00 AM')
+    expect(screen.getByText('Correction pending').closest('li')).toHaveTextContent('8:00 AM')
+    expect(screen.getByRole('button', { name: 'Request correction' }).closest('li')).toHaveTextContent('7:00 AM')
+    expect(mocks.requestCorrection).not.toHaveBeenCalled()
+  })
+
   it('opens the worked-shift request once from the clock link and allows cancel without changing punches', async () => {
     HTMLDialogElement.prototype.showModal = vi.fn(function showModal(this: HTMLDialogElement) { this.open = true })
     HTMLDialogElement.prototype.close = vi.fn(function close(this: HTMLDialogElement) { this.open = false })

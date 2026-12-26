@@ -72,6 +72,7 @@ describe('McTester guard Action Center', () => {
     mount()
     const time = await screen.findByText(/Your time: Tue, 12\/22\/2026/)
     expect(screen.getByRole('heading', { name: 'Week of 12/20/2026' })).toBeVisible()
+    expect(screen.getByText(/Published revision 1 on/)).toHaveTextContent('9:30 AM EST')
     expect(time).toHaveTextContent('9:30 AM (09:30) – 5:30 PM (17:30) EST · Shift time: Tue, 12/22/2026 · 7:30 AM (07:30) – 3:30 PM (15:30) MST')
     expect(screen.getByRole('button', { name: 'Acknowledge Schedule' })).toBeEnabled()
     expect(mock.rpc.mock.calls.some(([name]) => name === 'complete_employee_action')).toBe(false)

@@ -28,7 +28,7 @@ describe('canonical production host redirect', () => {
     const runtime = environment()
     const response = await worker.fetch(documentNavigation('https://app.sygilant.us/fire-watch?return=https://example.invalid', method), runtime)
     expect(response.status).toBe(302)
-    expect(response.headers.get('location')).toBe('https://sygilant.us/fire-watch')
+    expect(response.headers.get('location')).toBe('https://app.sygilant.us/open/fire-watch')
     expect(runtime.ASSETS.fetch).not.toHaveBeenCalled()
   })
 

@@ -67,7 +67,11 @@ import {
   UserAdminPageRoute,
 } from './RouteElements'
 
+import { FireWatchHandoff } from '../pages/FireWatchHandoff'
+
 export const router = createBrowserRouter([
+  { path: '/open/fire-watch', element: <FireWatchHandoff />, errorElement: <RouteErrorPage /> },
+  { path: '/fire-watch', element: <Navigate replace to="/open/fire-watch" /> },
   {
     path: '/auth/shared-identity/callback',
     element: <RouteSuspense><SharedIdentityCallbackPageRoute /></RouteSuspense>,

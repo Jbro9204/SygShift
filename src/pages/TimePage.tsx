@@ -1948,7 +1948,7 @@ function RecentEvents({ events }: { events: TimekeepingEvent[] }) {
               <strong>{eventLabels[event.kind]}</strong>
               <small>{formatDate(event.recordedAt)} · {formatTime(event.recordedAt)} · {event.source.replaceAll('_', ' ')}</small>
             </div>
-            {event.voided ? <em>Voided</em> : null}
+            {event.voided ? <em>Voided</em> : event.pendingCorrection ? <em>Correction pending</em> : null}
           </li>
         ))}
       </ol>
@@ -2585,7 +2585,7 @@ function LiveTimekeeping() {
         </div>
         <span className={dashboard.pendingCorrectionCount ? 'import-state-pill import-state-pill--attention' : 'import-state-pill'}>
           {dashboard.pendingCorrectionCount ? <CircleAlert aria-hidden="true" size={17} /> : <CheckCircle2 aria-hidden="true" size={17} />}
-          {dashboard.pendingCorrectionCount ? `${dashboard.pendingCorrectionCount} correction pending` : 'No pending corrections'}
+          {dashboard.pendingCorrectionCount ? `${dashboard.pendingCorrectionCount} ${dashboard.pendingCorrectionCount === 1 ? 'correction' : 'corrections'} pending` : 'No pending corrections'}
         </span>
       </section>
 

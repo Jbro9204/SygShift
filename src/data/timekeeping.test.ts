@@ -371,6 +371,21 @@ describe('timekeeping validation', () => {
     expect(deduped.map((option) => option.postName)).toEqual(['Patrol', 'Unarmed coverage'])
   })
 
+  it('retains the per-punch correction state without inferring it from the overall count', () => {
+    const event = {
+      id: '73000000-0000-4000-8000-000000000007',
+      kind: 'clock_in',
+      shiftId: null,
+      recordedAt: '2026-12-27T00:00:00.000Z',
+      source: 'web',
+    }
+    expect(parseTimekeepingEvent(event).pendingCorrection).toBeUndefined()
+    expect(parseTimekeepingEvent({ ...event, pendingCorrection: true }).pendingCorrection).toBe(true)
+    expect(parseTimekeepingEvent({ ...event, pendingCorrection: false, voided: true }))
+      .toMatchObject({ pendingCorrection: false, voided: true })
+    expect(() => parseTimekeepingEvent({ ...event, pendingCorrection: 'false' })).toThrow()
+  })
+
   it('applies a saved punch to visible dashboard state immediately', () => {
     const dashboard = parseTimekeepingDashboard({
       serverTimestamp: '2026-07-30T14:00:00.000Z',
