@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { completedPayrollPeriod, currentPayrollPeriod, currentPayrollWeek, payrollPeriodFromBoundary, shiftPayrollPeriod } from './timeRules'
+import { completedPayrollPeriod, currentPayrollPeriod, currentPayrollWeek, formatUsDateKey, payrollPeriodFromBoundary, shiftPayrollPeriod } from './timeRules'
 
 const biweeklyRules = {
   payDateAnchor: '2026-07-31',
@@ -8,6 +8,20 @@ const biweeklyRules = {
 }
 
 describe('payroll period rules', () => {
+  it('keeps calendar labels and days remaining stable across a repeated hour', () => {
+    expect(formatUsDateKey('2026-11-02')).toBe('11/02/2026')
+    expect(payrollPeriodFromBoundary({
+      fromDate: '2026-10-25', throughDate: '2026-11-07', serverTimestamp: '2026-10-31T19:00:00Z',
+    }).daysRemaining).toBe(7)
+  })
+
+  it('changes weeks only at Mountain midnight even when crossing the spring clock change', () => {
+    expect(currentPayrollWeek(new Date('2026-03-08T06:59:59Z')).fromDate).toBe('2026-03-01')
+    expect(currentPayrollWeek(new Date('2026-03-08T07:00:00Z'))).toMatchObject({
+      fromDate: '2026-03-08', throughDate: '2026-03-14', daysRemaining: 6,
+    })
+  })
+
   it('anchors the active biweekly payroll period to the configured pay date', () => {
     expect(currentPayrollPeriod(new Date('2026-07-30T16:00:00.000Z'), biweeklyRules)).toMatchObject({
       fromDate: '2026-07-26',

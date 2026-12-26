@@ -213,6 +213,22 @@ test('Home prevents rapid duplicate submissions and keeps My Time in sync', asyn
   await expect(page.locator('#clock-fixture-records')).toHaveText('1 attempts · 1 punches')
 })
 
+test.describe('Employee calendar on a traveling device', () => {
+  test.use({ timezoneId: 'Asia/Kathmandu' })
+
+  test('McTester sees the exact pay period and next-day confirmation across a year boundary', async ({ page }) => {
+    await page.goto(new URL('personal-hours.html', fixture).href)
+    await expect(page.locator('.my-time-summary-card')).toContainText('12/13/2026 - 12/26/2026')
+    await page.getByRole('button', { name: 'Request missing time' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Request missing time' })
+    await dialog.getByLabel('Work date').fill('2025-12-31')
+    await dialog.getByLabel('Clock-in time').fill('21:00')
+    await dialog.getByLabel('Clock-out time').fill('06:00')
+    await expect(dialog.getByLabel(/Confirm overnight work: clock-out is on 01\/01\/2026 at 06:00/)).not.toBeChecked()
+    await expect(dialog.getByText(/540 elapsed min/)).toBeVisible()
+  })
+})
+
 for (const height of [568, 700]) {
   test('populated personal hours: dates, actions, periods and all seven punch days fit a narrow phone at height ' + height, async ({ page }) => {
     await page.setViewportSize({ width: 320, height })

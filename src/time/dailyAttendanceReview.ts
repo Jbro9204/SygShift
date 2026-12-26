@@ -1,3 +1,4 @@
+import { format } from 'date-fns'
 import type {
   AttendanceClientCreditStatus,
   AttendanceReconciliationAction,
@@ -5,7 +6,7 @@ import type {
   AttendanceReconciliationRow,
 } from '../data/timekeeping'
 import { operationalToday } from '../lib/time'
-import { addDays, dateKey } from './timeRules'
+import { addDays } from './timeRules'
 
 export const attendanceDiscrepancyCopy: Record<AttendanceReconciliationDiscrepancy, { label: string; help: string }> = {
   call_off_reported: {
@@ -65,8 +66,8 @@ export const attendanceClientCreditCopy: Record<AttendanceClientCreditStatus, st
 export function recentAttendanceReviewPeriod(now = new Date()): { fromDate: string; throughDate: string } {
   const through = addDays(operationalToday(now), -1)
   return {
-    fromDate: dateKey(addDays(through, -6)),
-    throughDate: dateKey(through),
+    fromDate: format(addDays(through, -6), 'yyyy-MM-dd'),
+    throughDate: format(through, 'yyyy-MM-dd'),
   }
 }
 

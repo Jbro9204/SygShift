@@ -1,3 +1,4 @@
+import { differenceInCalendarDays, format } from 'date-fns'
 import type { PayrollRules } from '../data/timekeeping'
 import { OPERATIONAL_TIME_ZONE, operationalToday } from '../lib/time'
 
@@ -46,12 +47,8 @@ export function dateKey(date: Date): string {
 }
 
 export function formatUsDateKey(value: string): string {
-  return new Intl.DateTimeFormat('en-US', {
-    day: '2-digit',
-    month: '2-digit',
-    timeZone: OPERATIONAL_TIME_ZONE,
-    year: 'numeric',
-  }).format(new Date(`${value}T12:00:00`))
+  // A work date is already a calendar day, not an instant on the viewer's device.
+  return format(parseDateKey(value), 'MM/dd/yyyy')
 }
 
 export function addDays(date: Date, days: number): Date {
@@ -63,10 +60,6 @@ function parseDateKey(value: string): Date {
   return new Date(Number(yearText), Number(monthText) - 1, Number(dayText), 12)
 }
 
-function daysBetween(left: Date, right: Date): number {
-  return Math.floor((left.getTime() - right.getTime()) / 86_400_000)
-}
-
 function periodLengthDays(rules?: Partial<Pick<PayrollRules, 'payFrequency'>>): number {
   return rules?.payFrequency === 'biweekly' ? 14 : 7
 }
@@ -74,13 +67,13 @@ function periodLengthDays(rules?: Partial<Pick<PayrollRules, 'payFrequency'>>): 
 function periodFromStart(startDate: Date, lengthDays: number, status: TimePeriod['status'] = 'open', now = new Date()): TimePeriod {
   const today = operationalToday(now)
   const throughDate = addDays(startDate, lengthDays - 1)
-  const daysRemaining = Math.max(0, Math.ceil((throughDate.getTime() - today.getTime()) / 86_400_000))
+  const daysRemaining = Math.max(0, differenceInCalendarDays(throughDate, today))
 
   return {
     daysRemaining,
-    fromDate: dateKey(startDate),
+    fromDate: format(startDate, 'yyyy-MM-dd'),
     status,
-    throughDate: dateKey(throughDate),
+    throughDate: format(throughDate, 'yyyy-MM-dd'),
   }
 }
 
@@ -92,7 +85,7 @@ function anchoredPeriodForDate(now: Date, rules: PeriodRuleInput): TimePeriod {
   const daysSincePeriodEnd = (payDate.getDay() - periodEndDay + 7) % 7
   const anchorPeriodEnd = addDays(payDate, -daysSincePeriodEnd)
   const anchorPeriodStart = addDays(anchorPeriodEnd, -(lengthDays - 1))
-  const periodOffset = Math.floor(daysBetween(today, anchorPeriodStart) / lengthDays)
+  const periodOffset = Math.floor(differenceInCalendarDays(today, anchorPeriodStart) / lengthDays)
   const periodStart = addDays(anchorPeriodStart, periodOffset * lengthDays)
 
   return periodFromStart(periodStart, lengthDays, 'open', now)
@@ -116,7 +109,7 @@ export function payrollPeriodFromBoundary(boundary: PayrollPeriodBoundary): Time
   const now = new Date(boundary.serverTimestamp)
   const today = operationalToday(now)
   const throughDate = parseDateKey(boundary.throughDate)
-  const daysRemaining = Math.max(0, Math.ceil((throughDate.getTime() - today.getTime()) / 86_400_000))
+  const daysRemaining = Math.max(0, differenceInCalendarDays(throughDate, today))
 
   return {
     daysRemaining,
