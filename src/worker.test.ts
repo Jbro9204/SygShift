@@ -830,6 +830,81 @@ describe('Cloudflare Worker boundary', () => {
     vi.unstubAllGlobals()
   })
 
+  describe('one-step training account service', () => {
+    const actor = '10000000-0000-4000-8000-000000000001'
+    const requestId = '20000000-0000-4000-8000-000000000001'
+    const employeeId = '30000000-0000-4000-8000-000000000001'
+    const authId = '40000000-0000-4000-8000-000000000001'
+    const payload = {
+      requestId, firstName: 'Testuardo', lastName: 'Testerington', username: 'ttesterington', role: 'guard',
+      accessRoleIds: [], employmentType: 'hourly', timeZone: 'America/New_York', password: 'OnlySynthetic!7362',
+    }
+    const admin = { ...activeEmergencySessionContext, employee_id: actor, username: 'operator', display_name: 'Test Operator',
+      role: 'admin', has_mfa: true, permissions: ['admin.users.manage', 'admin.roles.manage'] }
+    const receipt = { employeeId, requestId, employeeNumber: 'SYG-9999', authEmail: 'ttesterington@accounts.sygshift.invalid',
+      username: payload.username, ready: false }
+    const invoke = async (session: Record<string, unknown>, input: object = payload) => {
+      const send = vi.fn()
+      const calls: Array<{ path: string; body: Record<string, unknown> }> = []
+      const mock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const path = new URL(String(url)).pathname
+        const body = JSON.parse(String(init?.body ?? '{}'))
+        calls.push({ path, body })
+        if (calls.length === 1) return Response.json(session)
+        if (path.endsWith('/admin_prepare_training_account')) {
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token')
+          return Response.json(receipt)
+        }
+        if (path.endsWith('/service_finish_training_account')) {
+          expect(new Headers(init?.headers).get('authorization')).toBe('Bearer service-role')
+          return Response.json({ ...receipt, ready: body.target_auth_user_id === authId })
+        }
+        if (path === '/auth/v1/admin/users' && init?.method === 'POST' && init.redirect === 'manual') {
+          return Response.json({ id: authId, email: receipt.authEmail })
+        }
+        throw new Error('Unexpected call')
+      })
+      vi.stubGlobal('fetch', withClearMaintenanceStatus(mock))
+      try {
+        const response = await worker.fetch(new Request('https://app.sygshift.example/api/v1/admin/users/test-accounts', {
+          method: 'POST', body: JSON.stringify(input), headers: { authorization: 'Bearer token', 'content-type': 'application/json' },
+        }), environment(new Response('asset'), { ...configuredEnvironment, EMAIL: { send } }))
+        expect(send).not.toHaveBeenCalled()
+        return { status: response.status, result: await response.json(), calls }
+      } finally { vi.unstubAllGlobals() }
+    }
+    it('creates a login without a contact address, sending the chosen password only to new identity creation', async () => {
+      const { status, result, calls } = await invoke(admin)
+      expect(status).toBe(200)
+      expect(result).toEqual({ ok: true, account: { employeeId, employeeNumber: receipt.employeeNumber, username: payload.username, ready: true } })
+      expect(calls.slice(1).map(call => call.path)).toEqual([
+        '/rest/v1/rpc/admin_prepare_training_account', '/rest/v1/rpc/service_finish_training_account',
+        '/auth/v1/admin/users', '/rest/v1/rpc/service_finish_training_account',
+      ])
+      expect(calls[3].body).toMatchObject({ password: payload.password, email_confirm: true, email: receipt.authEmail,
+        app_metadata: { training_request_id: requestId, training_employee_id: employeeId } })
+      expect(calls[4].body).toEqual({ target_actor_id: actor, target_auth_user_id: authId, target_employee_id: employeeId, target_request_id: requestId })
+      expect(JSON.stringify(calls.filter(call => call.path.includes('/rpc/')))).not.toContain(payload.password)
+    })
+    it.each([
+      { ...admin, role: 'scheduler' }, { ...admin, role: 'guard' }, { ...admin, permissions: ['admin.users.basic'] },
+      { ...admin, has_mfa: false },
+    ])('rejects non-administrators and missing authority before enrollment %#', async session => {
+      const attempt = await invoke(session)
+      expect(attempt.status).toBe(403)
+      expect(attempt.calls).toHaveLength(1)
+    })
+    it.each([
+      [{ role: 'admin' }, 400], [{ role: 'system_admin' }, 400], [{ password: 'bad' }, 422],
+      [{ password: 'Ttesterington!444' }, 422], [{ password: 'LongerThan!2' + 'ü'.repeat(40) }, 422],
+      [{ employeeId }, 400], [{ email: 'ignore@example.invalid' }, 400], [{ accessRoleIds: [actor, actor] }, 400],
+    ] as const)('refuses invalid fields before creating any record %#', async (fields, expected) => {
+      const attempt = await invoke(admin, { ...payload, ...fields })
+      expect(attempt.status).toBe(expected)
+      expect(attempt.calls).toHaveLength(1)
+    })
+  })
+
   it('allows an MFA-verified invitation manager to send the approved welcome email', async () => {
     const targetEmployeeId = '10000000-0000-4000-8000-000000000010'
     const fetchMock = vi

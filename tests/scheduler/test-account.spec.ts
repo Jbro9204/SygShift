@@ -1,0 +1,134 @@
+import { randomUUID } from 'node:crypto'
+import { expect, test, type Page } from '@playwright/test'
+import { employeeRoleTestUser, roleFixture } from '../../src/test/employeeRoleFixtures'
+
+const origin = 'http://127.0.0.1:4298'
+const endpoint = '/api/v1/admin/users/test-accounts'
+const roles = [
+  roleFixture(randomUUID(), 'Admin', 'admin'),
+  roleFixture(randomUUID(), 'Guard', 'guard'),
+  roleFixture(randomUUID(), 'Supervisor', 'supervisor'),
+  roleFixture(randomUUID(), 'Operations Manager', null),
+]
+
+// The mandatory Chromium projects already provide a loopback-only Vite server.
+// Override the fixture's client only in this browser context. Keep the actual
+// page, session/directory/roles parsers, form, password rules and POST client.
+async function openDirectory(page: Page, role: 'admin' | 'supervisor') {
+  const adminId = randomUUID()
+  const now = '2026-12-20T12:00:00Z'
+  const account = { authUserId: randomUUID(), invitedAt: now, activatedAt: now, disabledAt: null,
+    lastSignInAt: null, mustChangePassword: false, passwordChangedAt: null, mfaEnrolledAt: null,
+    isBootstrapAdmin: false, status: 'active' }
+  const actor = { ...employeeRoleTestUser, id: adminId, role, isTraining: false, account, accountStatus: 'active' }
+  const created = { ...employeeRoleTestUser, id: randomUUID(), employeeNumber: 'TEST-002', username: 'aleeqatest',
+    firstName: 'Avery', lastName: 'Lee', role: 'supervisor', employmentType: 'hourly', jobTitle: null,
+    isTraining: true, accountStatus: 'active', account: { ...account, authUserId: randomUUID() } }
+  const permissions = ['admin.users.manage', 'admin.roles.manage', 'admin.users.invite']
+  const unexpected: string[] = []
+  const submissions: Record<string, unknown>[] = []
+  const release = Promise.withResolvers<void>()
+  let complete = false
+  page.on('pageerror', error => unexpected.push(error.message))
+  await page.context().route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.origin === origin && request.method() === 'GET') {
+      if (url.pathname === '/tests/fixtures/scheduler-qa-data.ts' && !url.searchParams.has('baseline')) {
+        return route.fulfill({ contentType: 'text/javascript', body: `
+          export * from './scheduler-qa-data.ts?baseline'
+          export const getSupabaseClient = () => ({
+            auth: { getSession: async () => ({ data: { session: { access_token: 'fixture-only' } } }) },
+            rpc: async name => ({ data: await fetch('/fixture/' + name).then(r => r.json()), error: null, status: 200 }),
+          })
+        ` })
+      }
+      switch (url.pathname) {
+        case '/fixture/get_session_context_emergency':
+          return route.fulfill({ json: { employee_id: adminId, username: 'fixture', display_name: 'Sample Employee',
+            permissions, role, active: true, accessGeneration: 1, authSessionActive: true, emergencyAccessEnforced: true,
+            emergencyAccessState: 'active', has_mfa: true, mfa_required: true, mfa_enrolled_at: now,
+            must_change_password: false, password_changed_at: null } })
+        case '/fixture/sygilant_admin_user_directory':
+          return route.fulfill({ json: { serverTimestamp: now, currentEmployeeId: adminId, users: complete ? [actor, created] : [actor] } })
+        case '/fixture/get_platform_presence_directory':
+          return route.fulfill({ json: { serverTimestamp: now, currentEmployeeId: adminId, people: [] } })
+        case '/fixture/get_access_control_center':
+          return route.fulfill({ json: { generatedAt: now, permissions: [], roles, users: [] } })
+      }
+      if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/fixture/')) return route.continue()
+    }
+    if (request.method() === 'POST' && url.href === origin + endpoint) {
+      const { password, ...setup } = request.postDataJSON()
+      submissions.push({ ...setup, hasPassword: typeof password === 'string' && password.length > 12 })
+      await release.promise
+      complete = true
+      return route.fulfill({ json: { ok: true, account: { ready: true, username: created.username,
+        employeeNumber: created.employeeNumber, employeeId: created.id } } })
+    }
+    unexpected.push(request.method() + ' ' + url.pathname)
+    return route.abort()
+  })
+  await page.goto('/tests/fixtures/test-account-ui.html')
+  await expect(page.locator('[data-fixture="test-accounts"]')).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'Sample Employee' })).toBeVisible()
+  return { submissions, unexpected, release }
+}
+
+test('user managers without the primary Admin role cannot start test setup', async ({ page }) => {
+  const { submissions, unexpected } = await openDirectory(page, 'supervisor')
+  await expect(page.getByRole('button', { name: 'Add employee' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add Test Account' })).toHaveCount(0)
+  expect({ submissions, unexpected }).toEqual({ submissions: [], unexpected: [] })
+})
+
+test('a System Admin creates one email-free test account with primary and additional roles', async ({ page }) => {
+  const { submissions, unexpected, release } = await openDirectory(page, 'admin')
+  await page.getByRole('button', { name: 'Add Test Account' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add Test Account' })
+  await expect(dialog).toContainText('excluded from payroll')
+  await expect(dialog).toContainText('No email is sent')
+  await expect(dialog.locator('input[type=email], input[name*="email" i]')).toHaveCount(0)
+  await dialog.getByLabel('First name').fill('Avery')
+  await dialog.getByLabel('Last name').fill('Lee')
+  await expect(dialog.getByLabel('Username')).toHaveValue('alee')
+  await dialog.getByLabel('Username').fill('aleeqatest')
+  await expect(dialog.getByRole('combobox', { name: 'Employment', exact: true })).toHaveValue('hourly')
+  await dialog.getByRole('combobox', { name: 'Employee time zone' }).selectOption('America/Denver')
+  await dialog.getByRole('button', { name: 'Manage roles' }).click()
+  await expect(dialog.getByRole('checkbox', { name: 'Admin' })).toHaveCount(0)
+  await expect(dialog.getByRole('checkbox', { name: 'Guard' })).toBeChecked()
+  await dialog.getByRole('button', { name: 'Make Supervisor the primary workforce role' }).click()
+  await dialog.getByRole('checkbox', { name: 'Operations Manager' }).check()
+  await expect(dialog.getByText('Primary: Supervisor')).toBeVisible()
+  await expect(dialog.getByText('1 additional role assigned.')).toBeVisible()
+  for (const selector of ['html', 'dialog', 'dialog form', '.employee-roles', '.employee-roles__list', '.modal-actions']) {
+    expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1)
+  }
+  const value = 'Qa4!' + randomUUID()
+  const password = dialog.getByLabel('Set password')
+  const confirmation = dialog.getByLabel('Confirm password')
+  await password.fill(value)
+  await confirmation.fill(value)
+  const submit = dialog.getByRole('button', { name: 'Create Test Account' })
+  try {
+    await submit.dblclick()
+    await expect(dialog.getByRole('status')).toContainText('Creating test account')
+    await expect(submit).toBeDisabled()
+    await expect(password).toHaveValue('')
+    await expect(confirmation).toHaveValue('')
+    await expect.poll(() => submissions.length).toBe(1)
+    expect(submissions[0]).toEqual({
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), firstName: 'Avery', lastName: 'Lee', username: 'aleeqatest',
+      role: 'supervisor', accessRoleIds: [roles[3].id], employmentType: 'hourly', timeZone: 'America/Denver', hasPassword: true,
+    })
+  } finally { release.resolve() }
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Test account @aleeqatest (TEST-002) is ready to sign in. No email was sent.')).toBeVisible()
+  const row = page.getByRole('row').filter({ hasText: 'Avery Lee' })
+  await expect(row).toContainText('Test account')
+  await expect(row).toContainText('Supervisor')
+  await expect(row).toContainText('Never signed in')
+  expect(submissions).toHaveLength(1)
+  expect(unexpected).toEqual([])
+})

@@ -37,6 +37,7 @@ const accountSchema = z.object({
 
 const adminUserSchema = z.object({
   id: z.string().uuid(),
+  isTraining: z.boolean().optional(),
   employeeNumber: z.string().nullable(),
   jobTitle: z.string().nullable(),
   username: z.string(),
@@ -335,6 +336,62 @@ async function authHeaders(): Promise<Headers> {
   })
 }
 
+export interface TestAccountSetup {
+  requestId: string
+  firstName: string
+  lastName: string
+  username: string
+  role: Exclude<AppRole, 'admin'>
+  accessRoleIds: string[]
+  employmentType: EmploymentType
+  timeZone: EmployeeTimeZone
+}
+
+const testAccountReceipt = z.object({
+  ok: z.literal(true),
+  account: z.object({
+    ready: z.literal(true),
+    employeeId: z.string().uuid(),
+    employeeNumber: z.string().trim().min(1).max(40),
+    username: z.string().min(1),
+  }),
+})
+
+export class TestAccountSetupError extends Error {
+  readonly resume: boolean
+
+  constructor(message: string, resume = false) {
+    super(message)
+    this.resume = resume
+  }
+}
+
+export async function createTestAccount(setup: TestAccountSetup, password: string) {
+  const unconfirmed = new TestAccountSetupError('Setup could not be confirmed. Enter the same password again to resume this request.', true)
+  const headers = await authHeaders().catch(() => { throw new TestAccountSetupError('Sign in again before continuing.') })
+  // Unlike ordinary admin requests, password submissions must never be replayed automatically.
+  const response = await fetch('/api/v1/admin/users/test-accounts', {
+    method: 'POST', headers, body: JSON.stringify({ ...setup, password }),
+    cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(60_000),
+  }).catch(() => { throw unconfirmed })
+  const body: unknown = await response.json().catch(() => null)
+  if (response.status === 401 || response.status === 403) {
+    throw new TestAccountSetupError('Check your System Admin access and MFA verification before continuing.')
+  }
+  if (!response.ok) {
+    const code = z.object({ error: z.string() }).safeParse(body).data?.error
+    if (code === 'training_account_conflict') throw new TestAccountSetupError('This username or setup is already in use. Check the directory before trying again.')
+    if (code === 'invalid_training_account') throw new TestAccountSetupError('Review the name, username, time zone and role selections.')
+    if (code === 'invalid_training_password' || code === 'training_password_rejected') {
+      throw new TestAccountSetupError('Choose a different password that meets the password requirements.', code === 'training_password_rejected')
+    }
+    throw unconfirmed
+  }
+  const result = testAccountReceipt.safeParse(body)
+  if (response.status !== 200 || !result.success || result.data.account.username !== setup.username) throw unconfirmed
+  return result.data.account
+}
+
 async function adminApiRequest(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = await authHeaders()
   new Headers(init.headers).forEach((value, key) => headers.set(key, value))
@@ -358,8 +415,9 @@ async function parseApiResponse(response: Response): Promise<unknown> {
   return payload
 }
 
-export async function getAdminUserDirectory(): Promise<AdminUserDirectory> {
-  const { data, error } = await getSupabaseClient().rpc('get_admin_user_directory')
+export async function getAdminUserDirectory(includeTrainingScope = false): Promise<AdminUserDirectory> {
+  // The shared reader decorates the same authorized records with the protected registry flag.
+  const { data, error } = await getSupabaseClient().rpc(includeTrainingScope ? 'sygilant_admin_user_directory' : 'get_admin_user_directory')
   if (error) throw new Error('Admin user directory could not be loaded. Admin MFA is required.')
   const directory = adminUserDirectorySchema.parse(data)
   return {

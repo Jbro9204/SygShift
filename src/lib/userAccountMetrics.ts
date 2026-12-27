@@ -1,6 +1,6 @@
 import type { AccountStatus, AdminUser, AppRole, EmployeeStatus } from '../data/adminUsers'
 
-type UserAccountMetricSource = Pick<AdminUser, 'accountStatus' | 'role' | 'status'>
+type UserAccountMetricSource = Pick<AdminUser, 'accountStatus' | 'role' | 'status' | 'isTraining'>
 
 export interface UserAccountMetrics {
   active: number
@@ -15,7 +15,7 @@ export function summarizeUserAccounts(users: readonly UserAccountMetricSource[])
   return {
     active: activeUsers.length,
     activeAdmins: activeUsers.filter((user) => user.role === 'admin').length,
-    missingLogins: activeUsers.filter((user) => user.accountStatus === 'not_created').length,
+    missingLogins: activeUsers.filter((user) => !user.isTraining && user.accountStatus === 'not_created').length,
     total: users.length,
   }
 }

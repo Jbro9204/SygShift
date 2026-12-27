@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   BadgeCheck,
   AlertTriangle,
+  FlaskConical,
   KeyRound,
   Plus,
   Search,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
+import { TestAccountDialog } from '../components/TestAccountDialog'
 import {
   AdminEmailRequestError,
   EmployeeRecordRestoreError,
@@ -117,7 +119,7 @@ function replaceDirectoryUser(directory: AdminUserDirectory | undefined, updated
   const existingIndex = directory.users.findIndex((user) => user.id === updatedUser.id)
   const users = existingIndex === -1
     ? [...directory.users, updatedUser]
-    : directory.users.map((user) => user.id === updatedUser.id ? updatedUser : user)
+    : directory.users.map((user) => user.id === updatedUser.id ? { ...user, ...updatedUser } : user)
 
   return {
     ...directory,
@@ -706,7 +708,7 @@ export function ManageUserModal({
       <div className="user-account-workspace">
         <section className="user-account-snapshot" aria-label="Selected employee account summary">
           <div>
-            <span>Employee</span>
+            <span>{employee.isTraining ? 'Test account' : 'Employee'}</span>
             <strong>{employee.displayName}</strong>
           </div>
           <div>
@@ -730,7 +732,7 @@ export function ManageUserModal({
         <nav className="user-account-tabs" aria-label="Employee account sections">
           <button aria-current={activeTab === 'profile' ? 'page' : undefined} className={activeTab === 'profile' ? 'is-active' : ''} disabled={modalBusy} onClick={() => chooseTab('profile')} type="button">Profile</button>
           <button aria-current={activeTab === 'security' ? 'page' : undefined} className={activeTab === 'security' ? 'is-active' : ''} disabled={modalBusy} onClick={() => chooseTab('security')} type="button">Login &amp; Security</button>
-          <button aria-current={activeTab === 'onboarding' ? 'page' : undefined} className={activeTab === 'onboarding' ? 'is-active' : ''} disabled={modalBusy} onClick={() => chooseTab('onboarding')} type="button">Onboarding</button>
+          {!employee.isTraining && <button aria-current={activeTab === 'onboarding' ? 'page' : undefined} className={activeTab === 'onboarding' ? 'is-active' : ''} disabled={modalBusy} onClick={() => chooseTab('onboarding')} type="button">Onboarding</button>}
         </nav>
 
         {activeTab === 'profile' ? (
@@ -816,7 +818,8 @@ export function ManageUserModal({
                 <AccountStatusBadge user={employee} />
                 <strong>{employee.accountStatus === 'not_created' ? 'Login has not been created' : employee.accountStatus === 'disabled' ? 'Login is disabled' : 'Login is active'}</strong>
                 <p>{employee.accountStatus === 'not_created'
-                  ? 'Use Onboarding to create access and send approved login instructions.'
+                  ? employee.isTraining ? 'The System Admin who started setup can resume it in Add Test Account with the same username, details and roles.'
+                    : 'Use Onboarding to create access and send approved login instructions.'
                   : employee.accountStatus === 'disabled'
                     ? 'This login is disabled. Use the Sygilant Security Center to verify cross-platform status and complete a protected restoration.'
                     : employee.account?.activatedAt
@@ -829,17 +832,17 @@ export function ManageUserModal({
                   <h4>Help the employee regain access</h4>
                   <p>Every action is immediate, permission-checked, and recorded in the audit history.</p>
                   <div className="user-account-security-button-stack">
-                    {canSendNewUserInvites && employee.accountStatus === 'not_created' ? (
+                    {!employee.isTraining && canSendNewUserInvites && employee.accountStatus === 'not_created' ? (
                       <button className="primary-action" disabled={employee.status !== 'active'} onClick={() => setActiveTab('onboarding')} type="button">
                         <KeyRound aria-hidden="true" size={18} /> Open onboarding
                       </button>
                     ) : null}
-                    {canResetPassword && employee.accountStatus === 'active' && employee.account?.activatedAt ? (
+                    {!employee.isTraining && canResetPassword && employee.accountStatus === 'active' && employee.account?.activatedAt ? (
                       <button className="primary-action" disabled={passwordResetMutation.isPending || employee.status !== 'active' || !deliveryEmail} onClick={() => { setPasswordResetMessage(null); passwordResetMutation.mutate() }} type="button">
                         <Mail aria-hidden="true" size={18} /> {passwordResetMutation.isPending ? 'Sending reset…' : 'Send password reset'}
                       </button>
                     ) : null}
-                    {canSendNewUserInvites && employee.accountStatus === 'active' && !employee.account?.activatedAt ? (
+                    {!employee.isTraining && canSendNewUserInvites && employee.accountStatus === 'active' && !employee.account?.activatedAt ? (
                       <button className="primary-action" disabled={employee.status !== 'active'} onClick={() => setActiveTab('onboarding')} type="button">
                         <Mail aria-hidden="true" size={18} /> Open login instructions
                       </button>
@@ -866,7 +869,7 @@ export function ManageUserModal({
                     </div>
                   ) : null}
                   {employee.status !== 'active' ? <small>Only active employees can receive login accounts.</small> : null}
-                  {!deliveryEmail && employee.accountStatus === 'active' ? <small>Add an approved personal email before sending a password reset.</small> : null}
+                  {!employee.isTraining && !deliveryEmail && employee.accountStatus === 'active' ? <small>Add an approved personal email before sending a password reset.</small> : null}
                 </article>
               ) : null}
               {canManageLogin && employee.accountStatus === 'active' ? (
@@ -936,7 +939,7 @@ export function ManageUserModal({
           </section>
         ) : null}
 
-        {activeTab === 'onboarding' ? (
+        {!employee.isTraining && activeTab === 'onboarding' ? (
           <section className="user-account-tab-panel" aria-labelledby="onboarding-title">
             <div className="user-account-section-heading">
               <div>
@@ -1145,6 +1148,8 @@ export function UserAdminPage() {
   const [activity, setActivity] = useState<AccountActivityFilter>('all')
   const [presence, setPresence] = useState<PresenceFilter>('all')
   const [creating, setCreating] = useState(false)
+  const [testAccountActor, setTestAccountActor] = useState<string | null>(null)
+  const [testAccountNotice, setTestAccountNotice] = useState<{ actor: string; text: string } | null>(null)
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
   const [recordToRestore, setRecordToRestore] = useState<RecentlyDeletedRecord | null>(null)
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null)
@@ -1159,7 +1164,9 @@ export function UserAdminPage() {
     queryKey: ['session-context', 'user-admin'],
   })
   const directoryQuery = useQuery({
-    queryFn: getAdminUserDirectory,
+    enabled: !sessionQuery.isPending,
+    queryFn: () => getAdminUserDirectory(sessionQuery.data?.permissions.some(permission =>
+      ['admin.users.view', 'admin.users.basic', 'admin.users.manage'].includes(permission))),
     queryKey: ['admin-user-directory'],
   })
   const users = directoryQuery.data?.users ?? EMPTY_USERS
@@ -1180,6 +1187,9 @@ export function UserAdminPage() {
   const hasPermission = (permission: string) => Boolean(sessionContext?.permissions.includes(permission))
   const canEditBasic = hasPermission('admin.users.basic') || hasPermission('admin.users.manage')
   const canManageLogin = hasPermission('admin.users.manage')
+  const canAddTestAccount = canManageLogin && sessionQuery.isSuccess && sessionContext?.role === 'admin'
+    && directoryQuery.isSuccess && directoryQuery.data.currentEmployeeId === sessionContext.employeeId
+    && !users.some(user => user.id === sessionContext.employeeId && (user.isTraining || user.role !== 'admin' || user.status !== 'active'))
   const canResetPassword = canManageLogin || hasPermission('admin.users.password_reset')
   const canSendNewUserInvites = Boolean(sessionContext?.permissions.includes('admin.users.invite'))
   const canSeparate = hasPermission('admin.users.separate')
@@ -1360,12 +1370,24 @@ export function UserAdminPage() {
             <ShieldCheck aria-hidden="true" size={19} />
             MFA policy active
           </div>
+          {canAddTestAccount ? (
+            <button className="secondary-button" disabled={canEditAdminRole && !accessRolesReady}
+              onClick={() => { setTestAccountNotice(null); setTestAccountActor(sessionContext.employeeId) }} type="button">
+              <FlaskConical aria-hidden="true" size={18} /> Add Test Account
+            </button>
+          ) : null}
           {canEditBasic ? (
             <button className="primary-action" onClick={() => setCreating(true)} type="button"><Plus aria-hidden="true" size={18} /> Add employee</button>
           ) : null}
         </div>
       </section>
 
+      {testAccountNotice && testAccountNotice.actor === sessionContext?.employeeId && canManageLogin && sessionContext.role === 'admin'
+        ? <div className="user-admin-success" role="status"><BadgeCheck aria-hidden="true" size={18} /><span>{testAccountNotice.text}</span></div> : null}
+      {canAddTestAccount && canEditAdminRole && accessControlQuery.isError ? <div className="inline-alert" role="alert">
+        <p>Refresh the role list before adding a test account.</p>
+        <button className="secondary-button" disabled={accessControlQuery.isFetching} type="button" onClick={() => void accessControlQuery.refetch()}>Refresh roles</button>
+      </div> : null}
       {restoreNotice ? <div className="user-admin-success" ref={restoreNoticeRef} role="status" tabIndex={-1}><BadgeCheck aria-hidden="true" size={18} /><span>{restoreNotice}</span></div> : null}
       {restoreRefreshFailed ? <div className="inline-alert" role="alert">
         <p>The restore was confirmed, but one or more employee lists could not refresh.</p>
@@ -1448,6 +1470,7 @@ export function UserAdminPage() {
                   <div className="user-admin-row" key={user.id} role="row">
                     <div role="cell" data-label="Employee">
                       <strong>{user.displayName}</strong>
+                      {user.isTraining ? <small>Test account</small> : null}
                       <span>{user.employeeNumber ?? 'ID pending'} · @{user.username}</span>
                       {user.jobTitle ? <small>{user.jobTitle}</small> : null}
                       <small>{user.companyEmail || user.personalEmail || user.mobilePhone || 'No contact on file'}</small>
@@ -1529,6 +1552,24 @@ export function UserAdminPage() {
 
       {recordToRestore && canDeleteUsers ? (
         <EmployeeRecordRestoreDialog key={recordToRestore.id} onClose={() => setRecordToRestore(null)} onRestored={acceptRestoredEmployee} record={recordToRestore} />
+      ) : null}
+
+      {canAddTestAccount && testAccountActor === sessionContext.employeeId ? (
+        <TestAccountDialog key={String(canEditAdminRole)} roles={accessRoles} canManageRoles={canEditAdminRole}
+          onClose={() => setTestAccountActor(null)}
+          onCreated={created => {
+            setTestAccountActor(null)
+            setTestAccountNotice({ actor: sessionContext.employeeId, text: `Test account @${created.username} (${created.employeeNumber}) is ready to sign in. No email was sent.` })
+            setStatus('active')
+            setSearch('')
+            setRole('all')
+            setAccount('all')
+            setActivity('all')
+            setPresence('all')
+            for (const key of ['admin-user-directory', 'access-control-center', 'employee-directory']) {
+              void queryClient.invalidateQueries({ queryKey: [key], refetchType: 'active' })
+            }
+          }} />
       ) : null}
 
       {creating && canEditBasic ? (

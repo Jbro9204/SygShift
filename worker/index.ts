@@ -13,6 +13,7 @@ import { strFromU8, unzipSync } from 'fflate'
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
 import { emailLogoId, inlineEmailLogo } from './emailLogo'
 import { deliverPushBatch, validPushHook } from './webPush'
+import { provisionTrainingAccount } from './trainingAccount'
 import { handleSphereFiles } from './sygsphereFiles'
 import { handleSharedIdentityRequest } from './sharedIdentity'
 import { handleSygilantSharedIdentityRequest } from './sygilantSharedIdentity'
@@ -8310,6 +8311,27 @@ async function handleAdminUsersApi(request: Request, environment: Environment, r
   }
 
   const body = request.method === 'GET' ? {} : await readJsonBody(request)
+
+  if (url.pathname === '/api/v1/admin/users/test-accounts') {
+    if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
+    if (admin.context.role !== 'admin' || !admin.context.active) return errorJson('training_admin_required', requestId, 403)
+    const { serviceRoleKey, url: endpoint } = admin.config
+    const result = await provisionTrainingAccount(body, {
+      actorId: admin.context.employee_id,
+      canAssignRoles: admin.context.permissions?.includes('admin.roles.manage') === true,
+      validPassword: (password, username) => !validateSuppliedTemporaryPassword(password, username).length,
+      prepare: fields => callRpc(admin.config, 'admin_prepare_training_account', fields, admin.token,
+        forwardedAssuranceHeaders(request), AbortSignal.timeout(8_000)),
+      finish: fields => callRpc({ url: endpoint, serviceRoleKey }, 'service_finish_training_account',
+        fields, serviceRoleKey, undefined, AbortSignal.timeout(6_000)),
+      create: fields => supabaseJson(endpoint + '/auth/v1/admin/users', {
+        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8_000),
+        headers: { apikey: serviceRoleKey, authorization: 'Bearer ' + serviceRoleKey, 'content-type': 'application/json' },
+        body: JSON.stringify(fields),
+      }),
+    })
+    return json(result.body, result.status)
+  }
 
   if (chosenPasswordMatch) {
     if (!['GET', 'POST'].includes(request.method)) return errorJson('method_not_allowed', requestId, 405)
