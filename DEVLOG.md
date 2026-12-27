@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/27/2026 - Personal history and cleanup
+
+- Separate active-period requests from earlier requests, align guard flag labels and weekly navigation, honor announcement deadlines and verify expired file reservations. See [release checks and handoff](docs/changelogs/CHANGELOG_2026-12-27_SYGSHIFT_PERSONAL_HISTORY_AND_CLEANUP.md).
+
 ## 12/26/2026 - Evening review
 
 - Verify the focus window return by checking the click, closure and restored week together, including the fast-close case.

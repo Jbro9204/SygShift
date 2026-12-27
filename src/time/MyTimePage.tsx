@@ -52,6 +52,7 @@ import { AttendanceReportModal, AttendanceReportSuccess } from './AttendanceRepo
 import { canViewOwnTime } from './timePermissions'
 import { isActiveInProgressTimeRow } from './timePayroll'
 import { hasPunchConflict } from './payrollEvidence'
+import { exceptionCopy } from './exceptionCopy'
 import { payrollWeekStartForDate } from './payrollBoundary'
 import {
   hasSplitPayrollAllocation,
@@ -84,6 +85,13 @@ const eventLabels: Record<TimeEventKind, string> = {
 
 const isPendingMissingTime = (request: TimeAdjustmentRequest) =>
   request.status === 'submitted' || request.status === 'under_review'
+
+type RequestPeriod = { fromDate: string, throughDate: string }
+
+function inRequestPeriod(request: TimeAdjustmentRequest, period: RequestPeriod) {
+  const day = request.employeeWorkDate ?? request.workDate
+  return day >= period.fromDate && day <= period.throughDate
+}
 
 // Match Sygilant's personal timecard badges. A resumed shift can contain
 // earlier closed segments. Apply the existing open-shift guard to the latest.
@@ -290,10 +298,7 @@ export function MyTimePage() {
   const correctionsUnavailable = reviewQuery.isError || missingTimeWorkspaceQuery.isError
   const correctionsLoading = reviewQuery.isPending || missingTimeWorkspaceQuery.isPending
   const pendingPunches = reviewQuery.data?.pendingCorrections ?? []
-  const periodMissing = selfMissing.filter(request => {
-    const day = request.employeeWorkDate ?? request.workDate
-    return isPendingMissingTime(request) && day >= selectedPeriod.fromDate && day <= selectedPeriod.throughDate
-  })
+  const periodMissing = selfMissing.filter(request => isPendingMissingTime(request) && inRequestPeriod(request, selectedPeriod))
   const reviewNow = new Date(reviewQuery.data?.serverTimestamp ?? dashboard?.serverTimestamp ?? '')
   const flagged = rows.filter(row => row.rowKind === 'time_event' && personalShiftStatus(row, reviewNow) === 'flagged').length
   const totals = useMemo(() => {
@@ -472,6 +477,7 @@ export function MyTimePage() {
         <RecentPunchesPanel dashboard={dashboard} onRequestCorrection={setCorrectionEvent} />
         <CorrectionPanel
           corrections={pendingPunches}
+          selectedPeriod={selectedPeriod}
           historyRange={formatUsDateKey(missingTimeHistoryFromDate) + ' – ' + formatUsDateKey(payrollPeriod.throughDate)}
           employeeTimeZone={dashboard.employee.timeZone}
           employeeUsername={dashboard.employee.username}
@@ -640,6 +646,7 @@ function recentPunchDayLabel(dateKey: string, operationalToday: string): string 
 
 export function CorrectionPanel({
   historyRange,
+  selectedPeriod,
   corrections,
   punchDecisions = [],
   employeeTimeZone,
@@ -651,6 +658,7 @@ export function CorrectionPanel({
 }: {
   punchDecisions?: MissingTimeRequestWorkspace['punchDecisions']
   historyRange?: string
+  selectedPeriod?: RequestPeriod
   corrections: PendingCorrection[]
   employeeTimeZone: string
   employeeUsername: string
@@ -660,14 +668,38 @@ export function CorrectionPanel({
   retrying?: boolean
 }) {
   const pendingMissingRequests = missingRequests.filter(isPendingMissingTime)
-  const hasPendingRequests = corrections.length > 0 || pendingMissingRequests.length > 0
+  const selectedRequests = pendingMissingRequests.filter(request => !selectedPeriod || inRequestPeriod(request, selectedPeriod))
+  const otherRequests = pendingMissingRequests.filter(request => selectedPeriod && !inRequestPeriod(request, selectedPeriod))
+  const hasPendingRequests = corrections.length > 0 || selectedRequests.length > 0
+
+  function missingCard(request: TimeAdjustmentRequest) {
+    return (
+      <article className="my-time-correction-card" key={request.id}>
+        <div className="my-time-correction-card__identity">
+          <span>Employee</span>
+          <div><strong>{request.employeeName}</strong><small>@{employeeUsername}</small></div>
+        </div>
+        <TimeStatusBadge tone="warning">{request.status === 'under_review' ? 'Under Review' : 'Pending'}</TimeStatusBadge>
+        <strong>Missing worked time</strong>
+        <small>Request #{request.id.slice(0, 8)}</small>
+        <span>{formatUsDateKey(request.employeeWorkDate ?? request.workDate)} · {request.requestedLocation ?? 'Site/Post pending'}</span>
+        <p>{request.reason}</p>
+        <small>
+          {request.requestedClockInAt ? formatOperationalDateTime(request.requestedClockInAt, { includeTimeZoneName: true, timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-in pending'}
+          {' – '}
+          {request.requestedClockOutAt ? formatOperationalDateTime(request.requestedClockOutAt, { includeTimeZoneName: true, timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-out pending'}
+          {request.requestedUnpaidBreakMinutes > 0 ? ` · ${request.requestedUnpaidBreakMinutes} unpaid break min` : ''}
+        </small>
+      </article>
+    )
+  }
 
   return (
     <section className="time-card">
       <TimeSectionHeader
         eyebrow="Corrections"
         summary={historyRange
-          ? 'Pending punch corrections cover the selected period. Missing-time requests and past decisions cover ' + historyRange + ', including other pay periods.'
+          ? 'Pending requests for the selected pay period appear first. Request history covers ' + historyRange + '.'
           : 'Corrections never overwrite the original punch. They remain visible until reviewed.'}
         title="Correction Status"
       />
@@ -696,31 +728,20 @@ export function CorrectionPanel({
               <p>{correction.reason}</p>
             </article>
           ))}
-          {pendingMissingRequests.map((request) => (
-            <article className="my-time-correction-card" key={request.id}>
-              <div className="my-time-correction-card__identity">
-                <span>Employee</span>
-                <div><strong>{request.employeeName}</strong><small>@{employeeUsername}</small></div>
-              </div>
-              <TimeStatusBadge tone="warning">{request.status === 'under_review' ? 'Under Review' : 'Pending'}</TimeStatusBadge>
-              <strong>Missing worked time</strong>
-              <small>Request #{request.id.slice(0, 8)}</small>
-              <span>{formatUsDateKey(request.employeeWorkDate ?? request.workDate)} · {request.requestedLocation ?? 'Site/Post pending'}</span>
-              <p>{request.reason}</p>
-              <small>
-                {request.requestedClockInAt ? formatOperationalDateTime(request.requestedClockInAt, { includeTimeZoneName: true, timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-in pending'}
-                {' – '}
-                {request.requestedClockOutAt ? formatOperationalDateTime(request.requestedClockOutAt, { includeTimeZoneName: true, timeZone: request.requestedTimeZone ?? employeeTimeZone }) : 'Clock-out pending'}
-                {request.requestedUnpaidBreakMinutes > 0 ? ` · ${request.requestedUnpaidBreakMinutes} unpaid break min` : ''}
-              </small>
-            </article>
-          ))}
+          {selectedRequests.map(missingCard)}
         </div>
       ) : onRetry ? null : (
-        <TimeAlertCard icon={CheckCircle2} title="No pending correction requests" tone="good">
+        <TimeAlertCard icon={CheckCircle2} title="No pending correction requests for this period" tone="good">
           <p>Select Request correction beside a punch, or Request missing time for a whole shift.</p>
         </TimeAlertCard>
       )}
+      {otherRequests.length ? (
+        <section aria-label="Pending missing time in other pay periods">
+          <h3>Request history · Other pay periods ({otherRequests.length})</h3>
+          <p>These missing-time requests are still open. They are not included in this period’s totals.</p>
+          <div className="my-time-correction-list">{otherRequests.map(missingCard)}</div>
+        </section>
+      ) : null}
       {punchDecisions.length ? <details className="time-request-history">
         <summary>Past punch decisions ({punchDecisions.length})</summary>
         {punchDecisions.map((decision) => <p key={decision.id}>
@@ -1045,7 +1066,7 @@ function MyTimecardRow({
       </div>
       <div className="my-time-row__status">
         <TimeStatusBadge tone={ready ? 'good' : 'warning'}>{activeInProgress ? 'In progress' : ready ? 'Ready' : 'Needs review'}</TimeStatusBadge>
-        {visibleExceptions.length > 0 ? <small>{visibleExceptions.join(', ')}</small> : null}
+        {visibleExceptions.length > 0 ? <small>{visibleExceptions.map(code => exceptionCopy[code].label).join(', ')}</small> : null}
       </div>
       <div className="my-time-row__actions">
         {correctionEvent?.voided || correctionEvent?.pendingCorrection ? (

@@ -38,8 +38,33 @@ function eligibleShifts() {
 }
 export function getSupabaseClient() {
   return {
+    // The Guard schedule subscribes once the trusted clock selects a week.
+    // Record only a local subscription; never connect to realtime or write.
+    channel(name: string) {
+      if (!/^schedule-live:\d{4}-\d{2}-\d{2}$/.test(name)) throw new Error('Unexpected fixture subscription')
+      return {
+        name,
+        on() { return this },
+        subscribe() {
+          document.documentElement.dataset.scheduleSubscription = name
+          return this
+        },
+      }
+    },
+    removeChannel(channel: { name: string }) {
+      if (document.documentElement.dataset.scheduleSubscription === channel.name) {
+        delete document.documentElement.dataset.scheduleSubscription
+      }
+    },
     async rpc(name: string, input?: { target_kind?: string; target_shift_id?: string }) {
       await delay()
+      if (params.get('path') === '/schedule') {
+        if (name === 'get_published_weekly_schedule_payload') return { error: null, data: null }
+        if (name === 'get_employee_action_center') return { error: null, data: {
+          serverTimestamp: '2026-12-24T16:00:00Z', announcements: [], schedules: [], training: [],
+          summary: { announcementCount: 0, trainingCount: 0, scheduleCount: 0 },
+        } }
+      }
       if (name === 'get_session_context_emergency') return { error: null, data: { accessGeneration: 1, active: true, authSessionActive: true, emergencyAccessEnforced: true, emergencyAccessState: 'active', employee_id: employeeId, username: 'testmctester', display_name: 'Test McTester', role: params.get('role') ?? 'guard', must_change_password: false, password_changed_at: null, mfa_enrolled_at: null, mfa_required: false, has_mfa: false, time_zone: 'America/New_York', permissions: params.has('viewonly') ? ['time.self.view'] : ['time.self.view', 'time.punch'] } }
       if (name === 'get_timekeeping_dashboard') {
         dashboardCalls++

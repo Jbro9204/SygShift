@@ -9656,48 +9656,109 @@ async function recoverStoredSygSphereResumableUploads(
   return { recovered, failed }
 }
 
-async function purgeExpiredSygSphereUploads(
+// The purge RPC deliberately rechecks expired reservations for late uploads.
+// A reservation need not ever have contained bytes. Check the private bucket
+// and the exact reservation before deleting; a failed DELETE is not proof of
+// absence (in particular, neither HTTP 400 nor a missing bucket qualifies).
+async function checkPurgeBucket(config: { url: string, serviceRoleKey: string }, signal?: AbortSignal) {
+  const response = await fetch(`${config.url}/storage/v1/bucket/${sygsphereResumableBucket}`, {
+    headers: { apikey: config.serviceRoleKey, authorization: `Bearer ${config.serviceRoleKey}` },
+    redirect: 'error',
+    signal,
+  })
+  if (response.status !== 200) return false
+  const bucket = await response.json() as { id?: unknown, name?: unknown, public?: unknown } | null
+  return bucket?.id === sygsphereResumableBucket && bucket.name === sygsphereResumableBucket && bucket.public === false
+}
+
+async function removeExpiredUpload(
+  config: { url: string, serviceRoleKey: string },
+  conversationId: string,
+  uploadId: string,
+  signal?: AbortSignal,
+) {
+  const headers = { apikey: config.serviceRoleKey, authorization: `Bearer ${config.serviceRoleKey}` }
+  const listing = await fetch(`${config.url}/storage/v1/object/list/${sygsphereResumableBucket}`, {
+    method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ prefix: conversationId, search: uploadId, limit: 2, offset: 0 }),
+    redirect: 'error',
+    signal,
+  })
+  if (listing.status !== 200) throw new Error('Upload presence check failed.')
+  const files: unknown = await listing.json()
+  if (!Array.isArray(files)) throw new Error('Invalid upload presence response.')
+  if (files.length === 0) return 'absent'
+  if (files.length !== 1 || files[0]?.name !== uploadId || typeof files[0].id !== 'string' || !validUuid(files[0].id)) {
+    throw new Error('Upload presence could not be confirmed.')
+  }
+  const removal = await fetch(privateStorageObjectUrl(config, sygsphereResumableBucket, `${conversationId}/${uploadId}`), {
+    method: 'DELETE',
+    headers,
+    redirect: 'error',
+    signal,
+  })
+  if (removal.status !== 200 && removal.status !== 204) throw new Error('Upload cleanup failed.')
+  return 'deleted'
+}
+
+export async function purgeExpiredSygSphereUploads(
   environment: Environment,
   rpc: RpcInvoker = callRpc,
   limit = 25,
   scheduledSignal?: AbortSignal,
-): Promise<{ deleted: number, failed: number }> {
-  if (!sygsphereResumableUploadsEnabled(environment)) return { deleted: 0, failed: 0 }
+): Promise<{ deleted: number, absent: number, failed: number }> {
+  const empty = { deleted: 0, absent: 0, failed: 0 }
+  if (!sygsphereResumableUploadsEnabled(environment)) return empty
   const config = configuredSupabase(environment)
-  if (!config) return { deleted: 0, failed: 0 }
+  if (!config) return empty
+  const targetLimit = Math.max(1, Math.min(limit, 25))
   const candidates = await rpc<unknown>(
     config,
     'service_list_sygsphere_resumable_purge',
-    { target_limit: Math.max(1, Math.min(limit, 25)) },
+    { target_limit: targetLimit },
     config.serviceRoleKey,
   )
-  if (!Array.isArray(candidates)) throw new Error('The SygSphere upload cleanup response is invalid.')
-  const deleted: string[] = []
+  if (!Array.isArray(candidates) || candidates.length > targetLimit) throw new Error('The SygSphere upload cleanup response is invalid.')
+  if (!candidates.length) return empty
+  const confirmed: string[] = []
+  const seen = new Set<string>()
+  let deleted = 0
   let failed = 0
+  let bucketVerified = false
   for (const candidate of candidates) {
     if (!candidate || typeof candidate !== 'object') { failed += 1; continue }
-    const uploadId = String((candidate as Record<string, unknown>).uploadId ?? '')
-    const objectKey = String((candidate as Record<string, unknown>).objectKey ?? '')
-    if (!validUuid(uploadId) || !objectKey || objectKey.includes('..')) { failed += 1; continue }
+    const { uploadId, objectKey } = candidate as Record<string, unknown>
+    const conversationId = typeof objectKey === 'string' ? objectKey.split('/')[0] : ''
+    if (typeof uploadId !== 'string' || !validUuid(uploadId) || !validUuid(conversationId)
+      || objectKey !== `${conversationId}/${uploadId}` || seen.has(uploadId)) { failed += 1; continue }
+    seen.add(uploadId)
     try {
-      await deletePrivateStorageObject(config, sygsphereResumableBucket, objectKey, scheduledSignal)
-      deleted.push(uploadId)
+      if (!bucketVerified) {
+        bucketVerified = await checkPurgeBucket(config, scheduledSignal)
+        if (!bucketVerified) return { ...empty, failed: candidates.length }
+      }
+      const result = await removeExpiredUpload(config, conversationId, uploadId, scheduledSignal)
+      if (result === 'deleted') deleted += 1
+      confirmed.push(uploadId)
     } catch {
       if (scheduledSignal?.aborted) {
         throw new ScheduledSupabaseUnavailableError('sygsphere_resumable_purge_storage', 504, 'Scheduled storage cleanup exceeded the invocation budget.')
       }
+      if (!bucketVerified) return { ...empty, failed: candidates.length }
       failed += 1
     }
   }
-  if (deleted.length > 0) {
-    await rpc(
+  if (confirmed.length > 0) {
+    const marked = await rpc<unknown>(
       config,
       'service_mark_sygsphere_resumable_purged',
-      { target_upload_ids: deleted },
+      { target_upload_ids: confirmed },
       config.serviceRoleKey,
     )
+    if (marked !== confirmed.length) throw new Error('Upload cleanup receipt count did not match.')
   }
-  return { deleted: deleted.length, failed }
+  return { deleted, absent: confirmed.length - deleted, failed }
 }
 
 export function secureResponse(request: Request, response: Response, requestId: string): Response {
@@ -10108,7 +10169,7 @@ async function runScheduledWorkerCycle(
 
     if (availabilityRecoveryDue) {
       const cleanup = await purgeExpiredSygSphereUploads(environment, rpc, 25, scheduledAbortController.signal)
-      if (cleanup.deleted > 0 || cleanup.failed > 0) {
+      if (cleanup.deleted > 0 || cleanup.absent > 0 || cleanup.failed > 0) {
         console.info(JSON.stringify({ event: 'sygsphere_upload_cleanup', ...cleanup }))
       }
 

@@ -519,6 +519,7 @@ export async function getSchedulerWeek(weekStartsOn: string): Promise<WeeklySche
   if (!data) return null
 
   const schedule = scheduleSchema.parse(data)
+  if (schedule.week_starts_on !== weekStartsOn) throw new Error('The schedule for this planning week could not be verified.')
   const workTypes = workTypeResult.error ? [] : shiftWorkTypeMapSchema.parse(workTypeResult.data ?? [])
   const workTypeByShift = new Map(workTypes.map((item) => [item.shiftId, item.workType]))
   const assignmentTypes = assignmentTypeResult.error ? [] : shiftAssignmentTypeMapSchema.parse(assignmentTypeResult.data ?? [])

@@ -32,7 +32,9 @@ client.setQueryData(['my-notifications', 'badge'], { unread: 115 })
 client.setQueryData(['sygsphere', employeeId, 'inbox'], { conversations: Array(103).fill({ unread: 1 }) })
 client.setQueryData(['active-announcement-banners', 'home'], [{
   id: 'intro', title: 'Welcome to SygShift', message: 'Visit https://app.sygilant.us/schedule?view=week#today.',
+  tone: 'info', active: true, lifecycleStatus: 'active', startsAt: '2026-01-01T00:00:00Z', expiresAt: null,
 }])
+client.setQueryData(['maintenance-status'], { serverTime: '2026-12-24T16:00:00Z', active: [], recentlyCompleted: [], upcoming: [] })
 client.setQueryData(['request-center', 'home'], { timeOff: [], shiftRequests: [], callOffs: [] })
 client.setQueryData(['open-opportunities'], {
   employeeId, role: 'guard',

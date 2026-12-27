@@ -25,7 +25,8 @@ import {
   EarlyClockInWarningDialog,
 } from '../components/EarlyClockInWarningDialog'
 import { TimeOffRequestModal } from '../components/TimeOffRequestModal'
-import { getActiveAnnouncementBanners } from '../data/announcements'
+import { getActiveAnnouncementBanners, isCurrentBanner } from '../data/announcements'
+import { getMaintenanceStatus } from '../data/maintenance'
 import { getSessionContext, type SessionContext } from '../data/auth'
 import { getOpenOpportunities, opportunityLocation, opportunityTitle } from '../data/opportunities'
 import { getOverviewMetrics, overviewMetricNote, type OverviewMetrics } from '../data/overview'
@@ -205,6 +206,11 @@ export function OverviewPage() {
     refetchInterval: 60_000,
     retry: false,
   })
+  // Subscribe to the shell's existing clock without starting another polling loop.
+  const shellClock = useQuery({ queryKey: ['maintenance-status'], queryFn: getMaintenanceStatus, enabled: false })
+  const currentAnnouncements = (announcementsQuery.data ?? [])
+    .filter((item) => item.tone !== 'urgent')
+    .filter(item => isCurrentBanner(item, shellClock.data?.serverTime ?? timekeepingQuery.data?.serverTimestamp))
   const scheduleQuery = useQuery({
     enabled: isSupabaseConfigured && sessionQuery.isSuccess && operationsHome && scheduleAllowed,
     queryFn: () => getWeeklySchedule(currentWeek),
@@ -311,7 +317,7 @@ export function OverviewPage() {
       {operationsHome ? (
         <OperationsHome
           announcementArchivePath={announcementArchivePath}
-          announcements={boundedHomeItems((announcementsQuery.data ?? []).filter((item) => item.tone !== 'urgent'))}
+          announcements={boundedHomeItems(currentAnnouncements)}
           announcementsError={announcementsQuery.isError}
           onRetryAnnouncements={() => void announcementsQuery.refetch()}
           onRetryMetrics={() => void overviewQuery.refetch()}
@@ -330,7 +336,7 @@ export function OverviewPage() {
         />
       ) : (
         <EmployeeHome
-          announcements={boundedHomeItems((announcementsQuery.data ?? []).filter((item) => item.tone !== 'urgent'))}
+          announcements={boundedHomeItems(currentAnnouncements)}
           announcementArchivePath={announcementArchivePath}
           announcementsError={announcementsQuery.isError}
           displayTimeZone={displayTimeZone}

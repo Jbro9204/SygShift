@@ -267,6 +267,18 @@ for (const height of [568, 700]) {
       await expect(metric('Pending punch corrections')).toHaveText(offset === '0' ? '1' : '0')
       await expect(metric('Pending missing-time requests')).toHaveText(offset === '0' ? '1' : '0')
       await expect(page.getByText('Missing worked time', { exact: true })).toBeVisible()
+      await expect(metric('Flagged shifts')).toHaveText(offset === '1' ? '1' : '0')
+      await expect(page.getByText('Multiple work segments', { exact: true })).toHaveCount(offset === '1' ? 1 : 0)
+      await expect(page.getByText(/multiple_work_segments/)).toHaveCount(0)
+      const otherPeriods = page.getByRole('region', { name: 'Pending missing time in other pay periods' })
+      await expect(otherPeriods).toHaveCount(offset === '0' ? 0 : 1)
+      if (offset !== '0') {
+        await expect(otherPeriods.getByText('Missing worked time', { exact: true })).toBeVisible()
+        await expect(page.getByText('No pending correction requests for this period')).toBeVisible()
+      }
+      await expect.poll(() => page.locator('body, .my-time-row, .my-time-correction-card').evaluateAll(
+        nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1),
+      )).toBe(true)
       await expect(page.locator('.my-time-summary-card')).toContainText(['12/13/2026 - 12/26/2026', '11/29/2026 - 12/12/2026', '11/15/2026 - 11/28/2026'][Number(offset)])
       await expect.poll(() => period.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     }

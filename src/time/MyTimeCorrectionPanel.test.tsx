@@ -44,6 +44,27 @@ const missingRequest: TimeAdjustmentRequest = {
 }
 
 describe('My Time correction status identity', () => {
+  it('keeps McTester’s Dec 26 missing-time request out of the new pay period until switching back', () => {
+    const panel = (fromDate: string, throughDate: string) => (
+      <CorrectionPanel
+        corrections={[]}
+        employeeTimeZone="America/Denver"
+        employeeUsername="test.guard"
+        selectedPeriod={{ fromDate, throughDate }}
+        loading={false}
+        missingRequests={[{ ...missingRequest, id: 'c8ad0baf-test', employeeName: 'Test McTester',
+          workDate: '2026-12-27', employeeWorkDate: '2026-12-26', requestedClockInAt: null, requestedClockOutAt: null }]}
+      />
+    )
+    const { rerender } = render(panel('2026-12-27', '2027-01-09'))
+    expect(screen.getByText('No pending correction requests for this period')).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Pending missing time in other pay periods' })).toHaveTextContent('Request #c8ad0baf')
+    rerender(panel('2026-12-13', '2026-12-26'))
+    expect(screen.queryByText(/No pending correction requests/)).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Pending missing time in other pay periods' })).toBeNull()
+    expect(screen.getByText('Request #c8ad0baf')).toBeVisible()
+  })
+
   it('attaches employee identity to punch corrections and missing-time requests', () => {
     render(
       <CorrectionPanel

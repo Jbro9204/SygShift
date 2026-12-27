@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useLayoutEffect } from 'react'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OverviewPage } from './OverviewPage'
@@ -172,7 +173,32 @@ describe('Schedule date retention', () => {
     const times = await screen.findByText(/Your time: 12:30 AM/)
     expect(times).toHaveTextContent('8:30 AM (08:30) EDT · Shift time: Wed, 10/14/2026 · 10:30 PM (22:30)')
     expect(times.closest('.employee-schedule-day')).toHaveTextContent('10/15/2026')
+    // The server says October 14 even though this device says October 19.
+    expect(screen.getByText('Next: 10/15/2026')).toBeVisible()
     expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['2026-10-14T15:59:59Z', 'No upcoming shifts in range'],
+    ['2026-10-14T16:00:00Z', 'No upcoming shifts in range'],
+    ['2026-10-14T17:00:00Z', 'In scheduled shift window'],
+  ])('does not label a started McTester shift ending %s as Next', async (endsAt, expected) => {
+    mocks.getWeeklySchedule.mockImplementation(async (week: string) => ({
+      week_starts_on: week, revision: 1, status: 'published',
+      shifts: [{
+        id: '44444444-4444-4444-8444-444444444444',
+        starts_at: '2026-10-14T12:00:00Z', ends_at: endsAt,
+        time_zone: 'America/New_York', headcount_required: 1, is_open: false, is_overtime: false,
+        requires_armed: false, payrollCategory: 'regular', notes: null, event: null,
+        post: { name: 'Gate', site: { code: 'T', name: 'Site T' } },
+        assignments: [{ employee: { id: mocks.sessionEmployeeId, first_name: 'Test', last_name: 'McTester' } }],
+      }],
+    }))
+    render(<QueryClientProvider client={createQueryClient()}><MemoryRouter initialEntries={['/schedule?week=2026-10-11&range=1w']}>
+      <SchedulePage />
+    </MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByText(expected)).toBeVisible()
+    expect(screen.queryByText(/^Next:/)).toBeNull()
   })
 
   it('restores the exact personal-schedule week and range after navigation and background refresh', async () => {
@@ -275,9 +301,17 @@ describe('Schedule date retention', () => {
     const queryClient = createQueryClient()
     // Even with a keep-previous default, the published summary must not describe the last week.
     queryClient.setQueryDefaults(['weekly-schedule'], { placeholderData: (previous: unknown) => previous })
+    const firstPaints: string[] = []
+    function WeekPaintProbe() {
+      const location = useLocation()
+      useLayoutEffect(() => {
+        if (location.search.includes('week=2026-12-27')) firstPaints.push(document.querySelector('.schedule-admin-summary')?.textContent ?? '')
+      }, [location])
+      return null
+    }
     render(<QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={['/schedule?week=2026-12-20']}>
-        <LocationProbe /><SchedulePage />
+        <LocationProbe /><SchedulePage /><WeekPaintProbe />
       </MemoryRouter>
     </QueryClientProvider>)
     await screen.findByText('Revision 31')
@@ -296,6 +330,8 @@ describe('Schedule date retention', () => {
     }
     fireEvent.click(screen.getByRole('button', { name: 'Next week' }))
     await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledWith('2026-12-27'))
+    expect(firstPaints.length).toBeGreaterThan(0)
+    expect(firstPaints.every(text => !text.includes('Revision 31'))).toBe(true)
     expectNextWeek()
     await act(async () => { complete(week('2026-12-27', 32)) })
     await screen.findByText('Revision 32')

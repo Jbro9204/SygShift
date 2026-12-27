@@ -115,6 +115,14 @@ for (const theme of ['light', 'dark']) {
       expect(linkBounds!.y + linkBounds!.height).toBeLessThanOrEqual(bounds!.y)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
       if (path === '/actions') await expect(page.getByRole('heading', { name: 'Week of 12/20/2026' })).toBeVisible()
+      if (path === '/schedule') {
+        await expect(page.locator('html')).toHaveAttribute('data-schedule-subscription', 'schedule-live:2026-12-20')
+        await expect(page.getByText('No assigned shifts in range', { exact: true })).toBeVisible()
+        await expect(page.getByText(/Schedule acknowledgments could not load/)).toHaveCount(0)
+        await page.getByRole('button', { name: 'Next week', exact: true }).click()
+        await expect(page.locator('html')).toHaveAttribute('data-schedule-subscription', 'schedule-live:2026-12-27')
+        await expect(page.getByText('No assigned shifts in range', { exact: true })).toBeVisible()
+      }
       if (path === '/time/my-time') await target.click({ trial: true })
       await shortcut.click({ trial: true })
     })

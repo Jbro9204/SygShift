@@ -430,6 +430,16 @@ export async function getActiveAnnouncementBanners(): Promise<AnnouncementBanner
   return z.array(announcementBannerSchema).parse(data).map(displayBanner)
 }
 
+// Ordinary announcements can have a shorter banner window than the lifetime
+// of the original notice. Apply only to current cards, never to History.
+export function isCurrentBanner(banner: AnnouncementBanner, serverTime?: string) {
+  if (!banner.active || banner.lifecycleStatus !== 'active' || banner.canceledAt) return false
+  const now = Date.parse(serverTime ?? '')
+  // Never suppress a server-authorized urgent alert while the clock loads.
+  if (!Number.isFinite(now)) return banner.tone === 'urgent'
+  return Date.parse(banner.startsAt) <= now && (banner.expiresAt === null || Date.parse(banner.expiresAt) > now)
+}
+
 export async function getAnnouncementBannerManager(): Promise<AnnouncementBannerManager> {
   const { data, error } = await getSupabaseClient().rpc('get_announcement_banner_manager')
   if (error) throw new Error(error.message || 'Announcement banner manager could not be loaded.')

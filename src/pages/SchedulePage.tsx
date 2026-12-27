@@ -813,6 +813,7 @@ function EmployeePersonalSchedulePanel({
   onJumpToWeek,
   range,
   search,
+  serverMillis,
   setRange,
   setSearch,
   shifts,
@@ -826,6 +827,7 @@ function EmployeePersonalSchedulePanel({
   onJumpToWeek: (date: Date) => void
   range: EmployeeScheduleRange
   search: string
+  serverMillis: number
   setRange: (range: EmployeeScheduleRange) => void
   setSearch: (value: string) => void
   shifts: ScheduleShift[]
@@ -848,8 +850,9 @@ function EmployeePersonalSchedulePanel({
     return buckets
   }, [days, shifts, timeZone])
   const nextShift = shifts
-    .filter((shift) => new Date(shift.ends_at).getTime() >= Date.now())
-    .sort((left, right) => left.starts_at.localeCompare(right.starts_at))[0] ?? shifts[0] ?? null
+    .filter(shift => Date.parse(shift.starts_at) > serverMillis)
+    .sort((left, right) => Date.parse(left.starts_at) - Date.parse(right.starts_at))[0]
+  const ongoing = shifts.some(shift => Date.parse(shift.starts_at) <= serverMillis && Date.parse(shift.ends_at) > serverMillis)
   const visibleDays = search.trim()
     ? days.filter((day) => (shiftDays.get(format(day, 'yyyy-MM-dd')) ?? []).length > 0)
     : days
@@ -875,7 +878,9 @@ function EmployeePersonalSchedulePanel({
           <article>
             <span>Shifts</span>
             <strong>{shifts.length}</strong>
-            <small>{nextShift ? `Next: ${dateKeyDisplay(shiftOperationalDate(nextShift, timeZone))}` : 'No assigned shifts in range'}</small>
+            <small>{loading ? 'Checking shifts…' : errorMessage || !Number.isFinite(serverMillis) ? 'Next shift unavailable'
+              : nextShift ? `Next: ${dateKeyDisplay(shiftOperationalDate(nextShift, timeZone))}`
+                : ongoing ? 'In scheduled shift window' : shifts.length ? 'No upcoming shifts in range' : 'No assigned shifts in range'}</small>
           </article>
         </div>
       </div>
@@ -2470,9 +2475,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const today = useMemo(() => dateKeyToLocalDate(navigationDay), [navigationDay])
   const currentOperationalDateKey = isSchedulerHome && Number.isFinite(serverMillis)
     ? format(operationalToday(new Date(serverMillis)), 'yyyy-MM-dd') : navigationDay
-  const [weekStart, setWeekStart] = useState(() => validViewDateKey(requestedWeekKey)
+  const [savedWeekStart, setWeekStart] = useState(() => startOfWeek(today, { weekStartsOn: 0 }))
+  // Use the destination on the navigation render itself. Waiting until the
+  // selection persistence effect runs briefly exposes the prior revision.
+  const weekStart = useMemo(() => validViewDateKey(requestedWeekKey)
     ? startOfWeek(dateKeyToLocalDate(requestedWeekKey), { weekStartsOn: 0 })
-    : startOfWeek(today, { weekStartsOn: 0 }))
+    : savedWeekStart, [requestedWeekKey, savedWeekStart])
   const [search, setSearch] = useRecoveredSearch(isSchedulerHome ? 'SchedulerPage' : 'SchedulePage')
   const [employeeScheduleRange, setEmployeeScheduleRange] = useState<EmployeeScheduleRange>(requestedEmployeeRange ?? '2w')
   const [selectionOwnerId, setSelectionOwnerId] = useState<string | null>(null)
@@ -2545,6 +2553,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     queryFn: () => isSchedulerHome ? getSchedulerWeek(weekKey) : getWeeklySchedule(weekKey),
     // Never carry a previous week's shifts or revision under the newly selected columns.
     placeholderData: undefined,
+    select: payload => payload?.week_starts_on === weekKey ? payload : null,
     enabled: isSupabaseConfigured && selectionReady,
   })
   const draftServerTime = scheduleQuery.data?.status === 'draft' && Number.isFinite(serverMillis) ? serverMillis : null
@@ -2700,6 +2709,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     enabled: isSupabaseConfigured && employeeOnlySchedule && personalScheduleDateReady && selectionReady,
     queryFn: async () => Promise.all(employeeScheduleWeekKeys.map((key) => getWeeklySchedule(key))),
     queryKey: ['personal-schedule-range', employeeScheduleWeekKeys.join('|'), 'published', readScope],
+    placeholderData: undefined,
     retry: false,
   })
   const canReviewOwnSchedule = employeeOnlySchedule && canAccessRoute('/actions', sessionQuery.data)
@@ -5174,6 +5184,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           onJumpToWeek={jumpToWeek}
           range={employeeScheduleRange}
           search={search}
+          serverMillis={serverMillis}
           setRange={selectEmployeeScheduleRange}
           setSearch={setSearch}
           shifts={employeePersonalScheduleShifts}

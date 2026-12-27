@@ -15,7 +15,7 @@ import {
   type InternalNavigationEntry,
 } from '../app/internalNavigation'
 import { canAccessRoute, canLaunchSygilantPlatform, hasAnyEffectivePermission, resolveAuthorizedLandingRoute } from '../app/accessPolicy'
-import { getActiveAnnouncementBanners, type AnnouncementBanner } from '../data/announcements'
+import { getActiveAnnouncementBanners, isCurrentBanner, type AnnouncementBanner } from '../data/announcements'
 import { getTimekeepingOperationsWorkspace, isOperationalAlertLive } from '../data/timeOperations'
 import { getRequiredActionCheckpoint } from '../data/actionCenter'
 import {
@@ -422,6 +422,7 @@ export function AppShell() {
   const workspaceAlerts = useMemo<WorkspaceAlertEntry[]>(() => {
     const announcementAlerts = (activeBannerQuery.data ?? [])
       .filter((banner) => banner.tone === 'urgent')
+      .filter(banner => isCurrentBanner(banner, maintenanceStatusQuery.data?.serverTime))
       .map((banner) => {
         const ctaAllowed = Boolean(
           banner.ctaHref
@@ -487,7 +488,7 @@ export function AppShell() {
         ctaLabel: 'Open Time & Attendance',
       },
     ]
-  }, [activeBannerQuery.data, activeBannerQuery.isError, operationalAlertQuery.data?.alerts, operationalAlertQuery.data?.serverTimestamp, payrollReminderWeek.fromLabel, payrollReminderWeek.throughLabel, sessionContext, showPayrollReminder])
+  }, [activeBannerQuery.data, activeBannerQuery.isError, maintenanceStatusQuery.data?.serverTime, operationalAlertQuery.data?.alerts, operationalAlertQuery.data?.serverTimestamp, payrollReminderWeek.fromLabel, payrollReminderWeek.throughLabel, sessionContext, showPayrollReminder])
 
   const visibleNavigationGroups = navigationGroups
     .map((group) => ({

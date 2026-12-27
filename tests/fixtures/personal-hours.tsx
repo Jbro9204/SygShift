@@ -42,9 +42,18 @@ const rows = Array.from({length:7},(_,d)=>({
 }))
 const correction={id:'10000000-0000-4000-8000-000000000012', employeeName:employee.displayName,username:employee.username,
   recordedAt:date(0),replacementTime:date(5),reason:'Corrected arrival on the training post after reporting for relief.', kind:'clock_in'}
+const splitShift = {
+  ...rows[0], shiftId:'previous-split-shift', operationalDate:'2026-12-10', payrollReady:false,
+  firstClockIn:'2026-12-10T14:00:00Z', lastClockOut:'2026-12-10T22:00:00Z',
+  payrollBatchWeekStartsOn:'2026-12-06', payrollBatchWeekEndsOn:'2026-12-12', payrollOccurrenceKey:'previous-split',
+  exceptionCodes:['multiple_work_segments'], unpaidGapMinutes:30, breakMinutes:0,
+  eventTimeline:['14:00','16:00','16:30','22:00'].map((time, index) => ({
+    kind:index % 2 ? 'clock_out' : 'clock_in', effectiveAt:'2026-12-10T'+time+':00Z', recordedAt:'2026-12-10T'+time+':00Z',
+  })),
+}
 for(const p of [period,previous,prior]){
   q.setQueryData(['my-time-review',employeeId,p.fromDate,p.throughDate],{...p,serverTimestamp:clock,
-    rows:p===period?rows:[], pendingCorrections:p===period?[correction]:[]})
+    rows:p===period?rows:p===previous?[splitShift]:[], pendingCorrections:p===period?[correction]:[]})
 }
 q.setQueryData(['my-missing-time-workspace',employeeId,'2025-12-26',period.throughDate],{requests:[
   {id:'10000000-0000-4000-8000-000000000021',employeeId,employeeName:employee.displayName,workDate:'2026-12-24',
