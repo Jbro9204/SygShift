@@ -11,6 +11,12 @@
 - Check the private SygSphere bucket, conversation folder and exact upload ID before cleanup. Record confirmed absence separately from deletion, leave failures eligible for retry, and reconcile the database receipt count. Keep the existing late-upload rechecks and scheduled limits.
 - No schema changes, data backfill, user notices or changes to punch, pay or schedule writes. Only the existing expired-upload job is affected; controls for active, uploaded and retained files are unchanged.
 
+## Production follow-up
+
+- The initial release passed its hosted checks and first full scheduled cycle. All 34 selected browser assets matched on two successive checks. At the first cleanup interval the listing succeeded but no storage receipt was recorded for six expired reservations.
+- Use manual redirect handling supported by the deployed runtime. Accept only explicit success responses for the bucket, exact listing and removal. Never follow a redirect or mark an unverified upload. No schema, timekeeping, delivery or authorization change.
+- All 16 focused tests passed locally. The mandatory suite now checks the redirect setting and rejects 301, 302, 303, 307 and 308 at each of the three stages, even with plausible response bodies. Verify deployment separately, then check aggregate receipts after the next quarter-hour run. The scheduler health result by itself does not establish cleanup success.
+
 ## Verification and handoff
 
 - Mandatory tests cover the 22-punch McTester case, mobile period navigation with corrected and split shifts, late and stale week responses, notice expiry, six missing reservations, a late upload, partial failures, invalid storage responses and a full cleanup batch. The focused checks passed in isolation.

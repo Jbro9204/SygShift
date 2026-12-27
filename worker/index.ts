@@ -9660,10 +9660,12 @@ async function recoverStoredSygSphereResumableUploads(
 // A reservation need not ever have contained bytes. Check the private bucket
 // and the exact reservation before deleting; a failed DELETE is not proof of
 // absence (in particular, neither HTTP 400 nor a missing bucket qualifies).
+// Workers require manual redirect handling. Accept only the explicit success
+// statuses below, never forwarding storage credentials to a redirect target.
 async function checkPurgeBucket(config: { url: string, serviceRoleKey: string }, signal?: AbortSignal) {
   const response = await fetch(`${config.url}/storage/v1/bucket/${sygsphereResumableBucket}`, {
     headers: { apikey: config.serviceRoleKey, authorization: `Bearer ${config.serviceRoleKey}` },
-    redirect: 'error',
+    redirect: 'manual',
     signal,
   })
   if (response.status !== 200) return false
@@ -9682,7 +9684,7 @@ async function removeExpiredUpload(
     method: 'POST',
     headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ prefix: conversationId, search: uploadId, limit: 2, offset: 0 }),
-    redirect: 'error',
+    redirect: 'manual',
     signal,
   })
   if (listing.status !== 200) throw new Error('Upload presence check failed.')
@@ -9695,7 +9697,7 @@ async function removeExpiredUpload(
   const removal = await fetch(privateStorageObjectUrl(config, sygsphereResumableBucket, `${conversationId}/${uploadId}`), {
     method: 'DELETE',
     headers,
-    redirect: 'error',
+    redirect: 'manual',
     signal,
   })
   if (removal.status !== 200 && removal.status !== 204) throw new Error('Upload cleanup failed.')

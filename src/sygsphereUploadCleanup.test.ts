@@ -39,6 +39,7 @@ describe('Expired SygSphere uploads', () => {
       }
       const deleted = cycle === 2 ? 1 : 0
       expect(await purgeExpiredSygSphereUploads(environment, rpc)).toEqual({ deleted, absent: 6 - deleted, failed: 0 })
+      for (const [, options] of storage.mock.calls) expect(options.redirect).toBe('manual')
       expect(storage.mock.calls[0][0]).toBe(environment.SUPABASE_URL + '/storage/v1/bucket/sygsphere-files')
       const listings = storage.mock.calls.filter(([, options]) => options.method === 'POST')
       expect(listings.map(([url, options]) => [url, JSON.parse(options.body)])).toEqual(expired.map(item => [
@@ -48,6 +49,25 @@ describe('Expired SygSphere uploads', () => {
       expect(storage.mock.calls.filter(([, options]) => options.method === 'DELETE').map(([url]) => url))
         .toEqual(deleted ? [environment.SUPABASE_URL + '/storage/v1/object/sygsphere-files/' + first.objectKey] : [])
       expect(rpc.mock.calls[1].slice(1, 3)).toEqual(['service_mark_sygsphere_resumable_purged', { target_upload_ids: expired.map(item => item.uploadId) }])
+    }
+  })
+
+  it.each([301, 302, 303, 307, 308])('stops at HTTP %i on bucket lookup, listing or deletion without a receipt', async (status) => {
+    for (const stage of ['bucket', 'list', 'delete']) {
+      const { rpc, storage } = fixture()
+      if (stage !== 'bucket') storage.mockResolvedValueOnce(Response.json(bucket))
+      if (stage === 'delete') storage.mockResolvedValueOnce(Response.json([file]))
+      // Even a plausible success body must not make a redirect trustworthy.
+      storage.mockResolvedValueOnce(Response.json(stage === 'bucket' ? bucket : [], {
+        status, headers: { Location: 'https://redirect.example.invalid/other' },
+      }))
+      expect(await purgeExpiredSygSphereUploads(environment, rpc)).toEqual({ deleted: 0, absent: 0, failed: 1 })
+      expect(storage).toHaveBeenCalledTimes(stage === 'bucket' ? 1 : stage === 'list' ? 2 : 3)
+      for (const [url, options] of storage.mock.calls) {
+        expect(new URL(url).origin).toBe(environment.SUPABASE_URL)
+        expect(options.redirect).toBe('manual')
+      }
+      expect(rpc).toHaveBeenCalledTimes(1)
     }
   })
 

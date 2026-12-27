@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/27/2026 - Upload cleanup compatibility
+
+- Reject redirects explicitly in the scheduled storage checks. Require coverage of all three storage operations and verify the next cleanup by receipt count. See [production follow-up](docs/changelogs/CHANGELOG_2026-12-27_SYGSHIFT_PERSONAL_HISTORY_AND_CLEANUP.md).
+
 ## 12/27/2026 - Personal history and cleanup
 
 - Separate active-period requests from earlier requests, align guard flag labels and weekly navigation, honor announcement deadlines and verify expired file reservations. See [release checks and handoff](docs/changelogs/CHANGELOG_2026-12-27_SYGSHIFT_PERSONAL_HISTORY_AND_CLEANUP.md).
