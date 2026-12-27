@@ -15,6 +15,7 @@ alter table auth.users add column raw_app_meta_data jsonb, add column raw_user_m
   add column last_sign_in_at timestamptz, add column banned_until timestamptz, add column deleted_at timestamptz,
   add column email_confirmed_at timestamptz default now();
 create table private.trusted_devices(employee_id uuid,revoked_at timestamptz,expires_at timestamptz);
+create table private.removed_employee_records(employee_id uuid primary key references public.employees);
 create table private.payroll_export_rows(employee_id uuid references public.employees);
 grant usage on schema auth to authenticated,service_role;
 -- Fixture boundary
@@ -348,4 +349,62 @@ begin
   assert not exists(select from private.training_account_setups s join private.employee_contacts c on s.employee_id=c.employee_id);
   assert not exists(select from private.training_account_setups s where s.employee_id is null or s.finished_at is null);
 end $checks$;
+
+-- Capture the original reader's ACL and exact invite-only view, including
+-- ordering, after the setup and load checks have created the test population.
+insert into public.permission_catalog(code) values ('admin.users.invite');
+delete from public.employee_permission_overrides
+  where employee_id=(select id from public.employees where username='gmanager');
+insert into public.employee_permission_overrides(employee_id,permission_code,effect)
+  select id,'admin.users.invite','grant' from public.employees where username='gmanager';
+insert into private.removed_employee_records select id from public.employees where username='btwo';
+do $delegate$
+begin
+  perform set_config('request.jwt.claims',pg_temp.claims('gmanager'),true);
+  assert public.has_effective_permission('admin.users.invite')
+    and not public.has_any_effective_permission(array['admin.users.view','admin.users.basic','admin.users.manage',
+                                                     'admin.users.separate','admin.users.delete']);
+end $delegate$;
+create temporary table prior_directory as
+  select oid,proowner,proacl,public.get_admin_user_directory()->'users' as users
+  from pg_proc where oid='public.get_admin_user_directory()'::regprocedure;
+-- Fixture boundary
+
+do $labels$
+declare
+  delegate uuid := (select id from public.employees where username='gmanager');
+  directory jsonb;
+  records jsonb;
+  login text;
+begin
+  assert exists(select from pg_proc p join prior_directory d on p.oid=d.oid
+    where p.proowner=d.proowner and p.proacl=d.proacl and p.prosecdef);
+  assert not has_function_privilege('anon','public.get_admin_user_directory()','EXECUTE');
+  set local role authenticated;
+  directory := public.get_admin_user_directory();
+  reset role;
+  records := directory->'users';
+  assert (directory->>'currentEmployeeId')::uuid=delegate;
+  assert (select jsonb_agg(item - 'isTraining' order by n)
+          from jsonb_array_elements(records) with ordinality as rows(item,n))=(select users from prior_directory);
+  assert not records @> '[{"username":"btwo"}]'::jsonb;
+  assert records @> '[{"username":"tprior","isTraining":true},{"username":"playone","isTraining":true},
+                      {"username":"ncontrol","isTraining":false},{"username":"ncontrol2","isTraining":false}]'::jsonb;
+  assert not exists(select from jsonb_array_elements(records) as item
+    where item->'isTraining' is distinct from to_jsonb(exists (
+      select from private.training_accounts t where t.employee_id=(item->>'id')::uuid
+    )));
+  perform set_config('request.jwt.claims',pg_temp.claims('aone'),true);
+  assert public.get_admin_user_directory()->'users'=records;
+  foreach login in array array[pg_temp.claims('gmanager','aal1'),pg_temp.claims('playone'),'{}'] loop
+    perform set_config('request.jwt.claims',login,true);
+    set local role authenticated;
+    begin
+      perform public.get_admin_user_directory();
+      raise exception 'Directory returned without permission, MFA or a session';
+    exception when insufficient_privilege then null;
+    end;
+    reset role;
+  end loop;
+end $labels$;
 select 'training_setup_passed';

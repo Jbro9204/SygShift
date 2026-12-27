@@ -28,10 +28,14 @@ const zones = '20260925175035_explicit_employee_time_zone_and_misty_repair.sql'
 const access = '20260930160000_atomic_primary_role_access_profiles.sql'
 const training = '20261224132602_isolate_training_activity.sql'
 const auth = timeCorrectionPermissionFixture(root)
-const [schema, seed, checks] = read('tests/training_account_setup.sql').split('-- Fixture boundary')
-assert(schema && seed && checks)
+const [schema, seed, checks, directoryChecks] = read('tests/training_account_setup.sql').split('-- Fixture boundary')
+assert(schema && seed && checks && directoryChecks)
 const update = migration('20261227210213_one_step_training_accounts.sql')
-assert(update.startsWith('begin;') && update.endsWith('commit;'))
+const labels = migration('20261227222702_training_directory_labels.sql')
+for (const change of [update, labels]) assert(change.startsWith('begin;') && change.endsWith('commit;'))
+const invites = migration('20260812133000_new_user_invites_permission.sql')
+const readerStart = invites.indexOf('create or replace function public.get_admin_user_directory()')
+assert(readerStart >= 0 && invites.endsWith('grant execute on function public.get_admin_user_directory() to authenticated;'))
 const sql = [
   'begin;', "set local statement_timeout = '30s';", 'set local plpgsql.check_asserts=on;',
   auth.schema.replace("'active','inactive'", "'active','inactive','leave','onboarding','separated'")
@@ -45,6 +49,7 @@ const sql = [
   rpc('20260821203000_permission_enforcement_integrity.sql', 'private.require_any_user_admin_permission'),
   rpc('20260729091500_admin_dashboard_permission_and_deletion_repair.sql', 'private.require_user_admin_permission'),
   rpc('20260901190000_continental_employee_time_zones.sql', 'private.admin_user_record'),
+  invites.slice(readerStart),
   rpc(access, 'private.canonical_system_access_role_id', 'private.replace_employee_additional_access_roles', 'public.admin_create_employee'),
   rpc(zones, 'private.generate_username', 'public.admin_set_employee_time_zone', 'public.admin_create_employee_with_time_zone'),
   rpc('20261029225323_emergency_access_revocation_control_plane.sql', 'public.service_link_employee_auth_account'),
@@ -54,7 +59,7 @@ const sql = [
   section(training, 'create table private.training_accounts', 'insert into private.training_accounts'),
   rpc(training, 'private.payroll_account_scope'),
   section(training, 'create function private.require_operational_payroll_row', 'commit;'),
-  seed, update.slice(6, -7), checks,
+  seed, update.slice(6, -7), checks, labels.slice(6, -7), directoryChecks,
   'rollback;',
   "select to_regclass('private.training_account_setups') is null and to_regclass('public.employees') is null;",
 ].join('\n')
@@ -84,7 +89,7 @@ try {
   const result = run('psql', ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', '-d', 'postgres',
     '-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], { input: sql })
   assert.deepEqual(result.split(/\r?\n/u).slice(-2), ['training_setup_passed', 't'])
-  console.log('Test Accounts: role boundaries, retries, provider binding, payroll isolation and 128 synthetic setups passed; rolled back.')
+  console.log('Test Accounts: role boundaries, retries, provider binding, directory labels, payroll isolation and 128 synthetic setups passed; rolled back.')
 } catch (error) {
   priorError = error
   throw error

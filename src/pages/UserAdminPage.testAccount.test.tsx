@@ -99,6 +99,34 @@ describe('User Accounts test account setup', () => {
     expect(screen.queryByRole('button', add)).toBeNull()
   })
 
+  it('labels test accounts and limits invite-only onboarding to ordinary employees on the original directory', async () => {
+    api.session.mockResolvedValue({ employeeId: actor.id, role: 'supervisor', permissions: ['admin.users.invite'] })
+    const ordinary = {
+      ...employeeRoleTestUser, id: '20000000-0000-4000-8000-000000000005', isTraining: false,
+      personalEmail: 'employee@example.invalid',
+    }
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [created, ordinary] } })
+    renderDirectory()
+    const testRow = within(await screen.findByRole('row', { name: /@fixture2/ }))
+    expect(api.rpc).toHaveBeenCalledWith('get_admin_user_directory')
+    expect(testRow.getByText('Test account')).toBeVisible()
+    fireEvent.click(testRow.getByRole('button', { name: 'Manage' }))
+    const testDialog = within(screen.getByRole('dialog'))
+    expect(testDialog.queryByRole('button', { name: 'Onboarding' })).toBeNull()
+    fireEvent.click(testDialog.getByRole('button', { name: 'Login & Security' }))
+    expect(testDialog.queryByRole('button', { name: /onboarding|send welcome email|login instructions|send invite/i })).toBeNull()
+    fireEvent.click(testDialog.getByRole('button', { name: 'Close dialog' }))
+
+    const ordinaryRow = within(screen.getByRole('row', { name: /@sample\.employee/ }))
+    expect(ordinaryRow.queryByText('Test account')).toBeNull()
+    fireEvent.click(ordinaryRow.getByRole('button', { name: 'Manage' }))
+    const ordinaryDialog = within(screen.getByRole('dialog'))
+    fireEvent.click(ordinaryDialog.getByRole('button', { name: 'Onboarding' }))
+    expect(ordinaryDialog.getByRole('button', { name: 'Send welcome email' })).toBeEnabled()
+    expect(ordinaryDialog.getByRole('button', { name: 'Email login instructions' })).toBeEnabled()
+    expect(api.send).not.toHaveBeenCalled()
+  })
+
   it('waits for a verified role list before allowing role assignment', async () => {
     api.roles.mockRejectedValueOnce(new Error('Unavailable'))
     renderDirectory()
