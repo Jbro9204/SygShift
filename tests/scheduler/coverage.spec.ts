@@ -424,10 +424,25 @@ test('Hand off the employee schedule mode and the exact selected employee',async
   expect(child.url()).not.toContain(employee)
   await picker(child).selectOption('all')
   await expect(picker(child)).toHaveValue('all')
-  await button(child,'Exit focus').click()
-  await expect.poll(()=>child.isClosed()).toBe(true)
+  await checkFixture(child)
+  const exit = button(child,'Exit focus')
+  // Chromium can destroy the popup before the click command returns. Require
+  // a real click on this button, the popup's close event and the restored editor.
+  await exit.evaluate(el => el.addEventListener('click', event => {
+    if (event.isTrusted) console.debug('scheduler:exit-focus-click')
+  }, { capture:true, once:true }))
+  await Promise.all([
+    child.waitForEvent('console', {predicate:message => message.text()==='scheduler:exit-focus-click', timeout:5000}),
+    child.waitForEvent('close', {timeout:5000}),
+    exit.click().catch(error => {
+      if (!child.isClosed() || !(error instanceof Error)
+        || !error.message.startsWith('locator.click: Target page, context or browser has been closed')) throw error
+    }),
+  ])
+  expect(child.isClosed()).toBe(true)
   await expect(button(page,'Add shift or event')).toBeVisible()
   await expect(page).not.toHaveURL(/grid=1|view=/)
+  await expect(page).toHaveURL(/[?&]week=2030-01-06(?:&|$)/)
   await expect(picker(page)).toHaveValue('all')
 })
 test('An orphaned Site T grid exits locally, keeps McTester and removes stale pairing parameters', async ({page,context}) => {

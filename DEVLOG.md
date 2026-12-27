@@ -2,6 +2,7 @@
 
 ## 12/26/2026 - Evening review
 
+- Verify the focus window return by checking the click, closure and restored week together, including the fast-close case.
 - Separate selected-period time flags from correction requests, keep the schedule heading aligned with the displayed week, and verify silent training-notice resolution. See [scope and verification](docs/changelogs/CHANGELOG_2026-12-26_SYGSHIFT_EVENING_REVIEW.md).
 
 ## 12/24/2026 - Time Tools navigation
