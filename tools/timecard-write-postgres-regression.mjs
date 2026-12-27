@@ -150,6 +150,7 @@ const rehearsal = [
   ].join('\n')).replace('-- Install training delivery here.', () => [
     read(join(root,'supabase/tests/training_notification_isolation.sql')).replace('-- Install delivery guards here.', () => [
       sourceFunction(root,requestRouting,'private.resolve_workflow_notifications'),
+      sourceFunction(root,'20260908143000_support_notification_routing_and_session_foundation.sql','private.signal_notification_update'),
       sourceFunction(root,requestRouting,'private.notify_authorized_workflow_reviewers'),
       sourceFunction(root,requestRouting,'private.notify_workflow_status'),
       sourceFunction(root,'20260906133034_employee_notification_center.sql','private.create_employee_notification'),

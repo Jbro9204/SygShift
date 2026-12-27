@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -252,6 +252,59 @@ describe('Schedule date retention', () => {
       target_week_starts_on: '2026-10-18', target_site_id: null, target_shift_id: null,
     }))
     vi.setSystemTime(new Date('2026-10-19T16:00:00.000Z'))
+  })
+
+  it('keeps McTester’s filtered published week, heading and seven columns together across New Year and slow reads', async () => {
+    mocks.sessionPermissions = ['schedule.view', 'scheduler.view']
+    const site = { id: '66666666-6666-4666-8666-666666666666', code: 'T', name: 'Site T' }
+    const week = (start: string, revision: number) => ({
+      id: '22222222-2222-4222-8222-222222222222', week_starts_on: start, revision, status: 'published',
+      published_at: '2026-12-19T12:00:00Z', shifts: [{
+        id: '44444444-4444-4444-8444-444444444444',
+        starts_at: start + 'T16:00:00Z', ends_at: start + 'T20:00:00Z',
+        time_zone: 'America/Denver', headcount_required: 1, is_open: false, is_overtime: false,
+        requires_armed: false, payrollCategory: 'regular', notes: null, event: null,
+        assignments: [{ id: '33333333-3333-4333-8333-333333333333', employee: { id: mocks.sessionEmployeeId, first_name: 'Test', last_name: 'McTester' } }],
+        post: { id: '55555555-5555-4555-8555-555555555555', name: 'Gate', site },
+      }],
+    })
+    let complete!: (payload: ReturnType<typeof week>) => void
+    const delayed = new Promise<ReturnType<typeof week>>(resolve => { complete = resolve })
+    mocks.getWeeklySchedule.mockImplementation(async (start: string) =>
+      start === '2026-12-27' ? delayed : week(start, 31))
+    const queryClient = createQueryClient()
+    // Even with a keep-previous default, the published summary must not describe the last week.
+    queryClient.setQueryDefaults(['weekly-schedule'], { placeholderData: (previous: unknown) => previous })
+    render(<QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/schedule?week=2026-12-20']}>
+        <LocationProbe /><SchedulePage />
+      </MemoryRouter>
+    </QueryClientProvider>)
+    await screen.findByText('Revision 31')
+    fireEvent.click(screen.getByRole('button', { name: 'Site coverage' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter by site' }), { target: { value: site.id } })
+    const nextWeek = ['12/27/2026', '12/28/2026', '12/29/2026', '12/30/2026', '12/31/2026', '01/01/2027', '01/02/2027']
+    function expectNextWeek() {
+      expect(screen.getByTestId('location')).toHaveTextContent('/schedule?week=2026-12-27')
+      const heading = screen.getByRole('heading', { name: '12/27/2026 – 01/02/2027' })
+      expect(heading).toBeVisible()
+      expect(heading).toHaveAttribute('aria-atomic', 'true')
+      const table = screen.getByRole('table', { name: 'Weekly schedule' })
+      expect(within(table).getAllByRole('columnheader').slice(1).map(cell => cell.querySelector('strong')?.textContent)).toEqual(nextWeek)
+      expect(screen.queryByText('12/20/2026 – 12/26/2026')).toBeNull()
+      expect(screen.queryByText('Revision 31')).toBeNull()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Next week' }))
+    await waitFor(() => expect(mocks.getWeeklySchedule).toHaveBeenCalledWith('2026-12-27'))
+    expectNextWeek()
+    await act(async () => { complete(week('2026-12-27', 32)) })
+    await screen.findByText('Revision 32')
+    expectNextWeek()
+    expect(screen.getByRole('combobox', { name: 'Filter by site' })).toHaveValue(site.id)
+    const mobile = screen.getByRole('region', { name: 'Mobile schedule view' })
+    expect([...mobile.querySelectorAll('header strong')].map(cell => cell.textContent)).toEqual(nextWeek)
+    expect(screen.getAllByText(/McTester/).length).toBeGreaterThan(0)
+    expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
   })
 
   it('keeps Schedule and Scheduler week selections independent across route remounts', async () => {

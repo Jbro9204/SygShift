@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/26/2026 - Evening review
+
+- Separate selected-period time flags from correction requests, keep the schedule heading aligned with the displayed week, and verify silent training-notice resolution. See [scope and verification](docs/changelogs/CHANGELOG_2026-12-26_SYGSHIFT_EVENING_REVIEW.md).
+
 ## 12/24/2026 - Time Tools navigation
 
 - Payroll opens Team Attendance for authorized staff with the selected period. Guard self-service and separate editing privileges are preserved. See [scope and verification](docs/changelogs/CHANGELOG_2026-12-24_SYGSHIFT_TIME_TOOLS_TEAM.md).

@@ -8,7 +8,7 @@ export default defineConfig({
     name: 'scheduler-fixture-only',
     configureServer(server) {
       server.middlewares.use((req, _res, next) => {
-        if (req.url?.split('?')[0] === '/scheduler') req.url = '/tests/fixtures/scheduler-qa.html'
+        if (['/scheduler', '/schedule'].includes(req.url?.split('?')[0] ?? '')) req.url = '/tests/fixtures/scheduler-qa.html'
         next()
       })
     },

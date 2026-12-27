@@ -93,6 +93,16 @@ function lookup(name: string, args: Record<string,any> = {}) {
       accessGeneration:1,active:true,authSessionActive:true,emergencyAccessEnforced:true,emergencyAccessState:'active',
       has_mfa:true,mfa_required:true,mfa_enrolled_at:null,must_change_password:false,password_changed_at:null,
     }
+    case 'get_published_weekly_schedule_payload': {
+      const start = args.target_week_starts_on
+      if (start !== '2026-12-20' && start !== '2026-12-27') return null
+      return {id:id(start === '2026-12-20' ? 72 : 73),week_starts_on:start,revision:start === '2026-12-20' ? 31 : 32,
+        status:'published',published_at:'2026-12-19T12:00:00Z',shifts:[{
+          ...shift,starts_at:start+'T16:00:00Z',ends_at:start+'T20:00:00Z',is_open:false,
+          assignment_type:'standard',work_type:'post',payrollCategory:'regular',coverage:null,
+          assignments:[{id:id(42),status:'assigned',employee:people[0]}],
+        }]}
+    }
     case 'get_weekly_schedule_payload': {
       if (staffed && args.target_week_starts_on === week) return staffedDraft()
       if (leaveScenario === 'locked' && args.target_week_starts_on === week) {

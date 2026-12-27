@@ -236,11 +236,16 @@ for (const height of [568, 700]) {
     const rows = page.locator('.my-time-row')
     const tabs = page.locator('.recent-punch-day-tab')
     const period = page.getByLabel('Pay period', { exact: true })
+    const metric = (label: string) => page.locator('.my-time-summary-card .time-metric')
+      .filter({ has: page.getByText(label, { exact: true }) }).locator('strong')
+    await expect(metric('Flagged shifts')).toHaveText('0')
+    await expect(metric('Pending punch corrections')).toHaveText('1')
+    await expect(metric('Pending missing-time requests')).toHaveText('1')
     await expect(rows).toHaveCount(7)
     await expect(tabs).toHaveCount(7)
     for (const width of [320, 360, 390, 412]) {
       await page.setViewportSize({ width, height })
-      await expect.poll(() => page.locator('body, .my-time-period-picker, .my-time-row, .recent-punch-day-tabs, .time-event-list--day').evaluateAll(
+      await expect.poll(() => page.locator('body, .my-time-period-picker, .my-time-summary-card .time-metric, .my-time-row, .recent-punch-day-tabs, .time-event-list--day').evaluateAll(
         nodes => nodes.every(node => node.scrollWidth <= node.clientWidth + 1),
       )).toBe(true)
       await expect.poll(() => rows.first().locator('.my-time-row__date').evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(96)
@@ -259,6 +264,9 @@ for (const height of [568, 700]) {
     for (const offset of ['1', '2', '0']) {
       await period.selectOption(offset)
       await expect(period).toHaveValue(offset)
+      await expect(metric('Pending punch corrections')).toHaveText(offset === '0' ? '1' : '0')
+      await expect(metric('Pending missing-time requests')).toHaveText(offset === '0' ? '1' : '0')
+      await expect(page.getByText('Missing worked time', { exact: true })).toBeVisible()
       await expect(page.locator('.my-time-summary-card')).toContainText(['12/13/2026 - 12/26/2026', '11/29/2026 - 12/12/2026', '11/15/2026 - 11/28/2026'][Number(offset)])
       await expect.poll(() => period.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
     }

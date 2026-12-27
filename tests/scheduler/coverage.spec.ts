@@ -33,6 +33,28 @@ test.afterEach(async ({context}) => {
   expect(context.pages().length).toBeGreaterThan(0)
   for (const page of context.pages()) await checkFixture(page)
 })
+test('McTester: Site T published week heading and all seven dates roll over together', async ({page}, info) => {
+  await page.goto('/schedule?week=2026-12-20')
+  await button(page, 'Site coverage').click()
+  const siteFilter = page.getByLabel('Filter by site', {exact:true})
+  await siteFilter.selectOption({label:'Site T'})
+  const heading = page.locator('.week-controls h2')
+  const dates = page.locator(info.project.name === 'mobile'
+    ? '.mobile-schedule-day header strong' : '.schedule-day-column strong')
+  await expect(heading).toHaveText('12/20/2026 – 12/26/2026')
+  for (let i = 0; i < 3; i++) {
+    await button(page,'Next week').click()
+    await expect(heading).toHaveText('12/27/2026 – 01/02/2027')
+    await expect(page.getByText('Revision 32', {exact:true})).toBeVisible()
+    await expect(dates.first()).toBeVisible()
+    await expect(dates).toHaveText(['12/27/2026','12/28/2026','12/29/2026','12/30/2026','12/31/2026','01/01/2027','01/02/2027'])
+    await expect(siteFilter.locator('option:checked')).toHaveText('Site T')
+    await expect(page.locator('.shift-card:visible').first()).toContainText('McTester')
+    await button(page,'Previous week').click()
+    await expect(heading).toHaveText('12/20/2026 – 12/26/2026')
+    await expect(page.getByText('Revision 31', {exact:true})).toBeVisible()
+  }
+})
 test('McTester: shift editor reflows at effective 125%, 150% and 200% zoom without saving', async ({page}, info) => {
   // Both mandatory projects load different themes. Use effective CSS viewport
   // sizes so the responsive breakpoints also change, unlike pinch zoom.

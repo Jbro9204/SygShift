@@ -51,6 +51,7 @@ import { continentalUsTimeZoneLabel } from '../lib/usTimeZones'
 import { AttendanceReportModal, AttendanceReportSuccess } from './AttendanceReport'
 import { canViewOwnTime } from './timePermissions'
 import { isActiveInProgressTimeRow } from './timePayroll'
+import { hasPunchConflict } from './payrollEvidence'
 import { payrollWeekStartForDate } from './payrollBoundary'
 import {
   hasSplitPayrollAllocation,
@@ -79,6 +80,45 @@ const eventLabels: Record<TimeEventKind, string> = {
   break_start: 'Break started',
   clock_in: 'Clocked in',
   clock_out: 'Clocked out',
+}
+
+const isPendingMissingTime = (request: TimeAdjustmentRequest) =>
+  request.status === 'submitted' || request.status === 'under_review'
+
+// Match Sygilant's personal timecard badges. A resumed shift can contain
+// earlier closed segments. Apply the existing open-shift guard to the latest.
+function personalShiftStatus(row: TimekeepingReviewRow, now: Date) {
+  if (row.rowKind !== 'time_event') return row.payrollReady ? 'ready' : 'flagged'
+  const last = row.eventTimeline?.at(-1)
+  const resumed = row.firstClockIn && row.lastClockOut && last && last.kind !== 'clock_out'
+    && Date.parse(last.effectiveAt) > Date.parse(row.lastClockOut)
+  const current = resumed ? {
+    ...row,
+    firstClockIn: row.eventTimeline.filter(item => item.kind === 'clock_in').at(-1)?.effectiveAt ?? row.firstClockIn,
+    lastClockOut: null,
+    exceptionCodes: row.exceptionCodes.filter(code => code !== 'multiple_work_segments'),
+  } : row
+  if (isActiveInProgressTimeRow(current, now)) return 'active'
+  return !row.payrollReady || hasPunchConflict(row) || !row.firstClockIn || !row.lastClockOut || resumed ? 'flagged' : 'ready'
+}
+
+function PeriodCount({ label, count, detail, query }: {
+  label: string
+  count: number
+  detail: string
+  query: { isError: boolean; isPending: boolean }
+}) {
+  return <TimeMetricCard
+    detail={query.isError ? 'Retry in Correction Status below.' : detail}
+    icon={AlertTriangle}
+    label={label}
+    tone={query.isError ? 'warning' : query.isPending ? 'neutral' : count ? 'warning' : 'good'}
+    value={query.isError ? 'Unavailable' : query.isPending ? 'Loading…' : count}
+  />
+}
+
+function pendingDetail(requests: { id: string }[], basis: string) {
+  return requests.length ? basis + ' Pending: ' + requests.map(item => 'Request #' + item.id.slice(0, 8)).join(' · ') : basis
 }
 
 export function MyTimePage() {
@@ -249,10 +289,13 @@ export function MyTimePage() {
     .filter((request) => request.employeeId === dashboard?.employee.id), [dashboard?.employee.id, missingTimeWorkspaceQuery.data?.requests])
   const correctionsUnavailable = reviewQuery.isError || missingTimeWorkspaceQuery.isError
   const correctionsLoading = reviewQuery.isPending || missingTimeWorkspaceQuery.isPending
-  const pendingRequestIds = [
-    ...(reviewQuery.data?.pendingCorrections ?? []),
-    ...selfMissing.filter((request) => request.status === 'submitted' || request.status === 'under_review'),
-  ].map((request) => 'Request #' + request.id.slice(0, 8))
+  const pendingPunches = reviewQuery.data?.pendingCorrections ?? []
+  const periodMissing = selfMissing.filter(request => {
+    const day = request.employeeWorkDate ?? request.workDate
+    return isPendingMissingTime(request) && day >= selectedPeriod.fromDate && day <= selectedPeriod.throughDate
+  })
+  const reviewNow = new Date(reviewQuery.data?.serverTimestamp ?? dashboard?.serverTimestamp ?? '')
+  const flagged = rows.filter(row => row.rowKind === 'time_event' && personalShiftStatus(row, reviewNow) === 'flagged').length
   const totals = useMemo(() => {
     const payrollToday = periodQuery.data
       ? dateKeyInTimeZone(new Date(periodQuery.data.serverTimestamp), periodQuery.data.timeZone)
@@ -261,12 +304,10 @@ export function MyTimePage() {
     return {
       payPeriod: payrollAllocatedPaidMinutes(rows, selectedPeriod),
       overtime: rows.reduce((sum, row) => sum + row.overtimeMinutes, 0),
-      pendingCorrections: (reviewQuery.data?.pendingCorrections.length ?? dashboard?.pendingCorrectionCount ?? 0)
-        + selfMissing.filter((r) => r.status === 'submitted' || r.status === 'under_review').length,
       today: sumOccurrencePaidMinutes(todayRows),
       week: activeWeek ? payrollAllocatedPaidMinutesForWeek(currentRows, activeWeek) : 0,
     }
-  }, [dashboard?.pendingCorrectionCount, reviewQuery.data?.pendingCorrections.length, rows, selectedPeriod, todayRows, currentRows, periodQuery.data, selfMissing])
+  }, [rows, selectedPeriod, todayRows, currentRows, periodQuery.data])
 
   if (!isSupabaseConfigured) {
     return (
@@ -387,14 +428,16 @@ export function MyTimePage() {
           <div className="time-command-grid my-time-summary-card__metrics" aria-busy={periodQuery.isPending || correctionsLoading}>
             <TimeMetricCard detail="Full shifts starting today." icon={Clock3} label="Today" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.today)} hrs`} />
             <TimeMetricCard detail="Paid time for the current week." icon={CalendarDays} label="This Week" value={currentReviewQuery.isPending ? 'Loading…' : currentReviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.week)} hrs`} />
-            <TimeMetricCard detail={totals.overtime ? `Includes ${payrollHours(totals.overtime)} hrs overtime.` : 'Paid time in the selected pay period.'} icon={FileClock} label="Selected Period" value={reviewQuery.isPending ? 'Loading…' : reviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.payPeriod)} hrs`} />
             <TimeMetricCard
-              detail={correctionsUnavailable ? 'Retry in Correction Status below.' : pendingRequestIds.length ? 'Pending: ' + pendingRequestIds.join(' · ') : 'Correction requests waiting for review.'}
-              icon={AlertTriangle}
-              label="Needs Review"
-              tone={correctionsUnavailable ? 'warning' : correctionsLoading ? 'neutral' : totals.pendingCorrections > 0 ? 'warning' : 'good'}
-              value={correctionsUnavailable ? 'Unavailable' : correctionsLoading ? 'Loading…' : totals.pendingCorrections}
-            />
+              detail={reviewQuery.isSuccess ? `${totals.payPeriod} paid minutes. Decimal hours are rounded.` + (totals.overtime ? ` Includes ${payrollHours(totals.overtime)} hrs overtime.` : '') : 'Paid time in the selected pay period.'}
+              icon={FileClock} label="Selected Period"
+              value={reviewQuery.isPending ? 'Loading…' : reviewQuery.isError ? 'Unavailable' : `${payrollHours(totals.payPeriod)} hrs`} />
+            <PeriodCount label="Flagged shifts" count={flagged} query={reviewQuery}
+              detail="Timecards needing review in the selected period. Flags are not requests." />
+            <PeriodCount label="Pending punch corrections" count={pendingPunches.length} query={reviewQuery}
+              detail={pendingDetail(pendingPunches, 'Selected pay period.')} />
+            <PeriodCount label="Pending missing-time requests" count={periodMissing.length} query={missingTimeWorkspaceQuery}
+              detail={pendingDetail(periodMissing, 'Selected period by employee work date, or recorded work date on older requests.')} />
           </div>
         </section>
         <section className="time-card my-time-self-service-card">
@@ -422,13 +465,14 @@ export function MyTimePage() {
         onRequestCorrection={setCorrectionEvent}
         recentEvents={dashboard.recentEvents}
         rows={rows}
-        serverTimestamp={reviewQuery.data?.serverTimestamp}
+        reviewNow={reviewNow}
       /> : null}
 
       <section className="my-time-two-column">
         <RecentPunchesPanel dashboard={dashboard} onRequestCorrection={setCorrectionEvent} />
         <CorrectionPanel
-          corrections={reviewQuery.data?.pendingCorrections ?? []}
+          corrections={pendingPunches}
+          historyRange={formatUsDateKey(missingTimeHistoryFromDate) + ' – ' + formatUsDateKey(payrollPeriod.throughDate)}
           employeeTimeZone={dashboard.employee.timeZone}
           employeeUsername={dashboard.employee.username}
           loading={correctionsLoading}
@@ -595,6 +639,7 @@ function recentPunchDayLabel(dateKey: string, operationalToday: string): string 
 }
 
 export function CorrectionPanel({
+  historyRange,
   corrections,
   punchDecisions = [],
   employeeTimeZone,
@@ -605,6 +650,7 @@ export function CorrectionPanel({
   retrying,
 }: {
   punchDecisions?: MissingTimeRequestWorkspace['punchDecisions']
+  historyRange?: string
   corrections: PendingCorrection[]
   employeeTimeZone: string
   employeeUsername: string
@@ -613,14 +659,16 @@ export function CorrectionPanel({
   onRetry?: () => void
   retrying?: boolean
 }) {
-  const pendingMissingRequests = missingRequests.filter((request) => request.status === 'submitted' || request.status === 'under_review')
+  const pendingMissingRequests = missingRequests.filter(isPendingMissingTime)
   const hasPendingRequests = corrections.length > 0 || pendingMissingRequests.length > 0
 
   return (
     <section className="time-card">
       <TimeSectionHeader
         eyebrow="Corrections"
-        summary="Corrections never overwrite the original punch. They remain visible until reviewed."
+        summary={historyRange
+          ? 'Pending punch corrections cover the selected period. Missing-time requests and past decisions cover ' + historyRange + ', including other pay periods.'
+          : 'Corrections never overwrite the original punch. They remain visible until reviewed.'}
         title="Correction Status"
       />
       {onRetry ? (
@@ -908,16 +956,15 @@ function MyTimeRows({
   onRequestCorrection,
   recentEvents,
   rows,
-  serverTimestamp,
+  reviewNow,
 }: {
   employeeTimeZone: string
   loading: boolean
   onRequestCorrection: (event: TimekeepingEvent) => void
   recentEvents: TimekeepingEvent[]
   rows: TimekeepingReviewRow[]
-  serverTimestamp?: string
+  reviewNow: Date
 }) {
-  const reviewNow = serverTimestamp ? new Date(serverTimestamp) : new Date()
 
   return (
     <section className="my-time-history">
@@ -967,11 +1014,12 @@ function MyTimecardRow({
   row: TimekeepingReviewRow
   serverNow: Date
 }) {
-  const activeInProgress = isActiveInProgressTimeRow(row, serverNow)
+  const status = personalShiftStatus(row, serverNow)
+  const activeInProgress = status === 'active'
   const visibleExceptions = activeInProgress
     ? row.exceptionCodes.filter((code) => code !== 'missing_clock_out' && code !== 'zero_paid_minutes')
     : row.exceptionCodes
-  const ready = row.payrollReady || activeInProgress
+  const ready = status !== 'flagged'
   const correctionEvent = findCorrectionEventForRow(row, recentEvents, employeeTimeZone)
   const occurrenceMinutes = payrollOccurrenceMinutes(row)
   const allocationNote = myTimePayrollAllocationNote(row)

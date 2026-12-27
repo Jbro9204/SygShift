@@ -239,3 +239,38 @@ begin
     assert exists(select from private.notification_outbox where aggregate_id=request)=(person=operational);
   end loop;
 end $coverage$;
+
+-- Prove the historical cleanup separately from a supervisor's decision.
+-- Start with eleven ordinary fixture notices, then enroll that fixture.
+create table private.signal_probes(recipient uuid);
+create function private.signal_employee_update(uuid,jsonb) returns void language sql as $$
+  insert into private.signal_probes values($1)
+$$;
+create trigger fixture_notice_signal after insert or update on public.employee_notifications
+  for each row execute function private.signal_notification_update();
+do $retirement$
+declare
+  person uuid := (select id from public.employees where username='fixture9');
+  request_id uuid;
+  before_notices jsonb;
+  email_count integer;
+  push_count integer;
+begin
+  insert into public.time_adjustment_requests(employee_id,submitted_by,work_date,issue_type,reason)
+    values(person,person,'2026-12-26','missing_shift','Synthetic historical case') returning id into request_id;
+  assert (select count(*) from private.signal_probes)=11;
+  insert into private.training_accounts(employee_id) values(person);
+  assert private.is_training_time_notice('time_adjustment_request',request_id);
+  select jsonb_agg(to_jsonb(n)-'resolved_at' order by n.id) into before_notices from public.employee_notifications n;
+  select count(*) into email_count from public.employee_notification_email_deliveries;
+  select count(*) into push_count from private.employee_push_deliveries;
+  perform set_config('sygshift.suppress_notification_signal','yes',true);
+  assert private.resolve_workflow_notifications('time_adjustment_request',request_id,null)=11;
+  assert private.resolve_workflow_notifications('time_adjustment_request',request_id,null)=0;
+  assert (select count(*) from public.employee_notifications where source_id=request_id and resolved_at is not null)=11;
+  assert (select jsonb_agg(to_jsonb(n)-'resolved_at' order by n.id) from public.employee_notifications n)=before_notices;
+  assert (select status from public.time_adjustment_requests where id=request_id)='submitted';
+  assert (select count(*) from private.signal_probes)=11;
+  assert (select count(*) from public.employee_notification_email_deliveries)=email_count;
+  assert (select count(*) from private.employee_push_deliveries)=push_count;
+end $retirement$;

@@ -33,7 +33,9 @@ describe('supervision scope and live clock roster guardrails', () => {
   })
 
   it('uses the shared readable snapshot label treatment', () => {
-    expect(myTime).toContain('label="Needs Review"')
+    for (const label of ['Flagged shifts', 'Pending punch corrections', 'Pending missing-time requests']) {
+      expect(myTime).toContain(`label="${label}"`)
+    }
     expect(appCss).toMatch(/\.time-metric__top span\s*\{[\s\S]*?font-size: 15px;[\s\S]*?font-weight: 900;/)
   })
 })

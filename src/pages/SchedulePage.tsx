@@ -2504,6 +2504,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const [builderMessage, setBuilderMessage] = useState<string | null>(null)
   const [boardScrollWidth, setBoardScrollWidth] = useState(0)
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)), [weekStart])
+  const columnDates = useMemo(() => days.map(day => format(day, 'MM/dd/yyyy')), [days])
+  const visibleWeekLabel = `${columnDates[0]} – ${columnDates[6]}`
   const weekEnd = days[6]
   const weekKey = format(weekStart, 'yyyy-MM-dd')
   const weekEndKey = format(weekEnd, 'yyyy-MM-dd')
@@ -2541,6 +2543,8 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       ? schedulerWeekKey(weekKey)
       : ['weekly-schedule', weekKey, 'published', readScope],
     queryFn: () => isSchedulerHome ? getSchedulerWeek(weekKey) : getWeeklySchedule(weekKey),
+    // Never carry a previous week's shifts or revision under the newly selected columns.
+    placeholderData: undefined,
     enabled: isSupabaseConfigured && selectionReady,
   })
   const draftServerTime = scheduleQuery.data?.status === 'draft' && Number.isFinite(serverMillis) ? serverMillis : null
@@ -5194,9 +5198,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           <div className="scheduler-planner__heading">
             <div>
               <p className="eyebrow">Week planner</p>
-              <h2 id="scheduler-planner-title">
-                {format(weekStart, 'MM/dd/yyyy')} – {format(weekEnd, 'MM/dd/yyyy')}
-              </h2>
+              <h2 id="scheduler-planner-title" aria-live="polite" aria-atomic="true">{visibleWeekLabel}</h2>
               <p>Work coverage by site and post, select a shift for a focused editing window, then assign, edit, or resolve review items safely.</p>
               <div className="scheduler-planner__week-nav" aria-label="Planner week controls">
                 <button
@@ -5610,9 +5612,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
           >
             <ChevronRight aria-hidden="true" size={22} />
           </button>
-          <h2>
-            {format(weekStart, 'MM/dd/yyyy')} – {format(weekEnd, 'MM/dd/yyyy')}
-          </h2>
+          <h2 aria-live="polite" aria-atomic="true"><span key={weekKey}>{visibleWeekLabel}</span></h2>
         </div>
 
         <div className="schedule-filters">
@@ -5705,7 +5705,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
 
       {!isSchedulerHome && !employeeOnlySchedule ? (
         <section className="schedule-mobile-list" aria-label="Mobile schedule view">
-          {scheduleQuery.data ? days.map((day) => {
+          {scheduleQuery.data ? days.map((day, index) => {
             const dayKey = format(day, 'yyyy-MM-dd')
             const activeRows = scheduleView === 'employee' ? visibleEmployeeRows : visibleRows
             const rowsForDay = activeRows
@@ -5715,7 +5715,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
               <article className="mobile-schedule-day" key={dayKey}>
                 <header>
                   <span>{format(day, 'EEEE')}</span>
-                  <strong>{format(day, 'MM/dd/yyyy')}</strong>
+                  <strong>{columnDates[index]}</strong>
                 </header>
                 {rowsForDay.length ? rowsForDay.map((row) => (
                   <div className="mobile-schedule-location" key={row.id}>
@@ -5778,10 +5778,10 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
             <div className="schedule-site-column" role="columnheader">
               Site / post
             </div>
-            {days.map((day) => (
+            {days.map((day, index) => (
               <div className="schedule-day-column" key={day.toISOString()} role="columnheader">
                 <span>{format(day, 'EEE')}</span>
-                <strong>{format(day, 'MM/dd/yyyy')}</strong>
+                <strong>{columnDates[index]}</strong>
               </div>
             ))}
           </div>

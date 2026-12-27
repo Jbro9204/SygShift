@@ -142,7 +142,7 @@ describe('My Time pay-period history', () => {
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MyTimePage /></MemoryRouter></QueryClientProvider>)
     const retry = await screen.findByRole('button', { name: 'Retry corrections' })
     expect(retry).toBeEnabled()
-    const metric = screen.getByText('Needs Review').closest('article')!
+    const metric = screen.getByText('Pending missing-time requests').closest('article')!
     expect(metric).toHaveTextContent('Unavailable')
     expect(metric).toHaveClass('time-metric--warning')
     expect(screen.queryByText('No pending correction requests')).not.toBeInTheDocument()
@@ -166,22 +166,95 @@ describe('My Time pay-period history', () => {
       kind: 'clock_in', recordedAt: mocks.serverTimestamp, reason: 'Review clock-in.' }] })
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MyTimePage /></MemoryRouter></QueryClientProvider>)
     expect(await screen.findByText('Request #test-003')).toBeVisible()
-    expect(screen.getByText('Needs Review').closest('article')).toHaveTextContent('Loading…')
+    expect(screen.getByText('Pending missing-time requests').closest('article')).toHaveTextContent('Loading…')
+    expect(screen.getByText('Pending punch corrections').closest('article')).toHaveTextContent('Pending: Request #test-003')
     rejectWorkspace(new Error('Temporary failure'))
     expect(await screen.findByText('Correction status unavailable')).toBeVisible()
     expect(screen.getByText('Request #test-003')).toBeVisible()
-    expect(screen.getByText('Needs Review').closest('article')).toHaveTextContent('Unavailable')
+    expect(screen.getByText('Pending missing-time requests').closest('article')).toHaveTextContent('Unavailable')
+    expect(screen.getByText('Pending punch corrections').closest('article')?.querySelector('strong')).toHaveTextContent(/^1$/)
   })
 
   it('also withholds an all-clear when the punch review failed and restores it after a successful retry', async () => {
     mocks.review.mockRejectedValue(new Error('Temporary failure'))
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><MyTimePage /></MemoryRouter></QueryClientProvider>)
     const retry = await screen.findByRole('button', { name: 'Retry corrections' })
+    expect(screen.getByText('Pending punch corrections').closest('article')).toHaveTextContent('Unavailable')
+    expect(screen.getByText('Flagged shifts').closest('article')).toHaveTextContent('Unavailable')
     expect(screen.queryByText('No pending correction requests')).not.toBeInTheDocument()
     mocks.review.mockResolvedValue(reviewWindow())
     fireEvent.click(retry)
     expect(await screen.findByText('No pending correction requests')).toBeVisible()
-    expect(screen.getByText('Needs Review').closest('article')).toHaveClass('time-metric--good')
+    expect(screen.getByText('Pending punch corrections').closest('article')).toHaveClass('time-metric--good')
+    expect(screen.getByText('Flagged shifts').closest('article')).toHaveClass('time-metric--good')
+  })
+
+  it('counts McTester timecards separately from pending requests and rounds only the total paid minutes', async () => {
+    mocks.payrollFromDate = '2026-12-13'
+    mocks.payrollThroughDate = '2026-12-26'
+    mocks.dashboardOperationalDate = '2026-12-26'
+    mocks.serverTimestamp = '2026-12-26T17:00:00Z'
+    const rows = [32,33].map((minutes, index) => {
+      const day = '2026-12-' + (23 + index)
+      // Eight pairs and three breaks: net raw 1.0895h, effective 1.0908h.
+      // Both round to 1.09, unlike the authoritative 65 paid minutes.
+      const eventTimeline = Array.from({ length: 4 }, (_, part) => {
+        const start = day + 'T0' + part + ':'
+        const hasBreak = !index && part < 3
+        const end = start + (hasBreak || (index && part === 3) ? '09' : '08')
+        return [
+          { kind: 'clock_in', recordedAt: start + '00:00Z', effectiveAt: start + '00:00Z' },
+          ...(hasBreak ? [
+            { kind: 'break_start', recordedAt: start + '02:00Z', effectiveAt: start + '02:00Z' },
+            { kind: 'break_end', recordedAt: start + '03:00Z', effectiveAt: start + '03:00Z' },
+          ] : []),
+          { kind: 'clock_out', recordedAt: end + ':02.775Z', effectiveAt: end + ':03.360Z' },
+        ]
+      }).flat()
+      return {employeeId:mocks.sessionEmployeeId, shiftId:'test-'+index, operationalDate:day, rowKind:'time_event',
+        payrollReady:false, paidMinutes:minutes, regularMinutes:minutes, grossMinutes:minutes + (index ? 0 : 3), breakMinutes:index ? 0 : 3, overtimeMinutes:0,
+        firstClockIn:eventTimeline[0].effectiveAt, lastClockOut:eventTimeline.at(-1)!.effectiveAt,
+        exceptionCodes:['multiple_work_segments'], eventTimeline, locationName:'Test shift '+index}
+    })
+    mocks.review.mockResolvedValue({...reviewWindow(), rows})
+    const request = {id:'missing1', employeeId:mocks.sessionEmployeeId, employeeName:'Test McTester',
+      workDate:'2026-12-27', employeeWorkDate:'2026-12-26', status:'submitted', reason:'Check worked time.'}
+    mocks.missingWorkspace.mockResolvedValue({requests:[request,
+      {...request,id:'older-id',workDate:'2026-12-13',employeeWorkDate:'2026-12-12',status:'under_review'},
+      {...request,id:'approved',status:'approved'}],posts:[]})
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter><MyTimePage /></MemoryRouter>
+    </QueryClientProvider>)
+    const metric = (label: string) => screen.getByText(label).closest('article')!
+    expect(await screen.findByText('Request #missing1')).toBeVisible()
+    expect(await screen.findByText('Test shift 0')).toBeVisible()
+    expect(screen.getAllByText('Needs review')).toHaveLength(2)
+    expect(metric('Flagged shifts').querySelector('strong')).toHaveTextContent(/^2$/)
+    expect(metric('Pending punch corrections').querySelector('strong')).toHaveTextContent(/^0$/)
+    expect(metric('Pending missing-time requests').querySelector('strong')).toHaveTextContent(/^1$/)
+    expect(metric('Pending missing-time requests')).not.toHaveTextContent('older-id')
+    expect(screen.getByText('Request #older-id')).toBeVisible()
+    expect(screen.getByText(/12\/26\/2025 – 12\/26\/2026/)).toBeVisible()
+    expect(metric('Selected Period')).toHaveTextContent('65 paid minutes')
+    expect(metric('Selected Period')).toHaveTextContent('1.08 hrs')
+  })
+
+  it('matches the flagged count to conflict and overdue badges without counting resumed work', async () => {
+    const closed = {employeeId:mocks.sessionEmployeeId,operationalDate:'2026-09-06',rowKind:'time_event',
+      payrollReady:true,exceptionCodes:[],paidMinutes:60,regularMinutes:60,grossMinutes:60,breakMinutes:0,overtimeMinutes:0,
+      firstClockIn:'2026-09-06T13:00:00Z',lastClockOut:'2026-09-06T14:00:00Z'}
+    mocks.review.mockResolvedValue({...reviewWindow(), rows:[
+      {...closed,shiftId:'1',locationName:'Conflict',punchConflictReasons:['overlap']},
+      {...closed,shiftId:'2',locationName:'Overdue',firstClockIn:'2026-09-06T01:00:00Z',lastClockOut:null,payrollReady:false},
+      {...closed,shiftId:'3',locationName:'Resumed',payrollReady:false,exceptionCodes:['multiple_work_segments'],
+        eventTimeline:[{kind:'clock_in',effectiveAt:'2026-09-06T15:00:00Z'}]},
+    ]})
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter><MyTimePage /></MemoryRouter>
+    </QueryClientProvider>)
+    expect((await screen.findByText('Resumed')).closest('article')).toHaveTextContent('In progress')
+    expect(screen.getAllByText('Needs review')).toHaveLength(2)
+    expect(screen.getByText('Flagged shifts').closest('article')?.querySelector('strong')).toHaveTextContent(/^2$/)
   })
 
   it('offers the next-day assigned shift in the call-off form', async () => {
