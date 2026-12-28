@@ -7,7 +7,6 @@ import { RelatedWorkPermissions } from './relatedWorkPermissions'
 const destinations = [
   ['directory', '/my-actions', ['apps.sygshift.access','directory.view']],
   ['directory', '/my-actions', ['apps.sygshift.access','directory.edit_basic']],
-  ['directory', '/my-actions', ['apps.sygshift.access','availability.manage']],
   ['coaching', '/my-actions', ['apps.sygshift.access','hr.conversations.view']],
   ['internal', '/my-actions', ['apps.sygshift.access','clients.view','clients.communications.view']],
   ['licenses', '/my-actions', ['apps.sygshift.access', 'actions.self.view']],
@@ -45,6 +44,13 @@ describe('related work between SygShift and Sygilant', () => {
       expect(screen.queryByRole('link')).not.toBeInTheDocument()
     }
     expect(document.querySelector('form, input')).toBeNull()
+  })
+
+  it('does not treat availability management as a directory grant', () => {
+    render(<RelatedWorkPermissions.Provider value={['apps.sygilant.access','apps.sygshift.access','availability.manage']}>
+      <SygilantRelatedWork workflow="directory" />
+    </RelatedWorkPermissions.Provider>)
+    expect(screen.queryByRole('link')).toBeNull()
   })
 
   it('never shows a related-work link outside the verified shell', () => {
