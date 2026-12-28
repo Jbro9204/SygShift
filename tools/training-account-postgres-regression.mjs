@@ -32,7 +32,8 @@ const [schema, seed, checks, directoryChecks] = read('tests/training_account_set
 assert(schema && seed && checks && directoryChecks)
 const update = migration('20261227210213_one_step_training_accounts.sql')
 const labels = migration('20261227222702_training_directory_labels.sql')
-for (const change of [update, labels]) assert(change.startsWith('begin;') && change.endsWith('commit;'))
+const windows = migration('20261228014015_training_account_access_windows.sql')
+for (const change of [update, labels, windows]) assert(change.startsWith('begin;') && change.endsWith('commit;'))
 const invites = migration('20260812133000_new_user_invites_permission.sql')
 const readerStart = invites.indexOf('create or replace function public.get_admin_user_directory()')
 assert(readerStart >= 0 && invites.endsWith('grant execute on function public.get_admin_user_directory() to authenticated;'))
@@ -59,7 +60,10 @@ const sql = [
   section(training, 'create table private.training_accounts', 'insert into private.training_accounts'),
   rpc(training, 'private.payroll_account_scope'),
   section(training, 'create function private.require_operational_payroll_row', 'commit;'),
-  seed, update.slice(6, -7), checks, labels.slice(6, -7), directoryChecks,
+  seed, update.slice(6, -7),
+  'create table private.emergency_access_authority(employee_id uuid primary key, auth_user_id uuid, access_state text, restored_at timestamptz);',
+  windows.slice(6, -7), checks, labels.slice(6, -7), directoryChecks,
+  read('tests/training_access_windows.sql'),
   'rollback;',
   "select to_regclass('private.training_account_setups') is null and to_regclass('public.employees') is null;",
 ].join('\n')
@@ -88,7 +92,7 @@ try {
   started = true
   const result = run('psql', ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', '-d', 'postgres',
     '-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], { input: sql })
-  assert.deepEqual(result.split(/\r?\n/u).slice(-2), ['training_setup_passed', 't'])
+  assert.deepEqual(result.split(/\r?\n/u).slice(-3), ['training_setup_passed', 'training_windows_passed', 't'])
   console.log('Test Accounts: role boundaries, retries, provider binding, directory labels, payroll isolation and 128 synthetic setups passed; rolled back.')
 } catch (error) {
   priorError = error

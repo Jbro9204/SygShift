@@ -6,6 +6,7 @@ import {
   getSessionContext,
   getSessionContextWithSignal,
   isExplicitSessionContextRevocationError,
+  isSessionContextAccessDenied,
   isTransientSessionContextError,
   isValidUsername,
   normalizeUsername,
@@ -124,6 +125,37 @@ describe('password recovery verification', () => {
 describe('session context verification', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('uses the authoritative test window without altering role verification or clock data', async () => {
+    const timed = {
+      accessGeneration: 3, active: true, authSessionActive: true, display_name: 'Test Officer',
+      employee_id: 'a25a5f5f-45b6-4e43-87a6-79298ed9347f', emergencyAccessEnforced: true, emergencyAccessState: 'active',
+      has_mfa: false, mfa_enrolled_at: null, mfa_required: true, must_change_password: false, password_changed_at: null,
+      role: 'supervisor', username: 'testofficer', is_training: true,
+      training_access_until: '2026-12-28T05:00:00.123456+00:00', training_server_time: '2026-12-27T23:00:00+00:00',
+    }
+    const read = (data: unknown) => {
+      supabaseMock.client.rpc.mockResolvedValueOnce({ data, error: null, status: 200 })
+      return getSessionContext()
+    }
+    await expect(read(timed)).resolves.toMatchObject({
+      trainingWindow: { until: timed.training_access_until, serverTime: timed.training_server_time },
+      hasMfa: false, mfaRequired: true, role: 'supervisor',
+    })
+    await expect(read({ ...timed, is_training: false, training_access_until: null })).resolves.not.toHaveProperty('trainingWindow')
+    await expect(read({ ...timed, training_access_until: timed.training_server_time })).rejects.toThrow()
+    await expect(read({ ...timed, training_access_until: 'no end' })).rejects.toThrow()
+    await expect(read({ ...timed, training_server_time: null })).rejects.toThrow()
+  })
+
+  it('distinguishes an authority denial from revocation, network failures and other service errors', async () => {
+    for (const [status, code, denied] of [[403, '42501', true], [403, 'other', false], [503, '42501', false]]) {
+      supabaseMock.client.rpc.mockResolvedValueOnce({ data: null, error: { code, message: 'Permission denied' }, status })
+      const failure = await getSessionContext().catch((error: unknown) => error)
+      expect(isSessionContextAccessDenied(failure)).toBe(denied)
+      expect(isExplicitSessionContextRevocationError(failure)).toBe(false)
+    }
   })
 
   it('classifies connection-pool and network failures as transient', async () => {

@@ -26,6 +26,7 @@ import {
   authSessionIdFromAccessToken,
   getSessionContextWithSignal,
   isExplicitSessionContextRevocationError,
+  isSessionContextAccessDenied,
   recordCompletedSignInWithRetry,
   SESSION_CONTEXT_REFRESH_EVENT,
   signOut,
@@ -41,7 +42,7 @@ import {
   isSupabaseConfigured,
   isTransientSharedIdentitySupabaseSessionError,
 } from '../lib/supabase'
-import { lastCompletedPayrollWeek } from '../lib/time'
+import { formatOperationalDateTime, lastCompletedPayrollWeek } from '../lib/time'
 import { bindViewDateSelectionOwner, clearViewDateSelections } from '../lib/sessionViewDateSelection'
 import { RecoveryContext, useRecoveryBinding } from '../hooks/useScopedRecovery'
 import { clearScopedRecovery } from '../lib/scopedRecovery'
@@ -92,6 +93,7 @@ const INACTIVITY_LOGOUT_MS = 60 * 60 * 1000
 const SESSION_ACTIVITY_STORAGE_PREFIX = 'sygshift.session.activity.v1'
 const SESSION_ACTIVITY_THROTTLE_MS = 5_000
 const SECURE_ACCESS_REQUEST_TIMEOUT_MS = 12_000
+const TEST_ACCESS_REFRESH_MS = 15_000
 const REQUIRED_ACTION_CHECKPOINT_TIMEOUT_MS = 8_000
 const WORKSPACE_ALERT_ROTATE_MS = 9_000
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'sygshift.sidebar.collapsed'
@@ -131,6 +133,7 @@ const SESSION_SCOPED_QUERY_ROOTS = [
   'client-communications',
   'work-email-delivery-pilot',
   'session-context',
+  'test-account-access',
 ] as const
 
 function clearSessionScopedQueryCaches(queryClient: QueryClient) {
@@ -701,6 +704,7 @@ export function AppShell() {
     let activeSecureRequestController: AbortController | null = null
     let verifiedNativeSession: { scope: string; context: SessionContext; refreshCheckpoint: boolean } | null = null
     let sharedIdentityRefreshTimer: number | undefined
+    let testWindow: { sessionId: string; stop: () => void } | null = null
     let sessionGeneration = 0
     let sessionLoadInFlight: {
       generation: number
@@ -745,6 +749,8 @@ export function AppShell() {
     }
 
     function invalidateSessionLoads() {
+      testWindow?.stop()
+      testWindow = null
       verifiedNativeSession = null
       sessionGeneration += 1
       activeSecureRequestController?.abort(new SecureAccessRequestCancelledError())
@@ -757,6 +763,54 @@ export function AppShell() {
     }
 
     authSessionInvalidationRef.current = invalidateSessionLoads
+
+    // Only a server-confirmed test window has this timer. At cutoff hide the
+    // workspace before waiting for a read: the administrator may have extended
+    // access, and a delayed timer must never sign out a replacement account.
+    function monitorTestWindow(context: SessionContext, sessionId: string | null, generation: number, started: number) {
+      const limits = context.trainingWindow
+      if (!limits) {
+        if (testWindow && testWindow.sessionId === sessionId) throw new Error('Test access could not be verified.')
+        testWindow?.stop()
+        testWindow = null
+        return
+      }
+      const duration = Date.parse(limits.until) - Date.parse(limits.serverTime)
+      const deadline = started + duration
+      const remaining = deadline - Date.now()
+      if (!sessionId || !Number.isFinite(remaining) || remaining <= 0) throw new Error('Test access could not be verified.')
+      testWindow?.stop()
+      const current = () => testWindow === monitor && isCurrentSessionGeneration(generation)
+      const closeAtDeadline = () => {
+        if (!current()) return
+        monitor.stop()
+        clearSessionScopedQueryCaches(queryClient)
+        setSessionContext(null)
+        setAuthLoading(true)
+        void loadSessionContext(true)
+      }
+      const checkOnResume = () => {
+        if (!current() || document.visibilityState !== 'visible') return
+        if (Date.now() >= deadline) closeAtDeadline()
+        else void loadSessionContext(false)
+      }
+      const cutoff = window.setTimeout(closeAtDeadline, remaining)
+      const refresh = remaining > TEST_ACCESS_REFRESH_MS
+        ? window.setTimeout(() => { if (current()) void loadSessionContext(false) }, TEST_ACCESS_REFRESH_MS)
+        : undefined
+      const monitor = {
+        sessionId,
+        stop() {
+          window.clearTimeout(cutoff)
+          window.clearTimeout(refresh)
+          document.removeEventListener('visibilitychange', checkOnResume)
+          window.removeEventListener('pageshow', checkOnResume)
+        },
+      }
+      testWindow = monitor
+      document.addEventListener('visibilitychange', checkOnResume)
+      window.addEventListener('pageshow', checkOnResume)
+    }
 
     async function runSecureAccessRequest<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
       const controller = new AbortController()
@@ -972,7 +1026,14 @@ export function AppShell() {
         return
       }
       if (!isCurrentSessionGeneration(generation)) return
-      setAuthSessionId(data.session ? authSessionIdFromAccessToken(data.session.access_token) : null)
+      const loadedSessionId = data.session ? authSessionIdFromAccessToken(data.session.access_token) : null
+      setAuthSessionId(loadedSessionId)
+      if (testWindow && testWindow.sessionId !== loadedSessionId) {
+        testWindow.stop()
+        testWindow = null
+        clearSessionScopedQueryCaches(queryClient)
+        setSessionContext(null)
+      }
 
       if (!data.session) {
         verifiedNativeSession = null
@@ -1017,6 +1078,7 @@ export function AppShell() {
       }
 
       try {
+        const started = Date.now()
         const context = await runSecureAccessRequest(async (signal) => {
           const verifiedContext = await getSessionContextWithSignal(signal)
           await registerEmergencyPlatformSession(
@@ -1027,6 +1089,7 @@ export function AppShell() {
           return verifiedContext
         })
         if (!isCurrentSessionGeneration(generation)) return
+        monitorTestWindow(context, loadedSessionId, generation, started)
         clearSessionContextRecoveryTimer(true)
         if (verifiedNativeSession && !sameWorkspaceAccess(verifiedNativeSession.context, context)) {
           clearSessionScopedQueryCaches(queryClient)
@@ -1054,6 +1117,12 @@ export function AppShell() {
         const wasShared = getSharedIdentitySessionScope() !== null
         const explicitlyRevoked = isExplicitSessionContextRevocationError(error)
           || isExplicitEmergencyPlatformSessionRevocationError(error)
+        if (testWindow && testWindow.sessionId === loadedSessionId && isSessionContextAccessDenied(error)) {
+          // An access denial closes this workspace. It is not a global logout
+          // instruction and must not invalidate a newer sign-in in another tab.
+          tearDownSharedIdentitySession('Test access has ended. Ask a System Admin to activate the account.', false)
+          return
+        }
         if (explicitlyRevoked) {
           if (wasShared) {
             void clearSharedIdentityServerSession(data.session.access_token)
@@ -1267,6 +1336,7 @@ export function AppShell() {
 
     return () => {
       active = false
+      testWindow?.stop()
       activeSecureRequestController?.abort(new SecureAccessRequestCancelledError())
       authRecoveryRetryRef.current = null
       authSessionInvalidationRef.current = null
@@ -1317,8 +1387,10 @@ export function AppShell() {
     navigate('/login', { replace: true })
   }
 
+  // Automatic test verification is not user activity.
+  const activityScope = sessionContext?.trainingWindow ? authSessionId : sessionContext
   useEffect(() => {
-    if (!isSupabaseConfigured || !sessionContext) {
+    if (!isSupabaseConfigured || !sessionContext?.employeeId) {
       setLogoutWarningRemaining(null)
       return
     }
@@ -1403,7 +1475,7 @@ export function AppShell() {
       document.removeEventListener('visibilitychange', handleActivity)
       window.removeEventListener('storage', handleSharedActivity)
     }
-  }, [navigate, queryClient, sessionContext])
+  }, [navigate, queryClient, sessionContext?.employeeId, activityScope])
 
   if (authLoading) {
     return (
@@ -1647,6 +1719,13 @@ export function AppShell() {
           serverTimestamp={maintenanceStatusQuery.data?.serverTime}
         />
 
+        {sessionContext?.trainingWindow && (
+          <div className="shell-alert shell-alert--warning" role="status">
+            Test account · Access ends {formatOperationalDateTime(sessionContext.trainingWindow.until, {
+              includeTimeZoneName: true, timeZone: sessionContext.timeZone,
+            })}
+          </div>
+        )}
         {authMessage ? (
           <div className="shell-alert" role="alert">
             {authMessage}

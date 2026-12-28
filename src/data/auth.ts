@@ -29,6 +29,9 @@ const sessionContextSchema = z.object({
   mfa_enrolled_at: z.string().nullable(),
   mfa_required: z.boolean(),
   has_mfa: z.boolean(),
+  is_training: z.boolean().optional(),
+  training_access_until: z.iso.datetime({ offset: true }).nullish(),
+  training_server_time: z.iso.datetime({ offset: true }).nullish(),
   time_zone: z.string().default('America/Denver'),
   permissions: z.array(z.string()).optional().default([]),
 })
@@ -56,6 +59,7 @@ export type SessionContext = {
   mfaEnrolledAt: string | null
   mfaRequired: boolean
   hasMfa: boolean
+  trainingWindow?: { until: string; serverTime: string }
   timeZone: string
   permissions: string[]
 }
@@ -63,12 +67,14 @@ export type SessionContext = {
 class SessionContextError extends Error {
   readonly explicitlyRevoked: boolean
   readonly transient: boolean
+  readonly accessDenied: boolean
 
-  constructor(transient: boolean, explicitlyRevoked = false) {
+  constructor(transient: boolean, explicitlyRevoked = false, accessDenied = false) {
     super('Your secure session could not be verified.')
     this.name = 'SessionContextError'
     this.explicitlyRevoked = explicitlyRevoked
     this.transient = transient
+    this.accessDenied = accessDenied
   }
 }
 
@@ -230,7 +236,7 @@ async function requestSessionContext(signal?: AbortSignal): Promise<SessionConte
       || normalizedMessage.includes('network')
       || normalizedMessage.includes('timed out')
       || normalizedMessage.includes('timeout')
-    throw new SessionContextError(transient, isExplicitRevocationMessage(normalizedMessage))
+    throw new SessionContextError(transient, isExplicitRevocationMessage(normalizedMessage), responseStatus === 403 && error.code === '42501')
   }
 
   const rawContext = Array.isArray(data) ? data[0] : data
@@ -245,6 +251,11 @@ async function requestSessionContext(signal?: AbortSignal): Promise<SessionConte
     throw new SessionContextError(false, explicitlyRevoked)
   }
   const parsed = parsedResult.data
+  const until = parsed.training_access_until
+  const serverTime = parsed.training_server_time
+  if (parsed.is_training && (!until || !serverTime || Date.parse(until) <= Date.parse(serverTime))) {
+    throw new SessionContextError(false, false, true)
+  }
 
   return {
     accessGeneration: parsed.accessGeneration,
@@ -257,6 +268,7 @@ async function requestSessionContext(signal?: AbortSignal): Promise<SessionConte
     mfaEnrolledAt: parsed.mfa_enrolled_at,
     mfaRequired: parsed.mfa_required,
     hasMfa: parsed.has_mfa,
+    ...(parsed.is_training && until && serverTime ? { trainingWindow: { until, serverTime } } : {}),
     timeZone: parsed.time_zone,
     permissions: parsed.permissions,
   }
@@ -276,6 +288,10 @@ export function isTransientSessionContextError(error: unknown): boolean {
 
 export function isExplicitSessionContextRevocationError(error: unknown): boolean {
   return error instanceof SessionContextError && error.explicitlyRevoked
+}
+
+export function isSessionContextAccessDenied(error: unknown): boolean {
+  return error instanceof SessionContextError && error.accessDenied
 }
 
 export type CompletedSignInKind = 'native' | 'platform' | 'sygsphere'

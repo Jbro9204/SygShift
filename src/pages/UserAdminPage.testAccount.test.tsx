@@ -33,10 +33,20 @@ const receipt = { ok: true, account: { employeeId: created.id, employeeNumber: c
 const permissions = ['admin.users.manage', 'admin.users.invite', 'admin.roles.manage']
 const password = 'Isolated#Setup54'
 const add = { name: 'Add Test Account' }
+const manage = { name: 'Manage test access' }
+const testUser = {
+  ...created, accountStatus: 'active', account: {
+    authUserId: guard, invitedAt: null, activatedAt: directory.serverTimestamp, disabledAt: null, lastSignInAt: null,
+    mustChangePassword: false, passwordChangedAt: null, mfaEnrolledAt: null, isBootstrapAdmin: false, status: 'active',
+  },
+}
+const snapshot = { ok: true, revision: 5, serverTime: directory.serverTimestamp, accounts: [
+  { employeeId: created.id, state: 'active', expiresAt: '2026-12-28T09:00:00+00:00' },
+] }
 
 beforeEach(() => {
   vi.stubGlobal('fetch', api.send.mockReset().mockResolvedValue(Response.json(receipt)))
-  api.session.mockReset().mockResolvedValue({ employeeId: actor.id, role: 'admin', permissions })
+  api.session.mockReset().mockResolvedValue({ employeeId: actor.id, role: 'admin', hasMfa: true, permissions })
   api.rpc.mockReset().mockResolvedValue({ data: directory })
   api.roles.mockReset().mockResolvedValue({
     roles: [roleFixture(guard, 'Guard', 'guard'), roleFixture(dispatcher, 'Dispatcher', 'dispatcher'),
@@ -69,6 +79,7 @@ async function openSetup() {
   expect(dialog.queryByLabelText(/email/i)).toBeNull()
   expect(dialog.queryByText(/temporary|activation|onboarding/i)).toBeNull()
   expect(dialog.getByText(/excluded from payroll/)).toBeVisible()
+  expect(dialog.getByRole('spinbutton', { name: 'Access hours' })).toHaveValue(12)
   const zone = dialog.getByRole('combobox', { name: 'Employee time zone' })
   expect(zone).toBeRequired()
   expect(zone).toHaveValue('')
@@ -82,9 +93,122 @@ async function openSetup() {
   return { dialog, client, fillPassword, submit }
 }
 
+async function openAccess() {
+  api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser] } })
+  api.send.mockImplementation(async () => Response.json(snapshot))
+  const client = renderDirectory()
+  fireEvent.click(await screen.findByRole('button', manage))
+  const dialog = within(screen.getByRole('dialog', manage))
+  const extend = await dialog.findByRole('button', { name: 'Extend' })
+  await waitFor(() => expect(extend).toBeEnabled())
+  return { client, dialog, extend }
+}
+
+describe('System Admin test access', () => {
+  it.each([
+    { ...actor, isTraining: true }, { ...actor, status: 'inactive' }, { ...actor, accountStatus: 'disabled' },
+    { ...actor, role: 'supervisor' }, { ...actor, isTraining: undefined },
+  ])('requires a positive active non-training admin directory identity %#', async current => {
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [current, testUser] } })
+    renderDirectory()
+    await screen.findByRole('row', { name: /@fixture2/ })
+    expect(screen.queryByRole('button', add)).toBeNull()
+    expect(screen.queryByRole('button', manage)).toBeNull()
+    expect(api.send).not.toHaveBeenCalled()
+  })
+
+  it('does not expose controls for self, ordinary, suspended, disabled, unready or inactive accounts', async () => {
+    const disabled = { ...testUser, id: hr, username: 'blocked1', accountStatus: 'disabled' }
+    const unready = { ...testUser, id: dispatcher, username: 'unready', account: { ...testUser.account, activatedAt: null } }
+    const inactive = { ...testUser, id: guard, username: 'inactive', status: 'inactive' }
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser, disabled, unready, inactive] } })
+    api.send.mockImplementation(async () => Response.json({ ...snapshot, accounts: [
+      { employeeId: created.id, state: 'blocked', expiresAt: null },
+      ...[actor.id, hr, dispatcher, guard].map(employeeId => ({ employeeId, state: 'inactive', expiresAt: null })),
+    ] }))
+    renderDirectory()
+    fireEvent.click(await screen.findByRole('button', manage))
+    const dialog = within(screen.getByRole('dialog', manage))
+    expect(await dialog.findAllByText('Test access blocked')).toHaveLength(4)
+    expect(dialog.queryByText(/sample.employee/)).toBeNull()
+    expect(dialog.queryByRole('button', { name: /^(Activate|Extend|Deactivate)$/ })).toBeNull()
+    expect(dialog.getByRole('button', { name: 'Deactivate all' })).toBeDisabled()
+    expect(api.send.mock.calls.every(([, options]) => JSON.parse(options.body).action === 'list')).toBe(true)
+  })
+
+  it('does not offer access management or setup to an unverified admin', async () => {
+    api.session.mockResolvedValue({ employeeId: actor.id, role: 'admin', hasMfa: false, permissions })
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser] } })
+    renderDirectory()
+    await screen.findByRole('row', { name: /@fixture2/ })
+    expect(screen.queryByRole('button', manage)).toBeNull()
+    expect(screen.queryByRole('button', add)).toBeNull()
+    expect(api.send).not.toHaveBeenCalled()
+  })
+
+  it('permits deactivation but not grants without role management', async () => {
+    api.session.mockResolvedValue({ employeeId: actor.id, role: 'admin', hasMfa: true, permissions: ['admin.users.manage'] })
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser] } })
+    api.send.mockImplementation(async () => Response.json(snapshot))
+    renderDirectory()
+    fireEvent.click(await screen.findByRole('button', manage))
+    const dialog = within(screen.getByRole('dialog', manage))
+    await waitFor(() => expect(dialog.getByRole('button', { name: 'Deactivate' })).toBeEnabled())
+    expect(dialog.getByRole('button', { name: 'Deactivate all' })).toBeEnabled()
+    expect(dialog.queryByRole('spinbutton')).toBeNull()
+    expect(dialog.queryByRole('button', { name: /^(Activate|Extend)$/ })).toBeNull()
+  })
+
+  it('stops an invalid or excessive extension and locks duplicate submissions until the refreshed snapshot', async () => {
+    const { dialog, extend } = await openAccess()
+    const hours = dialog.getByRole('spinbutton', { name: 'Access hours' })
+    for (const value of ['', '0', '1.5', '157', '169']) {
+      fireEvent.change(hours, { target: { value } })
+      expect(extend).toBeDisabled()
+    }
+    fireEvent.change(hours, { target: { value: '156' } })
+    expect(extend).toBeEnabled()
+    let finish!: (response: Response) => void
+    const updated = { ...snapshot, revision: 6, accounts: [{ ...snapshot.accounts[0], expiresAt: '2027-01-03T21:00:00Z' }] }
+    api.send.mockClear().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockImplementation(async () => Response.json(updated))
+    act(() => { extend.click(); extend.click() })
+    await waitFor(() => expect(api.send).toHaveBeenCalledOnce())
+    expect(dialog.getByRole('button', { name: 'Close dialog' })).toBeDisabled()
+    expect(dialog.getByRole('button', { name: 'Deactivate all' })).toBeDisabled()
+    expect(JSON.parse(api.send.mock.calls[0][1].body)).toEqual({
+      employeeId: created.id, activationHours: 156, action: 'extend', revision: 5, requestId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+    })
+    await act(async () => finish(Response.json(updated)))
+    expect(await dialog.findByText(/Extension limit reached/)).toBeVisible()
+    expect(await dialog.findByText(/@fixture2 · Active until 01\/03\/2027.*MST/)).toBeVisible()
+    expect(api.send.mock.calls.map(([, options]) => JSON.parse(options.body).action)).toEqual(['extend', 'list'])
+  })
+
+  it.each([400, 403, 409, 503, 200])('refreshes and never retries a failed or ambiguous %s write', async status => {
+    const { dialog, extend } = await openAccess()
+    api.send.mockClear().mockResolvedValueOnce(Response.json({ ...snapshot, detail: 'private diagnostic' }, { status }))
+    fireEvent.click(extend)
+    expect(await dialog.findByRole('alert')).not.toHaveTextContent('private diagnostic')
+    await waitFor(() => expect(extend).toBeEnabled())
+    expect(api.send.mock.calls.map(([, options]) => JSON.parse(options.body).action)).toEqual(['extend', 'list'])
+  })
+
+  it('dismisses the access manager on identity change without showing the prior admin’s results', async () => {
+    const { client, dialog } = await openAccess()
+    fireEvent.click(dialog.getByRole('button', { name: 'Deactivate all' }))
+    expect(dialog.getByRole('button', { name: 'Confirm deactivate all' })).toBeVisible()
+    api.session.mockResolvedValue({ employeeId: hr, role: 'admin', hasMfa: true, permissions })
+    await act(async () => { await client.invalidateQueries({ queryKey: ['session-context'] }) })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.queryByText(/Active until/)).toBeNull()
+    expect(api.send.mock.calls.every(([, options]) => JSON.parse(options.body).action === 'list')).toBe(true)
+  })
+})
+
 describe('User Accounts test account setup', () => {
   it.each(['supervisor', 'dispatcher', 'guard'])('denies a delegated %s with the same grants', async role => {
-    api.session.mockResolvedValue({ employeeId: actor.id, role, permissions })
+    api.session.mockResolvedValue({ employeeId: actor.id, role, hasMfa: true, permissions })
     renderDirectory()
     expect(await screen.findByRole('button', { name: 'Add employee' })).toBeEnabled()
     expect(screen.queryByRole('button', add)).toBeNull()
@@ -135,6 +259,21 @@ describe('User Accounts test account setup', () => {
     expect(api.send).not.toHaveBeenCalled()
   })
 
+  it('requires a whole 1–168 hour window and sends the selected number on setup', async () => {
+    const { dialog, submit } = await openSetup()
+    const hours = dialog.getByRole('spinbutton', { name: 'Access hours' }) as HTMLInputElement
+    for (const value of ['', '0', '1.5', '169']) {
+      fireEvent.change(hours, { target: { value } })
+      fireEvent.submit(hours.form!)
+      expect(dialog.getByRole('alert')).toHaveTextContent('1–168 whole hours')
+    }
+    expect(api.send).not.toHaveBeenCalled()
+    fireEvent.change(hours, { target: { value: '168' } })
+    submit()
+    await screen.findByText(/ready to sign in/)
+    expect(JSON.parse(api.send.mock.calls[0][1].body).activationHours).toBe(168)
+  })
+
   it('retains the successful receipt if directory refresh fails and does not replay a write', async () => {
     const { submit } = await openSetup()
     api.rpc.mockResolvedValueOnce({ error: { code: 'unavailable' } })
@@ -168,7 +307,7 @@ describe('User Accounts test account setup', () => {
     expect(request.headers.get('authorization')).toBe('Bearer synthetic-test')
     expect(JSON.parse(request.body)).toEqual({
       requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), firstName: created.firstName, lastName: created.lastName,
-      username: created.username, role: 'dispatcher', accessRoleIds: [hr], timeZone: 'America/Phoenix', employmentType: 'flex', password,
+      username: created.username, role: 'dispatcher', accessRoleIds: [hr], timeZone: 'America/Phoenix', employmentType: 'flex', activationHours: 12, password,
     })
     api.rpc.mockResolvedValue({ data: { ...directory, users: [created] } })
     await act(async () => finish(Response.json(receipt)))
@@ -187,7 +326,7 @@ describe('User Accounts test account setup', () => {
   })
 
   it('validates both apps’ password policies and limits setup to Guard without role management', async () => {
-    api.session.mockResolvedValue({ employeeId: actor.id, role: 'admin', permissions: ['admin.users.manage'] })
+    api.session.mockResolvedValue({ employeeId: actor.id, role: 'admin', hasMfa: true, permissions: ['admin.users.manage'] })
     const { dialog, fillPassword, submit } = await openSetup()
     expect(dialog.queryByRole('button', { name: 'Manage roles' })).toBeNull()
     for (const [value, failure] of [['Short1!', '12 characters'], ['HelloFixture2!7', 'username'], ['WelCome#Example4', 'common'],
@@ -215,6 +354,7 @@ describe('User Accounts test account setup', () => {
     submit()
     expect(await dialog.findByRole('alert')).not.toHaveTextContent(password)
     expect(dialog.getByLabelText('Username')).toBeDisabled()
+    expect(dialog.getByRole('spinbutton', { name: 'Access hours' })).toBeDisabled()
     expect(dialog.getByLabelText('Set password')).toHaveValue('')
     expect(dialog.getByLabelText('Confirm password')).toHaveValue('')
     expect(api.send).toHaveBeenCalledOnce()

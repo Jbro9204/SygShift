@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { AccessRoleDefinition } from '../data/accessControl'
-import { createTestAccount, TestAccountSetupError, type TestAccountSetup } from '../data/adminUsers'
+import { createTestAccount, testAccessHours, TestAccountSetupError, type TestAccountSetup } from '../data/adminUsers'
 import { isValidUsername, normalizeUsername, validatePassword } from '../data/auth'
 import { employeeRoleChange, employeeRoleOptions, initialEmployeeRoles } from '../lib/employeeRoleSelection'
 import { continentalUsTimeZones, isContinentalUsTimeZone } from '../lib/usTimeZones'
 import { EmployeeRolesField } from './EmployeeRolesField'
 import { ModalDialog } from './ModalDialog'
+import { TestAccessHours } from './TestAccessHours'
 
 function suggestedUsername(first: string, last: string) {
   const letters = (name: string) => name.normalize('NFKD').toLowerCase().replace(/[^a-z]/g, '')
@@ -24,6 +25,7 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
   const [draft, setDraft] = useState(initial)
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
+  const [hours, setHours] = useState('12')
   const [editedUsername, setEditedUsername] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [interrupted, setInterrupted] = useState<TestAccountSetup | null>(null)
@@ -46,6 +48,8 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
     if (!isValidUsername(name)) return setError('Use 2–63 letters and numbers for the username, starting with a letter.')
     const timeZone = interrupted?.timeZone ?? String(fields.get('timeZone') ?? '')
     if (!isContinentalUsTimeZone(timeZone)) return setError('Select an employee time zone.')
+    const activationHours = interrupted?.activationHours ?? Number(hours)
+    if (!testAccessHours.safeParse(activationHours).success) return setError('Enter 1–168 whole hours for test access.')
     if (!draft.primaryRole || !hasPrimary || draft.primaryRole === 'admin' || change.error) return setError(change.error ?? 'Choose a primary workforce role.')
     const password = String(fields.get('password') ?? '')
     const policy = validatePassword(password, name)
@@ -56,7 +60,7 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
 
     const setup: TestAccountSetup = interrupted ?? {
       requestId: crypto.randomUUID(), firstName: firstName.trim(), lastName: lastName.trim(), username: name,
-      role: draft.primaryRole, accessRoleIds: (change.accessRoleIds ?? []).sort(), timeZone,
+      role: draft.primaryRole, accessRoleIds: (change.accessRoleIds ?? []).sort(), timeZone, activationHours,
       employmentType: fields.get('employmentType') as TestAccountSetup['employmentType'],
     }
     pending.current = true
@@ -96,6 +100,7 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
           {continentalUsTimeZones.map(zone => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
         </select></label>
       </div>
+      <TestAccessHours disabled={locked} value={hours} onChange={setHours} />
       {canManageRoles ? <EmployeeRolesField options={options} draft={draft} canManage canManageAdminRole={false}
         disabled={locked} unavailable={false} error={change.error} originalPrimaryRole={null} onChange={setDraft} />
         : <p className="form-note">Role: Guard. Other roles require permission to manage roles.</p>}

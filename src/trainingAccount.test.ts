@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { provisionTrainingAccount } from '../worker/trainingAccount'
+import { manageTrainingAccess, provisionTrainingAccount } from '../worker/trainingAccount'
 
 const fields = {
   requestId: '10000000-0000-4000-8000-000000000001', role: 'guard', firstName: 'Test', lastName: 'McTester',
@@ -20,6 +20,35 @@ function setup() {
 }
 
 describe('test registration and login continuity', () => {
+  it('binds the default and custom windows to setup, never to the password provider', async () => {
+    for (const hours of [undefined, 1, 12, 168]) {
+      const service = setup()
+      expect((await provisionTrainingAccount({ ...fields, activationHours: hours }, service)).status).toBe(200)
+      expect(service.prepare).toHaveBeenCalledWith(expect.objectContaining({ target_activation_hours: hours ?? 12 }))
+      expect(service.create.mock.calls[0][0]).not.toHaveProperty('activationHours')
+    }
+    for (const hours of [0, '12', 169, 2.5, -1, null, true]) {
+      const service = setup()
+      expect((await provisionTrainingAccount({ ...fields, activationHours: hours }, service)).status).toBe(400)
+      expect(service.prepare).not.toHaveBeenCalled()
+    }
+  })
+  it('uses a server-owned fleet revision, denies malformed edits, and returns only public fields', async () => {
+    const request = { action: 'activate', employeeId, activationHours: 12, revision: 2, requestId: fields.requestId }
+    const serverTime = new Date().toISOString()
+    const account = { employeeId, state: 'active', expiresAt: new Date(Date.now() + 43200000).toISOString() }
+    const run = vi.fn(async () => ({ ok: true, revision: 3, serverTime, accounts: [{ ...account, loginId }] }))
+    for (const bad of [{ action: 'deactivate_all' }, { employeeId: null }, { revision: -1 }, { admin: true },
+      { activationHours: null }, { activationHours: 169 }, { action: 'list' }, { requestId: 'x' }]) {
+      expect((await manageTrainingAccess({ ...request, ...bad }, run)).status).toBe(400)
+    }
+    expect(run).not.toHaveBeenCalled()
+    expect((await manageTrainingAccess(request, run)).body).toEqual({ ok: true, revision: 3, serverTime, accounts: [account] })
+    expect((await manageTrainingAccess({ ...request, revision: 3 }, run)).status).toBe(503)
+    for (const [code, status] of [['PT409', 409], ['42501', 403], ['23514', 400], ['57014', 503]]) {
+      expect((await manageTrainingAccess(request, async () => { throw { code } })).status).toBe(status)
+    }
+  })
   it('keeps every supported role, employment type, time zone and additional role unchanged', async () => {
     const service = setup()
     for (const role of ['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor']) {

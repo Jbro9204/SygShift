@@ -20,6 +20,8 @@ import {
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { TestAccountDialog } from '../components/TestAccountDialog'
+import { TestAccessDialog } from '../components/TestAccessDialog'
+import { testAccessLabel, testAccessRefreshDelay } from '../lib/testAccountAccess'
 import {
   AdminEmailRequestError,
   EmployeeRecordRestoreError,
@@ -31,6 +33,7 @@ import {
   getAdminUserDirectory,
   getRecentlyDeletedEmployees,
   provisionMissingAccounts,
+  requestTestAccess,
   resetEmployeeMfa,
   revokeEmployeeSecurityKey,
   revokeEmployeeTrustedDevices,
@@ -1149,6 +1152,7 @@ export function UserAdminPage() {
   const [presence, setPresence] = useState<PresenceFilter>('all')
   const [creating, setCreating] = useState(false)
   const [testAccountActor, setTestAccountActor] = useState<string | null>(null)
+  const [testAccessActor, setTestAccessActor] = useState<string | null>(null)
   const [testAccountNotice, setTestAccountNotice] = useState<{ actor: string; text: string } | null>(null)
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
   const [recordToRestore, setRecordToRestore] = useState<RecentlyDeletedRecord | null>(null)
@@ -1187,9 +1191,19 @@ export function UserAdminPage() {
   const hasPermission = (permission: string) => Boolean(sessionContext?.permissions.includes(permission))
   const canEditBasic = hasPermission('admin.users.basic') || hasPermission('admin.users.manage')
   const canManageLogin = hasPermission('admin.users.manage')
-  const canAddTestAccount = canManageLogin && sessionQuery.isSuccess && sessionContext?.role === 'admin'
+  const canAddTestAccount = canManageLogin && sessionQuery.isSuccess && sessionContext?.role === 'admin' && sessionContext.hasMfa
     && directoryQuery.isSuccess && directoryQuery.data.currentEmployeeId === sessionContext.employeeId
-    && !users.some(user => user.id === sessionContext.employeeId && (user.isTraining || user.role !== 'admin' || user.status !== 'active'))
+    && users.some(user => user.id === sessionContext.employeeId && user.isTraining === false && user.role === 'admin'
+      && user.status === 'active' && user.accountStatus !== 'disabled' && !user.account?.disabledAt)
+  const canManageTestAccess = canAddTestAccount && users.some(user => user.isTraining && user.account?.activatedAt)
+  const testAccess = useQuery({
+    enabled: canManageTestAccess,
+    queryKey: ['test-account-access', canManageTestAccess ? sessionContext.employeeId : null],
+    queryFn: () => requestTestAccess({ action: 'list' }),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: query => testAccessRefreshDelay(query.state.data),
+  })
   const canResetPassword = canManageLogin || hasPermission('admin.users.password_reset')
   const canSendNewUserInvites = Boolean(sessionContext?.permissions.includes('admin.users.invite'))
   const canSeparate = hasPermission('admin.users.separate')
@@ -1427,6 +1441,15 @@ export function UserAdminPage() {
             <div className="user-admin-toolbar__actions" aria-label="Bulk account actions">
               <span>{filteredUsers.length} account{filteredUsers.length === 1 ? '' : 's'} shown</span>
               <div>
+              {canManageTestAccess ? (
+                <button className="secondary-button" type="button" onClick={() => {
+                  setTestAccountNotice(null)
+                  setTestAccessActor(sessionContext.employeeId)
+                  void testAccess.refetch({ cancelRefetch: false })
+                }}>
+                  <FlaskConical aria-hidden="true" size={18} /> Manage test access
+                </button>
+              ) : null}
               {canManageLogin ? (
                 <button className="primary-action" disabled={bulkProvisionMutation.isPending || metrics.missingLogins === 0} onClick={() => bulkProvisionMutation.mutate()} type="button">
                   <KeyRound aria-hidden="true" size={18} /> Create missing logins
@@ -1481,8 +1504,12 @@ export function UserAdminPage() {
                       <small>{employmentLabels[user.employmentType]} · {statusLabels[user.status]}</small>
                     </div>
                     <div role="cell" className="user-admin-login-state" data-label="Login">
-                      <AccountStatusBadge user={user} />
-                      <small>{user.account?.activatedAt ? 'Activated' : user.accountStatus === 'active' ? 'Setup pending' : user.accountStatus === 'disabled' ? 'Access disabled' : 'No account'}</small>
+                      {canManageTestAccess && user.isTraining && user.account?.activatedAt
+                        ? <small>{testAccess.isPending ? 'Checking test access…' : testAccessLabel(user, testAccess.isSuccess ? testAccess.data : undefined)}</small>
+                        : <>
+                          <AccountStatusBadge user={user} />
+                          <small>{user.account?.activatedAt ? 'Activated' : user.accountStatus === 'active' ? 'Setup pending' : user.accountStatus === 'disabled' ? 'Access disabled' : 'No account'}</small>
+                        </>}
                     </div>
                     <div role="cell" className="user-admin-presence" data-label="Presence">
                       <AccountPresence presence={presenceByEmployeeId.get(user.id)} unavailable={presenceQuery.isError} />
@@ -1554,6 +1581,11 @@ export function UserAdminPage() {
         <EmployeeRecordRestoreDialog key={recordToRestore.id} onClose={() => setRecordToRestore(null)} onRestored={acceptRestoredEmployee} record={recordToRestore} />
       ) : null}
 
+      {canManageTestAccess && testAccessActor === sessionContext.employeeId ? (
+        <TestAccessDialog key={sessionContext.employeeId} actor={sessionContext.employeeId}
+          users={users} access={testAccess} canManageRoles={canEditAdminRole} onClose={() => setTestAccessActor(null)} />
+      ) : null}
+
       {canAddTestAccount && testAccountActor === sessionContext.employeeId ? (
         <TestAccountDialog key={String(canEditAdminRole)} roles={accessRoles} canManageRoles={canEditAdminRole}
           onClose={() => setTestAccountActor(null)}
@@ -1566,7 +1598,7 @@ export function UserAdminPage() {
             setAccount('all')
             setActivity('all')
             setPresence('all')
-            for (const key of ['admin-user-directory', 'access-control-center', 'employee-directory']) {
+            for (const key of ['admin-user-directory', 'access-control-center', 'employee-directory', 'test-account-access']) {
               void queryClient.invalidateQueries({ queryKey: [key], refetchType: 'active' })
             }
           }} />

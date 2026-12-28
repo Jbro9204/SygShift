@@ -61,6 +61,8 @@ const shared = vi.hoisted(() => ({
   mustChangePassword: false,
   scope: null as null | 'platform' | 'sygsphere',
   sessionContextError: null as Error | null,
+  trainingWindow: undefined as { until: string; serverTime: string } | undefined,
+  testAccessDenied: false,
   sessionContextFailureKind: 'transient' as 'compatibility' | 'revoked' | 'transient',
   guardPermissions: null as string[] | null,
   loadShiftChoices: vi.fn(),
@@ -171,6 +173,7 @@ vi.mock('../data/auth', () => ({
     if (shared.sessionContextError) throw shared.sessionContextError
     return {
       accessGeneration: 1,
+      trainingWindow: shared.trainingWindow,
       displayName: 'Shared User',
       employeeId,
       hasMfa: false,
@@ -187,6 +190,7 @@ vi.mock('../data/auth', () => ({
   isExplicitSessionContextRevocationError: vi.fn((error: unknown) => (
     error === shared.sessionContextError && shared.sessionContextFailureKind === 'revoked'
   )),
+  isSessionContextAccessDenied: vi.fn((error: unknown) => error === shared.sessionContextError && shared.testAccessDenied),
   isTransientSessionContextError: vi.fn((error: unknown) => (
     error === shared.sessionContextError && shared.sessionContextFailureKind === 'transient'
   )),
@@ -310,6 +314,8 @@ beforeEach(() => {
   shared.sendCallOff.mockReset()
   shared.scope = null
   shared.sessionContextError = null
+  shared.trainingWindow = undefined
+  shared.testAccessDenied = false
   shared.sessionContextFailureKind = 'transient'
   localStorage.clear()
   sessionStorage.clear()
@@ -341,6 +347,82 @@ function prepareNativeSession() {
   shared.authGetSessionPromise = Promise.resolve({ data: { session } })
   return session
 }
+
+describe('time-limited test access', () => {
+  const start = '2026-12-27T21:00:00Z'
+  async function tick(ms: number) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  }
+  async function open(until?: string, sharedSession = false) {
+    vi.useFakeTimers()
+    // Deliberately set the device clock three days ahead of the authority.
+    vi.setSystemTime(new Date('2026-12-30T21:00:00Z'))
+    if (sharedSession) prepareSharedSession('platform')
+    else prepareNativeSession()
+    if (until) shared.trainingWindow = { until, serverTime: start }
+    const view = renderShell('/')
+    await tick(0)
+    await tick(100)
+    expect(screen.getByText('Platform home')).toBeInTheDocument()
+    return view
+  }
+
+  it('does not poll or label ordinary employee sessions', async () => {
+    const auth = await import('../data/auth')
+    await open()
+    vi.mocked(auth.getSessionContextWithSignal).mockClear()
+    await tick(32_000)
+    expect(auth.getSessionContextWithSignal).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Test account · Access ends/)).toBeNull()
+  })
+
+  it.each([false, true])('closes an active test workspace on authority denial without a global sign-out (shared: %s)', async sharedSession => {
+    const { queryClient } = await open('2026-12-27T23:00:00Z', sharedSession)
+    expect(screen.getByText(/Test account · Access ends 12\/27\/2026.*4:00 PM.*MST/)).toBeVisible()
+    shared.sessionContextError = new Error('Permission denied')
+    shared.testAccessDenied = true
+    await tick(15_000)
+    expect(screen.queryByText('Platform home')).toBeNull()
+    expect(queryClient.getQueryData(['session-context'])).toBeUndefined()
+    expect((await import('../data/auth')).signOut).not.toHaveBeenCalled()
+    expect(screen.getByText('Native login')).toBeVisible()
+  })
+
+  it('closes at the exact server-relative cutoff even while the next verification is stalled', async () => {
+    const { queryClient } = await open('2026-12-27T21:00:04Z')
+    shared.authGetSessionPromise = new Promise(() => undefined)
+    await tick(3899)
+    expect(screen.getByText('Platform home')).toBeVisible()
+    await tick(1)
+    expect(screen.queryByText('Platform home')).toBeNull()
+    expect(screen.getByText('Checking secure access…')).toBeVisible()
+    expect(queryClient.getQueryData(['session-context'])).toBeUndefined()
+  })
+
+  it('refreshes an extended window without expiring the session at the original end', async () => {
+    await open('2026-12-27T21:00:18Z')
+    shared.trainingWindow = { until: '2026-12-28T00:00:00Z', serverTime: '2026-12-27T21:00:15Z' }
+    await tick(18_000)
+    expect(screen.getByText('Platform home')).toBeVisible()
+    expect(screen.getByText(/Test account · Access ends 12\/27\/2026.*5:00 PM.*MST/)).toBeVisible()
+  })
+
+  it('cannot close a replacement session with a retired test deadline', async () => {
+    await open('2026-12-27T21:00:05Z')
+    const next = nativeSession(employeeId, '7c21701a-56ed-4c64-8c47-c9dc516e4399')
+    shared.authGetSessionPromise = Promise.resolve({ data: { session: next } })
+    shared.trainingWindow = undefined
+    await act(async () => { shared.authListener?.('SIGNED_IN', next) })
+    await tick(100)
+    const auth = await import('../data/auth')
+    vi.mocked(auth.getSessionContextWithSignal).mockClear()
+    await tick(16_000)
+    expect(screen.getByText('Platform home')).toBeVisible()
+    expect(screen.queryByText(/Test account · Access ends/)).toBeNull()
+    expect(auth.signOut).not.toHaveBeenCalled()
+    expect(auth.getSessionContextWithSignal).not.toHaveBeenCalled()
+  })
+})
 
 describe('AppShell native session continuity', () => {
   it('checks the saved employee before rendering a different workspace and offers a verified launch', async () => {

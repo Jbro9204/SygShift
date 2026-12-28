@@ -851,7 +851,7 @@ describe('Cloudflare Worker boundary', () => {
         const body = JSON.parse(String(init?.body ?? '{}'))
         calls.push({ path, body })
         if (calls.length === 1) return Response.json(session)
-        if (path.endsWith('/admin_prepare_training_account')) {
+        if (path.endsWith('/admin_prepare_timed_training_account')) {
           expect(new Headers(init?.headers).get('authorization')).toBe('Bearer token')
           return Response.json(receipt)
         }
@@ -878,7 +878,7 @@ describe('Cloudflare Worker boundary', () => {
       expect(status).toBe(200)
       expect(result).toEqual({ ok: true, account: { employeeId, employeeNumber: receipt.employeeNumber, username: payload.username, ready: true } })
       expect(calls.slice(1).map(call => call.path)).toEqual([
-        '/rest/v1/rpc/admin_prepare_training_account', '/rest/v1/rpc/service_finish_training_account',
+        '/rest/v1/rpc/admin_prepare_timed_training_account', '/rest/v1/rpc/service_finish_training_account',
         '/auth/v1/admin/users', '/rest/v1/rpc/service_finish_training_account',
       ])
       expect(calls[3].body).toMatchObject({ password: payload.password, email_confirm: true, email: receipt.authEmail,

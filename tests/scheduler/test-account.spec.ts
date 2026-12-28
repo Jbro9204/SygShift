@@ -14,7 +14,7 @@ const roles = [
 // The mandatory Chromium projects already provide a loopback-only Vite server.
 // Override the fixture's client only in this browser context. Keep the actual
 // page, session/directory/roles parsers, form, password rules and POST client.
-async function openDirectory(page: Page, role: 'admin' | 'supervisor') {
+async function openDirectory(page: Page, role: 'admin' | 'supervisor', existing = false) {
   const adminId = randomUUID()
   const now = '2026-12-20T12:00:00Z'
   const account = { authUserId: randomUUID(), invitedAt: now, activatedAt: now, disabledAt: null,
@@ -28,7 +28,11 @@ async function openDirectory(page: Page, role: 'admin' | 'supervisor') {
   const unexpected: string[] = []
   const submissions: Record<string, unknown>[] = []
   const release = Promise.withResolvers<void>()
-  let complete = false
+  let complete = existing
+  let revision = 7
+  let state = 'expired'
+  let end: string | null = now
+  const changes: Record<string, unknown>[] = []
   page.on('pageerror', error => unexpected.push(error.message))
   await page.context().route('**/*', async route => {
     const request = route.request()
@@ -63,8 +67,27 @@ async function openDirectory(page: Page, role: 'admin' | 'supervisor') {
       submissions.push({ ...setup, hasPassword: typeof password === 'string' && password.length > 12 })
       await release.promise
       complete = true
+      state = 'active'
+      end = new Date(Date.parse(now) + setup.activationHours * 3_600_000).toISOString()
       return route.fulfill({ json: { ok: true, account: { ready: true, username: created.username,
         employeeNumber: created.employeeNumber, employeeId: created.id } } })
+    }
+    if (request.method() === 'POST' && url.href === origin + endpoint + '/access') {
+      const body = request.postDataJSON()
+      if (body.action !== 'list') {
+        changes.push(body)
+        if (body.revision !== revision) return route.fulfill({ status: 409, json: {} })
+        revision++
+        if (body.action === 'activate' || body.action === 'extend') {
+          state = 'active'
+          end = new Date(Date.parse(body.action === 'extend' ? end! : now) + body.activationHours * 3_600_000).toISOString()
+        } else {
+          state = 'inactive'
+          end = null
+        }
+      }
+      return route.fulfill({ json: { ok: true, revision, serverTime: now,
+        accounts: complete ? [{ employeeId: created.id, state, expiresAt: end }] : [] } })
     }
     unexpected.push(request.method() + ' ' + url.pathname)
     return route.abort()
@@ -72,13 +95,14 @@ async function openDirectory(page: Page, role: 'admin' | 'supervisor') {
   await page.goto('/tests/fixtures/test-account-ui.html')
   await expect(page.locator('[data-fixture="test-accounts"]')).toBeVisible()
   await expect(page.getByRole('row').filter({ hasText: 'Sample Employee' })).toBeVisible()
-  return { submissions, unexpected, release }
+  return { submissions, unexpected, release, changes, employeeId: created.id }
 }
 
 test('user managers without the primary Admin role cannot start test setup', async ({ page }) => {
-  const { submissions, unexpected } = await openDirectory(page, 'supervisor')
+  const { submissions, unexpected } = await openDirectory(page, 'supervisor', true)
   await expect(page.getByRole('button', { name: 'Add employee' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add Test Account' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Manage test access' })).toHaveCount(0)
   expect({ submissions, unexpected }).toEqual({ submissions: [], unexpected: [] })
 })
 
@@ -95,6 +119,9 @@ test('a System Admin creates one email-free test account with primary and additi
   await dialog.getByLabel('Username').fill('aleeqatest')
   await expect(dialog.getByRole('combobox', { name: 'Employment', exact: true })).toHaveValue('hourly')
   await dialog.getByRole('combobox', { name: 'Employee time zone' }).selectOption('America/Denver')
+  const hours = dialog.getByRole('spinbutton', { name: 'Access hours' })
+  await expect(hours).toHaveValue('12')
+  await hours.fill('2')
   await dialog.getByRole('button', { name: 'Manage roles' }).click()
   await expect(dialog.getByRole('checkbox', { name: 'Admin' })).toHaveCount(0)
   await expect(dialog.getByRole('checkbox', { name: 'Guard' })).toBeChecked()
@@ -120,7 +147,7 @@ test('a System Admin creates one email-free test account with primary and additi
     await expect.poll(() => submissions.length).toBe(1)
     expect(submissions[0]).toEqual({
       requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), firstName: 'Avery', lastName: 'Lee', username: 'aleeqatest',
-      role: 'supervisor', accessRoleIds: [roles[3].id], employmentType: 'hourly', timeZone: 'America/Denver', hasPassword: true,
+      role: 'supervisor', accessRoleIds: [roles[3].id], employmentType: 'hourly', timeZone: 'America/Denver', activationHours: 2, hasPassword: true,
     })
   } finally { release.resolve() }
   await expect(dialog).toHaveCount(0)
@@ -129,6 +156,54 @@ test('a System Admin creates one email-free test account with primary and additi
   await expect(row).toContainText('Test account')
   await expect(row).toContainText('Supervisor')
   await expect(row).toContainText('Never signed in')
+  await expect(row).toContainText(/Active until 12\/20\/2026.*7:00 AM.*MST/)
   expect(submissions).toHaveLength(1)
+  expect(unexpected).toEqual([])
+})
+
+test('test access can be activated, extended, stopped, and stopped in bulk only after confirmation', async ({ page }) => {
+  const { changes, employeeId, unexpected } = await openDirectory(page, 'admin', true)
+  await page.getByRole('button', { name: 'Manage test access' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Manage test access' })
+  const user = dialog.getByRole('article', { name: '@aleeqatest' })
+  await expect(user).toContainText(/Expired 12\/20\/2026/)
+  const hours = dialog.getByRole('spinbutton', { name: 'Access hours' })
+  await expect(hours).toHaveValue('12')
+  await hours.fill('0')
+  await expect(user.getByRole('button', { name: 'Activate' })).toBeDisabled()
+  await hours.fill('1')
+  await user.getByRole('button', { name: 'Activate' }).click()
+  await expect(user).toContainText(/Active until 12\/20\/2026.*6:00 AM.*MST/)
+  await hours.fill('2')
+  await user.getByRole('button', { name: 'Extend' }).click()
+  await expect(user).toContainText(/Active until 12\/20\/2026.*8:00 AM.*MST/)
+  for (const selector of ['html', 'dialog', 'dialog .request-form', 'dialog article', 'dialog .modal-actions']) {
+    expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1)
+  }
+  await user.getByRole('button', { name: 'Deactivate', exact: true }).click()
+  await expect(user).toContainText('Test access inactive')
+  await expect(dialog.getByRole('button', { name: 'Deactivate all' })).toBeDisabled()
+  await user.getByRole('button', { name: 'Activate' }).click()
+  const stopAll = dialog.getByRole('button', { name: 'Deactivate all', exact: true })
+  await stopAll.click()
+  await expect(dialog).toContainText('1 active test account')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(user).toContainText(/Active until/)
+  expect(changes).toHaveLength(4)
+  await stopAll.click()
+  await dialog.getByRole('button', { name: 'Confirm deactivate all' }).click()
+  await expect(dialog).toContainText('All test access deactivated.')
+  await expect(user).toContainText('Test access inactive')
+  await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page.getByRole('row').filter({ hasText: 'Avery Lee' })).toContainText('Test access inactive')
+  const requestId = expect.stringMatching(/^[a-f0-9-]{36}$/)
+  expect(changes).toEqual([
+    { action: 'activate', employeeId, activationHours: 1, revision: 7, requestId },
+    { action: 'extend', employeeId, activationHours: 2, revision: 8, requestId },
+    { action: 'deactivate', employeeId, activationHours: null, revision: 9, requestId },
+    { action: 'activate', employeeId, activationHours: 2, revision: 10, requestId },
+    { action: 'deactivate_all', employeeId: null, activationHours: null, revision: 11, requestId },
+  ])
+  expect(new Set(changes.map(change => change.requestId)).size).toBe(5)
   expect(unexpected).toEqual([])
 })

@@ -18,7 +18,7 @@ type Receipt = {
   ready: boolean
 }
 
-const keys = new Set(['requestId', 'firstName', 'lastName', 'username', 'role', 'employmentType', 'accessRoleIds', 'timeZone', 'password'])
+const keys = new Set(['requestId', 'firstName', 'lastName', 'username', 'role', 'employmentType', 'accessRoleIds', 'timeZone', 'password', 'activationHours'])
 const roles = new Set(['guard', 'supervisor', 'scheduler', 'dispatcher', 'recruiting_licensing'])
 const zones = new Set(['America/Denver', 'America/New_York', 'America/Los_Angeles', 'America/Chicago', 'America/Phoenix'])
 const validId = (x: unknown): x is string =>
@@ -41,6 +41,8 @@ function receipt(value: unknown, username: string, expected?: Receipt): Receipt 
 }
 
 export async function provisionTrainingAccount(body: Fields, services: Provisioner) {
+  const { activationHours = 12 } = body
+  if (!validHours(activationHours)) return failure(400, 'invalid_training_account')
   const { requestId, role, employmentType, accessRoleIds, timeZone, password } = body
   const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : ''
   const first = name(body.firstName)
@@ -61,6 +63,7 @@ export async function provisionTrainingAccount(body: Fields, services: Provision
       target_request_id: requestId, target_first_name: first, target_last_name: last,
       target_username: username, target_role: role, target_employment_type: employmentType,
       target_access_role_ids: accessRoleIds, target_time_zone: timeZone,
+      target_activation_hours: activationHours,
     }), username)
   } catch (error) {
     const code = (error as { code?: string } | null)?.code
@@ -96,5 +99,46 @@ export async function provisionTrainingAccount(body: Fields, services: Provision
   } catch (error) {
     if ((error as { code?: string } | null)?.code === 'weak_password') return failure(422, 'training_password_rejected')
     return pending()
+  }
+}
+
+const validHours = (hours: unknown) => typeof hours === 'number' && Number.isInteger(hours) && hours >= 1 && hours <= 168
+const instant = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value))
+
+export async function manageTrainingAccess(body: Fields, rpc: (payload: Fields) => Promise<unknown>) {
+  const { action, employeeId, activationHours, revision, requestId } = body
+  const listing = action === 'list'
+  const timed = action === 'activate' || action === 'extend'
+  if (listing ? Object.keys(body).length !== 1 :
+    (!timed && action !== 'deactivate' && action !== 'deactivate_all')
+    || Object.keys(body).length !== 5 || !validId(requestId)
+    || typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0
+    || (timed ? !validHours(activationHours) : activationHours !== null)
+    || (action === 'deactivate_all' ? employeeId !== null : !validId(employeeId))) {
+    return failure(400, 'invalid_training_access')
+  }
+  try {
+    const receipt = await rpc({
+      target_action: action, target_employee_id: employeeId ?? null, target_hours: activationHours ?? null,
+      target_revision: revision ?? null, target_request_id: requestId ?? null,
+    }) as Fields
+    if (receipt?.ok !== true || !Array.isArray(receipt.accounts) || !instant(receipt.serverTime)
+      || typeof receipt.revision !== 'number' || !Number.isSafeInteger(receipt.revision) || receipt.revision < 0
+      || (!listing && receipt.revision <= Number(revision))) throw new Error('Invalid snapshot')
+    const seen = new Set<string>()
+    const accounts = receipt.accounts.map(({ employeeId, state, expiresAt }: Fields) => {
+      if (!validId(employeeId) || seen.has(employeeId)
+        || (state === 'active' || state === 'expired' ? !instant(expiresAt)
+          : (state !== 'inactive' && state !== 'blocked') || expiresAt !== null)) throw new Error('Invalid account state')
+      seen.add(employeeId)
+      return { employeeId, state, expiresAt }
+    })
+    return { status: 200, body: { ok: true, revision: receipt.revision, serverTime: receipt.serverTime, accounts } }
+  } catch (error) {
+    const code = (error as { code?: string })?.code
+    if (code === '42501') return failure(403, 'training_admin_required')
+    if (code === 'PT409' || code === '23505') return failure(409, 'training_access_conflict')
+    if (code === '23514' || code === '22023') return failure(400, 'invalid_training_access')
+    return failure(503, 'training_access_unconfirmed')
   }
 }

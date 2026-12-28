@@ -345,6 +345,59 @@ export interface TestAccountSetup {
   accessRoleIds: string[]
   employmentType: EmploymentType
   timeZone: EmployeeTimeZone
+  activationHours: number
+}
+
+export const testAccessHours = z.number().int().min(1).max(168)
+const testAccessSnapshot = z.object({
+  ok: z.literal(true),
+  revision: z.number().int().nonnegative(),
+  serverTime: z.iso.datetime({ offset: true }),
+  accounts: z.array(z.object({
+    employeeId: z.string().uuid(),
+    state: z.enum(['active', 'inactive', 'expired', 'blocked']),
+    expiresAt: z.iso.datetime({ offset: true }).nullable(),
+  })),
+}).refine(({ accounts, serverTime }) =>
+  new Set(accounts.map(account => account.employeeId)).size === accounts.length
+  && accounts.every(account => account.state !== 'active'
+    || (account.expiresAt !== null && Date.parse(account.expiresAt) > Date.parse(serverTime))))
+
+export type TestAccessSnapshot = z.infer<typeof testAccessSnapshot>
+export type TestAccessChange = {
+  requestId: string
+  revision: number
+} & (
+  | { action: 'activate' | 'extend'; employeeId: string; activationHours: number }
+  | { action: 'deactivate'; employeeId: string; activationHours: null }
+  | { action: 'deactivate_all'; employeeId: null; activationHours: null }
+)
+
+// A lost response may represent a committed extension. Never retry it automatically.
+export async function requestTestAccess(request: TestAccessChange | { action: 'list' }) {
+  const unconfirmed = new Error(request.action === 'list'
+    ? 'Test access could not be loaded. Refresh to check again.'
+    : 'The change could not be confirmed. Check the refreshed access times before trying again.')
+  const headers = await authHeaders().catch(() => { throw new Error('Sign in again to manage test access.') })
+  const response = await fetch('/api/v1/admin/users/test-accounts/access', {
+    method: 'POST', headers, body: JSON.stringify(request),
+    cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(30_000),
+  }).catch(() => { throw unconfirmed })
+  if (response.status === 401 || response.status === 403) throw new Error('A verified System Admin is required to manage test access.')
+  if (response.status === 409) throw new Error('Test access changed. Check the refreshed times before trying again.')
+  if (response.status === 400) throw new Error('Check the account and hours. Test access cannot exceed 168 hours from now.')
+  if (response.status !== 200) throw unconfirmed
+  const result = testAccessSnapshot.safeParse(await response.json().catch(() => null))
+  if (!result.success) throw unconfirmed
+  const snapshot = result.data
+  if (request.action !== 'list') {
+    const target = snapshot.accounts.find(account => account.employeeId === request.employeeId)
+    const confirmed = request.action === 'deactivate_all'
+      ? !snapshot.accounts.some(account => account.state === 'active')
+      : target?.state === (request.action === 'deactivate' ? 'inactive' : 'active')
+    if (!confirmed || snapshot.revision <= request.revision) throw unconfirmed
+  }
+  return snapshot
 }
 
 const testAccountReceipt = z.object({
@@ -381,7 +434,7 @@ export async function createTestAccount(setup: TestAccountSetup, password: strin
   if (!response.ok) {
     const code = z.object({ error: z.string() }).safeParse(body).data?.error
     if (code === 'training_account_conflict') throw new TestAccountSetupError('This username or setup is already in use. Check the directory before trying again.')
-    if (code === 'invalid_training_account') throw new TestAccountSetupError('Review the name, username, time zone and role selections.')
+    if (code === 'invalid_training_account') throw new TestAccountSetupError('Review the name, username, time zone, access hours and role selections.')
     if (code === 'invalid_training_password' || code === 'training_password_rejected') {
       throw new TestAccountSetupError('Choose a different password that meets the password requirements.', code === 'training_password_rejected')
     }
