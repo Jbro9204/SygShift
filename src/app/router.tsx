@@ -1,5 +1,6 @@
 import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { AppShell } from '../components/AppShell'
+import { PeopleHandoff } from '../components/PeopleHandoff'
 import { AccountSecurityPage } from '../pages/AccountSecurityPage'
 import { PasswordRecoveryLinkPage } from '../pages/PasswordRecoveryLinkPage'
 import { RouteErrorPage } from '../pages/RouteErrorPage'
@@ -14,23 +15,6 @@ import {
   ClientFilesPageRoute,
   EventsPageRoute,
   EmployeeConversationsPageRoute,
-  HrisIdentityReadinessPageRoute,
-  HrisAutomationPageRoute,
-  HrisRecruitingPageRoute,
-  HrisOnboardingPageRoute,
-  HrisLeavePageRoute,
-  HrisBenefitsPageRoute,
-  HrisCompensationPageRoute,
-  HrisTalentLearningPageRoute,
-  HrisCasesCompliancePageRoute,
-  HrisOffboardingPageRoute,
-  HrisSelfServicePageRoute,
-  HrisReportingPageRoute,
-  HrisPayrollIntegrationPageRoute,
-  HrisDocumentsPageRoute,
-  HrisDocumentWorkflowsPageRoute,
-  HrisPeopleWorkspacePageRoute,
-  HrisEmployeeFilePageRoute,
   LoginPageRoute,
   LicensingCenterPageRoute,
   NotificationsPageRoute,
@@ -242,139 +226,71 @@ export const router = createBrowserRouter([
       },
       {
         path: 'hr',
-        element: (
-          <RouteSuspense>
-            <HrisPeopleWorkspacePageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/people',
-        element: (
-          <RouteSuspense>
-            <HrisPeopleWorkspacePageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/people/:employeeId',
-        element: (
-          <RouteSuspense>
-            <HrisEmployeeFilePageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/documents',
-        element: (
-          <RouteSuspense>
-            <HrisDocumentsPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/documents/workflows',
-        element: (
-          <RouteSuspense>
-            <HrisDocumentWorkflowsPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/automation',
-        element: (
-          <RouteSuspense>
-            <HrisAutomationPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/recruiting',
-        element: (
-          <RouteSuspense>
-            <HrisRecruitingPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/onboarding',
-        element: (
-          <RouteSuspense>
-            <HrisOnboardingPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/leave',
-        element: (
-          <RouteSuspense>
-            <HrisLeavePageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/benefits',
-        element: (
-          <RouteSuspense>
-            <HrisBenefitsPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/compensation',
-        element: (
-          <RouteSuspense>
-            <HrisCompensationPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/talent-learning',
-        element: (
-          <RouteSuspense>
-            <HrisTalentLearningPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/cases-compliance',
-        element: (
-          <RouteSuspense>
-            <HrisCasesCompliancePageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/offboarding',
-        element: (
-          <RouteSuspense>
-            <HrisOffboardingPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/self-service',
-        element: (
-          <RouteSuspense>
-            <HrisSelfServicePageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/reporting',
-        element: (
-          <RouteSuspense>
-            <HrisReportingPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'hr/payroll-integration',
-        element: (
-          <RouteSuspense>
-            <HrisPayrollIntegrationPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'my-documents',
@@ -386,11 +302,7 @@ export const router = createBrowserRouter([
       },
       {
         path: 'hr/identity-readiness',
-        element: (
-          <RouteSuspense>
-            <HrisIdentityReadinessPageRoute />
-          </RouteSuspense>
-        ),
+        element: <PeopleHandoff />,
       },
       {
         path: 'people',

@@ -15,7 +15,10 @@ const destinations = {
   actions: { href: myActions, label: 'My Actions in Sygilant', all: ['actions.self.view'] },
   cases: { href: 'https://sygilant.us/hr/cases-compliance', label: 'Open formal HR workflow', all: ['hr.conversations.view', 'hr.cases.view', 'hr.cases.manage'] },
   support: { href: 'https://sygilant.us/support', label: 'Requests Center in Sygilant', all: ['apps.sygshift.access'] },
-  tasks: { href: myActions, label: 'My Actions in Sygilant', hint: 'View assigned checklists. Full boards stay here.', any: ['tasks.view', 'tasks.manage'] },
+  tasks: { href: myActions, label: 'My Actions in Sygilant', hint: 'Choose SygTasks boards. Edit and manage tasks here.', any: ['tasks.view', 'tasks.manage'] },
+  directory: { href: myActions, label: 'Sygilant staff directory', hint: 'Choose Staff directory in My Actions.', all: ['apps.sygshift.access'], any: ['directory.view', 'directory.edit_basic', 'availability.manage'] },
+  coaching: { href: myActions, label: 'Conversation history in Sygilant', hint: 'Choose Employee conversations. No notes are transferred.', all: ['apps.sygshift.access','hr.conversations.view'] },
+  internal: { href: myActions, label: 'Internal discussions in Sygilant', hint: 'Choose Internal client discussions. Not client messages.', all: ['apps.sygshift.access','clients.view','clients.communications.view'] },
   inbox: { href: 'https://sygilant.us/notifications', label: 'My Sygilant inbox', all: ['actions.self.view'] },
   clients: { href: 'https://sygilant.us/clients', label: 'Clients in Sygilant', any: ['clients.view', 'clients.manage'] },
 } satisfies Record<string, Destination>

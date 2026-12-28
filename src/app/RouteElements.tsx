@@ -126,57 +126,6 @@ export const SystemOperationsPageRoute = lazy(() =>
 export const SupportTicketsPageRoute = lazy(() =>
   import('../pages/SupportTicketsPage').then((module) => ({ default: module.SupportTicketsPage })),
 )
-export const HrisIdentityReadinessPageRoute = lazy(() =>
-  import('../pages/HrisIdentityReadinessPage').then((module) => ({ default: module.HrisIdentityReadinessPage })),
-)
-export const HrisPeopleWorkspacePageRoute = lazy(() =>
-  import('../pages/HrisPeopleWorkspacePage').then((module) => ({ default: module.HrisPeopleWorkspacePage })),
-)
-export const HrisEmployeeFilePageRoute = lazy(() =>
-  import('../pages/HrisEmployeeFilePage').then((module) => ({ default: module.HrisEmployeeFilePage })),
-)
-export const HrisDocumentsPageRoute = lazy(() =>
-  import('../pages/HrisDocumentsPage').then((module) => ({ default: module.HrisDocumentsPage })),
-)
-export const HrisDocumentWorkflowsPageRoute = lazy(() =>
-  import('../pages/HrisDocumentWorkflowsPage').then((module) => ({ default: module.HrisDocumentWorkflowsPage })),
-)
-export const HrisAutomationPageRoute = lazy(() =>
-  import('../pages/HrisAutomationPage').then((module) => ({ default: module.HrisAutomationPage })),
-)
-export const HrisRecruitingPageRoute = lazy(() =>
-  import('../pages/HrisRecruitingPage').then((module) => ({ default: module.HrisRecruitingPage })),
-)
-export const HrisOnboardingPageRoute = lazy(() =>
-  import('../pages/HrisOnboardingPage').then((module) => ({ default: module.HrisOnboardingPage })),
-)
-export const HrisLeavePageRoute = lazy(() =>
-  import('../pages/HrisStage7Page').then((module) => ({ default: module.HrisLeavePage })),
-)
-export const HrisBenefitsPageRoute = lazy(() =>
-  import('../pages/HrisStage7Page').then((module) => ({ default: module.HrisBenefitsPage })),
-)
-export const HrisCompensationPageRoute = lazy(() =>
-  import('../pages/HrisStage7Page').then((module) => ({ default: module.HrisCompensationPage })),
-)
-export const HrisTalentLearningPageRoute = lazy(() =>
-  import('../pages/HrisStage8Page').then((module) => ({ default: module.HrisTalentLearningPage })),
-)
-export const HrisCasesCompliancePageRoute = lazy(() =>
-  import('../pages/HrisStage8Page').then((module) => ({ default: module.HrisCasesCompliancePage })),
-)
-export const HrisOffboardingPageRoute = lazy(() =>
-  import('../pages/HrisStage9Page').then((module) => ({ default: module.HrisOffboardingPage })),
-)
-export const HrisSelfServicePageRoute = lazy(() =>
-  import('../pages/HrisStage9Page').then((module) => ({ default: module.HrisSelfServicePage })),
-)
-export const HrisReportingPageRoute = lazy(() =>
-  import('../pages/HrisStage9Page').then((module) => ({ default: module.HrisReportingPage })),
-)
-export const HrisPayrollIntegrationPageRoute = lazy(() =>
-  import('../pages/HrisPayrollIntegrationPage').then((module) => ({ default: module.HrisPayrollIntegrationPage })),
-)
 export const MyDocumentsPageRoute = lazy(() =>
   import('../pages/MyDocumentsPage').then((module) => ({ default: module.MyDocumentsPage })),
 )

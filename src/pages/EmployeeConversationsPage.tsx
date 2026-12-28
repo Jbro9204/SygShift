@@ -243,6 +243,7 @@ export function EmployeeConversationsPage() {
         <div>
           <p className="eyebrow">Workforce · protected record</p>
           <h1>Employee Conversations</h1>
+          <SygilantRelatedWork workflow="coaching" />
           <p>Record employee discussions and training in one guided, permanent timeline—without opening the rest of the confidential HR file.</p>
         </div>
         <div className="employee-conversations-hero__rule">

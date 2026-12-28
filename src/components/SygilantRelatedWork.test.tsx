@@ -5,6 +5,11 @@ import { SygilantRelatedWork } from './SygilantRelatedWork'
 import { RelatedWorkPermissions } from './relatedWorkPermissions'
 
 const destinations = [
+  ['directory', '/my-actions', ['apps.sygshift.access','directory.view']],
+  ['directory', '/my-actions', ['apps.sygshift.access','directory.edit_basic']],
+  ['directory', '/my-actions', ['apps.sygshift.access','availability.manage']],
+  ['coaching', '/my-actions', ['apps.sygshift.access','hr.conversations.view']],
+  ['internal', '/my-actions', ['apps.sygshift.access','clients.view','clients.communications.view']],
   ['licenses', '/my-actions', ['apps.sygshift.access', 'actions.self.view']],
   ['reviews', '/my-actions', ['apps.sygshift.access', 'licensing.view']],
   ['leave', '/my-actions', ['apps.sygshift.access', 'actions.self.view']],

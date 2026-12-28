@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { type FormEvent, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -465,6 +466,7 @@ export function PeoplePage() {
         <div>
           <p className="eyebrow">Workforce</p>
           <h1>Directory</h1>
+          <SygilantRelatedWork workflow="directory" />
           <p className="page-summary">
             One dependable record for identity, login name, employment status, contact details,
             and scheduling availability.
