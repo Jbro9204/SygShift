@@ -522,6 +522,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     dataMocks.getPatrolWorkspace.mockResolvedValue(fixture)
     renderOperations('/patrol/my-patrol', fixture)
     await user.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    await user.selectOptions(screen.getByLabelText('Outcome'), 'secure')
     fireEvent.change(screen.getByRole('textbox'), { target: { value: note } })
     await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, files)
     await user.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
@@ -540,6 +541,57 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     return {fixture,active,duty}
   }
   afterEach(() => { vi.unstubAllGlobals() })
+  it.each([
+    ['Complete hit', 'required', 'incident'],
+    ['Complete makeup', 'makeup', 'unable_to_access'],
+    ['Record extra hit', 'extra', 'attention_needed'],
+  ] as const)('requires an explicit outcome for %s before a draft, upload or submission', async (button, classification, choice) => {
+    const { fixture, active } = patrolFixture()
+    const stop = active.obligations[0]
+    stop.locationConfigured = false
+    active.makeupObligations.push({ ...stop, id: crypto.randomUUID(), status: 'assigned', assignmentId: active.id,
+      makeupAssignmentId: crypto.randomUUID(), reason: 'Review the limited access area', originalEmployeeName: 'Sample Guard',
+      originalServiceDate: '09/07/2026' })
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    const outcome = screen.getByRole('combobox', { name: 'Outcome' })
+    expect(outcome).toBeRequired()
+    expect(outcome).toHaveValue('')
+    if (classification === 'extra') fireEvent.change(screen.getByLabelText(/Reason for extra hit/), { target: { value: 'Requested by Dispatch' } })
+    fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: 'Found restricted access at the south entrance.' } })
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('gate')] } })
+    const submit = screen.getByRole('button', { name: 'Submit patrol hit' })
+    fireEvent.click(submit)
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose the outcome for this checkpoint')
+    expect(outcome).toHaveFocus()
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+    expect(dataMocks.uploadPatrolEvidence).not.toHaveBeenCalled()
+    expect(screen.getByText('603.jpg')).toBeVisible()
+    fireEvent.change(outcome, { target: { value: choice } })
+    fireEvent.click(submit)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(1)
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => input)).toEqual([
+      expect.objectContaining({ classification, outcome: choice, submit: false }),
+      expect.objectContaining({ classification, outcome: choice, submit: true, hitId }),
+    ])
+  })
+  it.each(['secure', 'unable_to_access', null] as const)('reopens the exact draft outcome without filling a missing choice (%s)', async outcome => {
+    const { fixture, active } = patrolFixture()
+    const stop = active.obligations[0]
+    stop.locationConfigured = false
+    active.hits.push({ id: hitId, classification: 'required', evidence: [], extraReason: null, locationLabel: stop.locationLabel,
+      locationStatus: 'not_configured', note, obligationId: stop.id, outcome, status: 'draft', stopId: stop.stopId, submittedAt: null })
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    expect(screen.getByLabelText('Outcome')).toHaveValue(outcome ?? '')
+    expect(screen.getByLabelText(/Patrol note/)).toHaveValue(note)
+    if (!outcome) {
+      fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+      expect(screen.getByLabelText('Outcome')).toHaveFocus()
+    }
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+  })
   it.each(['break_start','clock_out','sign_out','wrong_shift','other_device'])('drops checkpoint coordinates when duty changes: %s', async change => {
     const {fixture,duty}=patrolFixture()
     const sample=vi.fn()
@@ -574,6 +626,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     vi.stubGlobal('navigator',{geolocation:{getCurrentPosition:sample}})
     renderOperations('/patrol/my-patrol',fixture)
     fireEvent.click(await screen.findByRole('button',{name:'Complete hit'}))
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
     fireEvent.change(screen.getByRole('textbox'),{target:{value:note}})
     fireEvent.click(screen.getByRole('button',{name:'Verify location'}))
     expect(await screen.findByText(/approximate accuracy 15 m/)).toBeVisible()
@@ -600,6 +653,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     active.obligations[0].requireEvidence=true
     renderOperations('/patrol/my-patrol',fixture)
     fireEvent.click(await screen.findByRole('button',{name:'Record extra hit'}))
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
     const reason=screen.getByLabelText(/Reason for extra hit/)
     const finding=screen.getByLabelText(/Patrol note/)
     const submit=screen.getByRole('button',{name:'Submit patrol hit'})
@@ -632,6 +686,10 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     vi.stubGlobal('navigator',{geolocation:{getCurrentPosition:sample}})
     renderOperations('/patrol/my-patrol',fixture)
     fireEvent.click(await screen.findByRole('button',{name:'Record extra hit'}))
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
+    fireEvent.change(screen.getByLabelText('Patrol stop'), { target: { value: next.stopId } })
+    fireEvent.click(screen.getByRole('button',{name:'Keep this stop'}))
+    expect(screen.getByLabelText('Outcome')).toHaveValue('secure')
     fireEvent.change(screen.getByLabelText(/Reason for extra hit/),{target:{value:'Dispatch requested this check'}})
     fireEvent.change(screen.getByLabelText(/Patrol note/),{target:{value:note}})
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!,{target:{files:[photo('proof')]}})
@@ -646,6 +704,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     await act(async()=>sample.mock.calls[0][0]({coords:{latitude:1,longitude:2,accuracy:9},timestamp:Date.now()}))
     expect(screen.queryByText(/Single reading/)).toBeNull()
     expect(screen.queryByText('603.jpg')).toBeNull()
+    expect(screen.getByLabelText('Outcome')).toHaveValue('')
     expect(screen.getByLabelText(/Patrol note/)).toHaveValue('')
     expect(screen.getByLabelText(/Reason for extra hit/)).toHaveValue('')
     expect(screen.getByText('Add required evidence')).toBeVisible()

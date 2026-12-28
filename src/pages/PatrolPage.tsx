@@ -34,7 +34,7 @@ import {
 } from '../patrol/patrolMakeupQueue'
 
 type PatrolTab = 'overview' | 'my-patrol' | 'operations' | 'recovery' | 'routes'
-type Outcome = 'secure' | 'attention_needed' | 'incident' | 'unable_to_access' | 'other'
+type Outcome = SavePatrolHitInput['outcome']
 type PatrolOperationFilter = 'all' | PatrolOperationState
 
 const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -110,7 +110,7 @@ function HitDialog({ assignment, obligation, onClose }: {
     && hit.stopId === obligation.stopId && hit.obligationId === obligation.id
     && hit.classification === ('makeupAssignmentId' in obligation ? 'makeup' : 'required')) : undefined
   const verified = existingDraft?.evidence.filter((file) => file.status === 'stored') ?? []
-  const [outcome, setOutcome] = useState<Outcome>(existingDraft?.outcome ?? 'secure')
+  const [outcome, setOutcome] = useState<Outcome | ''>(existingDraft?.outcome ?? '')
   const [note, setNote] = useState(existingDraft?.note ?? '')
   const [extraReason, setExtraReason] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -140,11 +140,11 @@ function HitDialog({ assignment, obligation, onClose }: {
   }, [])
 
   const mutation = useMutation({
-    mutationFn: async (skipPending: boolean) => {
+    mutationFn: async ({ skipPending, choice }: { skipPending: boolean; choice: Outcome }) => {
       if (uncertainSubmit.current && draftHitId) {
         const fresh = await getPatrolWorkspace()
         const hit = fresh.assignments.find((item) => item.id === assignment.id)?.hits.find((item) => item.id === draftHitId)
-        if (!hit || (hit.status === 'submitted' && (hit.outcome !== outcome || hit.note !== note.trim()))) {
+        if (!hit || (hit.status === 'submitted' && (hit.outcome !== choice || hit.note !== note.trim()))) {
           throw new Error('The previous submission could not be confirmed. Contact Dispatch.')
         }
         if (hit.status === 'submitted') return
@@ -177,7 +177,7 @@ function HitDialog({ assignment, obligation, onClose }: {
         note: note.trim(),
         makeupAssignmentId: isMakeup ? obligation.makeupAssignmentId : null,
         obligationId: obligation?.id ?? null,
-        outcome,
+        outcome: choice,
         stopId,
         submit: false,
       }
@@ -221,6 +221,7 @@ function HitDialog({ assignment, obligation, onClose }: {
       setValidation(message)
       form.current?.querySelector<HTMLElement>('[name="' + field + '"]')?.focus()
     }
+    if (!outcome) return fail('outcome', 'Choose the outcome for this checkpoint before submitting.')
     if (isExtra && reasonCount < 12) return fail('extraReason','Explain the extra visit in at least 12 characters, excluding surrounding spaces.')
     if (noteCount < 20 || wordCount < 4) return fail('patrolNote','Describe your observations in at least 20 characters and four words, excluding surrounding spaces.')
     if (!draftHitId && !requestId.current && selectedObligation?.locationConfigured && ['checking','idle'].includes(gps.reading.status)) {
@@ -237,7 +238,7 @@ function HitDialog({ assignment, obligation, onClose }: {
     resume.current = false
     writing.current = true
     setPendingFile('')
-    mutation.mutate(skipPending)
+    mutation.mutate({ skipPending, choice: outcome })
   }
 
   const switchStop = (next: string) => {
@@ -247,7 +248,7 @@ function HitDialog({ assignment, obligation, onClose }: {
     observation.current = null
     setStopId(next)
     setSwitchTo('')
-    setOutcome('secure')
+    setOutcome('')
     setNote('')
     setExtraReason('')
     setFiles([])
@@ -266,16 +267,23 @@ function HitDialog({ assignment, obligation, onClose }: {
       {existingDraft ? <div className="patrol-form--wide" role="status">Draft restored. {verified.length} verified attachments. Keep the original file for any pending uploads.</div> : null}
       {isExtra && <label><span>Patrol stop</span><select disabled={!!draftHitId || mutation.isPending || !!requestId.current || !!switchTo}
         onChange={(event) => {
-          if (note || extraReason || outcome !== 'secure' || files.length || gps.reading.status !== 'idle') setSwitchTo(event.target.value)
+          if (note || extraReason || outcome || files.length || gps.reading.status !== 'idle') setSwitchTo(event.target.value)
           else switchStop(event.target.value)
         }} required value={stopId}>{Array.from(new Map(assignment.obligations.map((item) => [item.stopId,item])).values())
           .map((item) => <option key={item.stopId} value={item.stopId}>{item.locationLabel}</option>)}</select></label>}
       {switchTo && <div className="patrol-form--wide inline-alert" role="alert">
-        <p>Switch to {assignment.obligations.find(item => item.stopId === switchTo)?.locationLabel}? Unsaved notes, selected files and GPS for {selectedObligation?.locationLabel} will be cleared. They cannot move to another stop.</p>
+        <p>Switch to {assignment.obligations.find(item => item.stopId === switchTo)?.locationLabel}? The outcome, unsaved notes, selected files and GPS for {selectedObligation?.locationLabel} will be cleared. They cannot move to another stop.</p>
         <button type="button" className="secondary-button" onClick={() => setSwitchTo('')}>Keep this stop</button>
         <button type="button" className="secondary-button" onClick={() => switchStop(switchTo)}>Switch and clear entries</button>
       </div>}
-      <label><span>Outcome</span><select disabled={mutation.isPending} onChange={(event) => setOutcome(event.target.value as Outcome)} value={outcome}><option value="secure">Secure / no issue</option><option value="attention_needed">Attention needed</option><option value="incident">Incident</option><option value="unable_to_access">Unable to access</option><option value="other">Other</option></select></label>
+      <label><span>Outcome</span><select name="outcome" required disabled={mutation.isPending} onChange={(event) => setOutcome(event.target.value as Outcome | '')} value={outcome}>
+        <option value="">Choose an outcome</option>
+        <option value="secure">Secure / no issue</option>
+        <option value="attention_needed">Attention needed</option>
+        <option value="incident">Incident</option>
+        <option value="unable_to_access">Unable to access</option>
+        <option value="other">Other</option>
+      </select></label>
       {isExtra ? <label className="patrol-form--wide"><span>Reason for extra hit</span><input disabled={mutation.isPending} name="extraReason" minLength={12} onChange={(event) => setExtraReason(event.target.value)} placeholder="Why this additional hit was completed" required value={extraReason} /><small>{reasonCount} characters · minimum 12 after trimming</small></label> : null}
       <label className="patrol-form--wide"><span>Patrol note</span><textarea disabled={mutation.isPending} name="patrolNote" minLength={20} onChange={(event) => setNote(event.target.value)} placeholder="Describe what you observed and the action taken. At least 20 characters and four words." required rows={4} value={note} /><small>Meaningful notes are required for every hit. {noteCount} characters · {wordCount} {wordCount === 1 ? 'word' : 'words'} · minimum 20 characters and 4 words after trimming.</small></label>
 
