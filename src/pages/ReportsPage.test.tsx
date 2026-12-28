@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { operationalReportDefinitions } from '../reports/reportDefinitions'
@@ -44,6 +44,25 @@ beforeEach(() => {
 afterEach(() => { localStorage.removeItem(preference) })
 
 describe('protected report navigation and recovery', () => {
+  it('matches the fully authorized report catalog to the field acceptance workflows', async () => {
+    // Overview is /reports itself. The legacy /hr/reporting handoff is not a catalog card.
+    const operational = ['timekeepingExceptions', 'automaticClockOuts', 'manualTimeEntryAudit', 'timeAdjustmentRequests',
+      'attendanceCallOffs', 'scheduledVsActual', 'coverageUnfilled', 'overtimePayrollRisk']
+    const dedicated = ['licensingStatus', 'patrolActivity', 'scheduledOvertimeForecast', 'shortNoticeCallOuts',
+      'userAccountActivity', 'vacancyPatrolFinance']
+    expect(operationalReportDefinitions.map(({ key }) => key).sort()).toEqual([...operational].sort())
+    api.totals.mockResolvedValue(null)
+    const router = open('/reports', ['reports.view', 'time.reports.view', 'licensing.view', 'patrol.reports.view',
+      'hr.reporting.view', 'reports.account_activity.view', 'patrol.recovery.finance.view', 'clients.view', 'clients.activity.view'])
+    const catalog = await screen.findByRole('region', { name: 'Choose one report' })
+    expect(router.state.location.pathname).toBe('/reports')
+    const links = within(catalog).getAllByRole('link')
+    for (const link of links) expect(link).toHaveAccessibleName('Open report')
+    expect(links.map(link => link.getAttribute('href')?.split('?')[0]).sort()).toEqual([
+      ...[...operational, ...dedicated].map(key => `/reports/${key}`), '/clients',
+    ].sort())
+  })
+
   it.each([
     { grants: ['clients.activity.view'], allowed: false },
     { grants: ['reports.view', 'clients.view'], allowed: false },

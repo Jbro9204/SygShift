@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { resolveConfig } from 'vite'
 import {
+  bundledClockFixtures,
   startTimeClockFixtureServer,
   timeClockFixtureOffsetForPort,
   timeClockFixturePort,
@@ -48,6 +50,37 @@ test('derives the Time Clock fixture port from a bounded numeric offset', () => 
   assert.throws(() => timeClockFixturePort({ PLAYWRIGHT_PORT_OFFSET: '-1' }), /non-negative integer/)
   assert.throws(() => timeClockFixturePort({ PLAYWRIGHT_PORT_OFFSET: '70000' }), /valid TCP port range/)
   assert.throws(() => timeClockFixtureOffsetForPort(4185), /at or above 4186/)
+})
+
+test('serves all release pages from one isolated bundle without dev modules or Vite sockets', async () => {
+  let serve
+  await bundledClockFixtures(cwd).configureServer({
+    config: { configFile: join(cwd, 'tests', 'fixtures', 'clock-vite.config.ts') },
+    middlewares: { use(handler) { serve = handler } },
+  })
+  function request(url, mime) {
+    const headers = new Map()
+    let body
+    serve({ url }, {
+      setHeader: (name, value) => headers.set(name, value),
+      end: value => { body = value },
+    }, () => assert.fail('Fixture resource was not bundled: ' + url))
+    assert.equal(headers.get('Content-Type'), mime + '; charset=utf-8')
+    assert.equal(headers.get('Content-Security-Policy'), "connect-src 'self'")
+    assert.ok(body.length)
+    return body
+  }
+  for (const page of ['clock-ui', 'guard-shell', 'supervisor-timecard']) {
+    const html = request('/tests/fixtures/' + page + '.html?surface=workspace&scenario=distant', 'text/html')
+    const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/gu)].map(match => match[1])
+    assert.ok(assets.some(url => url.endsWith('.js')))
+    assert.ok(assets.some(url => url.endsWith('.css')))
+    for (const url of assets) {
+      assert.match(url, /^\/assets\/[^/]+\.(?:js|css)$/u)
+      const body = request(url, url.endsWith('.css') ? 'text/css' : 'text/javascript')
+      assert.doesNotMatch(body, /\/@vite\/client|\/src\/time\/TimeWorkspace\.tsx["']/u)
+    }
+  }
 })
 
 test('requires the exact marker before declaring the loopback fixture ready', async () => {
@@ -104,7 +137,12 @@ test('starts one loopback-only Time Clock fixture with an isolated Vite cache an
   assert.equal(calls[0].serverOptions.configFile, join(cwd, 'tests', 'fixtures', 'clock-vite.config.ts'))
   assert.equal(calls[0].serverOptions.cacheDir, join(runtimeDirectory, 'vite-cache'))
   assert.equal(Object.hasOwn(calls[0].serverOptions, 'optimizeDeps'), false)
-  assert.deepEqual(calls[0].serverOptions.server, { host: '127.0.0.1', hmr: false, port: 0, strictPort: true })
+  assert.deepEqual(calls[0].serverOptions.server, {
+    host: '127.0.0.1', hmr: false, ws: false, port: 0, strictPort: true,
+  })
+  const resolved = await resolveConfig(calls[0].serverOptions, 'serve')
+  assert.equal(resolved.server.watch, null)
+  assert.equal(resolved.server.ws, false)
   assert.deepEqual(calls.slice(1, 6), [
     'listen',
     { warmup: '/tests/fixtures/clock-ui.tsx' },

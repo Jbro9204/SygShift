@@ -1,7 +1,7 @@
 import { request } from 'node:http'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { createServer as createViteServer } from 'vite'
+import { build, createServer as createViteServer } from 'vite'
 
 const basePort = 4186
 const fixturePath = '/tests/fixtures/clock-ui.html'
@@ -15,6 +15,52 @@ const defaultIdleTimeoutMs = 30_000
 const defaultReadinessTimeoutMs = 20_000
 const defaultCloseTimeoutMs = 10_000
 const maximumProbeBodyBytes = 128 * 1024
+
+// A fresh Chromium context per case used to fetch hundreds of dev modules
+// (including a Vite socket). Under load a single ERR_NO_BUFFER_SPACE left an
+// empty root. Serve this run's exact fixture graph in memory instead, without
+// retries, shared browser storage, production credentials or a second server.
+export function bundledClockFixtures(cwd) {
+  const entries = ['clock-ui', 'guard-shell', 'supervisor-timecard'].map(name => `tests/fixtures/${name}.html`)
+  return {
+    name: 'bundled-clock-fixtures',
+    async configureServer(server) {
+      const { output } = await build({
+        root: cwd,
+        configFile: server.config.configFile,
+        cacheDir: server.config.cacheDir,
+        mode: 'development',
+        envDir: false,
+        publicDir: false,
+        logLevel: 'error',
+        define: { 'process.env.NODE_ENV': '"development"' },
+        build: {
+          write: false,
+          minify: false,
+          rolldownOptions: { input: entries.map(path => join(cwd, path)) },
+        },
+      })
+      const modules = output.flatMap(file => file.type === 'chunk' ? file.moduleIds : [])
+      if (!modules.some(id => id.endsWith('/tests/fixtures/clock-data.ts'))
+        || modules.some(id => id.endsWith('/src/lib/supabase.ts'))) {
+        throw new Error('Time Clock bundle must use only the isolated synthetic transport.')
+      }
+      const files = new Map(output.map(file => ['/' + file.fileName, file]))
+      if (!entries.every(path => files.has('/' + path))) throw new Error('Time Clock bundle is missing a fixture page.')
+      server.middlewares.use((request, response, next) => {
+        const file = files.get(request.url?.split('?')[0])
+        if (!file) return next()
+        const type = file.type === 'chunk' ? 'text/javascript; charset=utf-8'
+          : file.fileName.endsWith('.css') ? 'text/css; charset=utf-8'
+            : file.fileName.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream'
+        response.setHeader('Content-Type', type)
+        response.setHeader('Cache-Control', 'no-store')
+        response.setHeader('Content-Security-Policy', "connect-src 'self'")
+        response.end(file.type === 'chunk' ? file.code : file.source)
+      })
+    },
+  }
+}
 
 function positiveDuration(value, label) {
   if (!Number.isFinite(value) || value <= 0) throw new Error(`${label} must be positive.`)
@@ -251,10 +297,13 @@ export async function startTimeClockFixtureServer(options = {}) {
         cacheDir: join(runtimeDirectory, 'vite-cache'),
         clearScreen: false,
         configFile: join(cwd, 'tests', 'fixtures', 'clock-vite.config.ts'),
+        plugins: [bundledClockFixtures(cwd)],
         logLevel: 'error',
         server: {
           host: '127.0.0.1',
           hmr: false,
+          // No development socket between isolated browser contexts.
+          ws: false,
           // Let the operating system choose an unused loopback socket. The
           // browser child receives the exact derived offset only after Vite
           // confirms the port it actually bound.

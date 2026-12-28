@@ -24,6 +24,10 @@ A valid checkpoint photo could fail at authorization before transfer and the Gua
 
 ## Verification and recovery
 
+The full local suite passed 3,429 unit tests with one skip after adding a rendered check of all authorized Report library links. The eight operational and six dedicated reports and the linked Client Portfolio are checked separately from the overview and legacy HR handoff.
+
+A clean candidate reached 121/122 browser results before Chromium could not load TimeWorkspace from loopback (ERR_NO_BUFFER_SPACE). The isolated release server now bundles the three fixture pages in memory and refuses a real data client. Repeated the failed case 20 times successfully. A first full rerun passed in Chromium but the parent did not exit; do not count that attempt as a successful release gate. Disabled unnecessary development socket and filesystem watching for the test server. Release checks and timeouts remain in place. Final clean install and independent field review still required.
+
 Final local pnpm release:verify passed after the catalog, filters and HR reporting handoff changes: 3,373 unit tests passed (one skipped), 90 isolated Scheduler and 122 Time Clock browser checks passed. This includes the two narrow-phone personal-hours cases on both desktop and mobile Chromium. PostgreSQL and release checks, TypeScript, lint, final build and static asset contract passed. This is not a hosted or clean paired candidate. Do not apply SQL or promote this working tree.
 
 Report hub: require effective destination access before showing the Client Portfolio and Payroll links. Keep the legacy HR Reporting handoff specific to /hr/reporting, without forwarding old identifiers, queries or fragments. Both ends retain their own authorization. Check missed versus completed visits, time zones, mixed roles, late filters and totals. The 110 checks across 20 report suites, 54 related catalog and client checks, and 37 related HR handoff and access checks overlap. These are not field sign-offs. The paired scorecard includes 51 SygShift reporting rows across three device classes.
