@@ -7,6 +7,7 @@ import { downloadXlsxWorkbook } from '../lib/xlsxWorkbook'
 import { accountabilityDisplayState, accountabilityTypeLabels, summarizeAccountability } from '../time/accountability'
 import { formatUsDateKey } from '../time/timeRules'
 import { attendanceCsv, attendanceWorkbook, filterAttendanceReport } from './attendanceReport'
+import { checkedReportRange, validReportRange } from './reportCriteria'
 
 export function AttendanceReportWorkspace({ from, through, onRangeChange, canExport }: { from: string; through: string; onRangeChange: (from: string, through: string) => void; canExport: boolean }) {
   const [search, setSearch] = useRecoveredSearch('AttendanceReportWorkspace')
@@ -14,14 +15,19 @@ export function AttendanceReportWorkspace({ from, through, onRangeChange, canExp
   const [state, setState] = useState('')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
-  const valid = Boolean(from && through && through >= from && (Date.parse(through) - Date.parse(from)) / 86400000 <= 45)
-  const query = useQuery({ queryKey: ['attendance-report', from, through], queryFn: () => getAttendanceReport({ fromDate: from, throughDate: through }), enabled: valid })
+  const valid = validReportRange(from, through, 46)
+  const query = useQuery({
+    queryKey: ['attendance-report', from, through],
+    queryFn: async () => checkedReportRange(await getAttendanceReport({ fromDate: from, throughDate: through }), from, through),
+    enabled: valid,
+  })
   const events = filterAttendanceReport(query.data?.events ?? [], search, type, state)
   const summary = summarizeAccountability(events)
   const pages = Math.max(1, Math.ceil(events.length / pageSize))
   const activePage = Math.min(page, pages)
   const exportMutation = useMutation({ mutationFn: async (format: 'xlsx' | 'csv') => {
-    const report = await getAttendanceReport({ fromDate: from, throughDate: through, export: true })
+    if (!canExport || !valid || !query.isSuccess || query.isFetching) throw new Error('Wait for the current attendance results before exporting.')
+    const report = checkedReportRange(await getAttendanceReport({ fromDate: from, throughDate: through, export: true }), from, through)
     const exportEvents = filterAttendanceReport(report.events, search, type, state)
     const filters = `Search: ${search || 'All'}; Type: ${type || 'All'}; Review: ${state || 'All'}`
     const fileName = `Attendance_${from}_through_${through}`
@@ -50,7 +56,7 @@ export function AttendanceReportWorkspace({ from, through, onRangeChange, canExp
       {!valid ? <p role="alert">Choose a date range of up to 46 days.</p> : null}
     </section>
     <section className="operations-panel reports-results attendance-report-results" aria-busy={query.isFetching}>
-      <div className="reports-section-heading"><div><h2>{valid && query.isSuccess ? `${events.length} documented occurrences` : 'Attendance results'}</h2><p>Recorded absences include call-offs, sick calls, and no-call/no-shows. Totals count occurrences, not absent days or discipline points.</p></div><Link className="secondary-button" to="/time/accountability">Open Accountability Tracker</Link></div>
+      <div className="reports-section-heading"><div><h2>{valid && query.isSuccess ? `${events.length} documented occurrence${events.length === 1 ? '' : 's'}` : 'Attendance results'}</h2><p>Recorded absences include call-offs, sick calls, and no-call/no-shows. Totals count occurrences, not absent days or discipline points.</p></div><Link className="secondary-button" to="/time/accountability">Open Accountability Tracker</Link></div>
       {valid && query.isPending ? <p role="status">Loading attendance records…</p> : null}
       {query.isError ? <p role="alert">{query.error.message}</p> : null}
       {valid && query.isSuccess ? <>

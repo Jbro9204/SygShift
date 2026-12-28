@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { type FormEvent, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format } from 'date-fns'
@@ -20,7 +21,7 @@ import {
   UserRound,
   XCircle,
 } from 'lucide-react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
@@ -322,8 +323,8 @@ export function EmployeeConversationsPage() {
 
           <section className="employee-conversations-notice">
             <ShieldCheck aria-hidden="true" />
-            <div><strong>Internal supervisory record</strong><p>This does not create discipline, attendance points, payroll changes, or an employee acknowledgment. Use the formal Corrective Action workflow when HR review and employee delivery are required.</p></div>
-            <Link to={`/hr/cases-compliance?employeeId=${encodeURIComponent(workspaceQuery.data.selectedEmployee.id)}`}>Open formal HR workflow<ChevronRight aria-hidden="true" /></Link>
+            <div><strong>Internal supervisory record</strong><p>This does not create discipline, attendance points, payroll changes, or an employee acknowledgment. For a formal review, contact HR or open Cases in Sygilant if authorized. Choose the employee again there. No notes are copied.</p></div>
+            <SygilantRelatedWork workflow="cases" />
           </section>
 
           <section className="employee-conversations-worklist panel">

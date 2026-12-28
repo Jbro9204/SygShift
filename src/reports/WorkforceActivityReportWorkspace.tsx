@@ -30,6 +30,7 @@ import { personalDisplayTimeZone } from '../lib/usTimeZones'
 import { formatUsDateKey } from '../time/timeRules'
 import { downloadWorkforceActivityPdf, downloadWorkforceActivityXlsx } from './workforceActivityExport'
 import { workforceActivityOutcomeValues } from './workforceActivityTypes'
+import { validReportDate as validDateKey, validReportRange } from './reportCriteria'
 
 const pageSizes = [10, 25, 50] as const
 const emptyEmployeeOptions: WorkforceActivityEmployeeOption[] = []
@@ -56,10 +57,6 @@ function addDays(dateKey: string, days: number): string {
   if (Number.isNaN(date.valueOf())) return dateKeyInTimeZone(new Date(), OPERATIONAL_TIME_ZONE)
   date.setUTCDate(date.getUTCDate() + days)
   return date.toISOString().slice(0, 10)
-}
-
-function validDateKey(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`))
 }
 
 function duration(minutes: number | null): string {
@@ -183,6 +180,7 @@ export function WorkforceActivityReportWorkspace({
   const rangeThrough = validDateKey(through) && through >= rangeFrom ? through : rangeFrom
   const reportFrom = dateScope === 'day' ? day : rangeFrom
   const reportThrough = dateScope === 'day' ? day : rangeThrough
+  const valid = validReportRange(reportFrom, reportThrough)
   const locationFilter = locationRequest(location)
 
   const employeeOptionsQuery = useQuery({
@@ -192,6 +190,7 @@ export function WorkforceActivityReportWorkspace({
   })
 
   const query = useQuery({
+    enabled: valid,
     queryKey: ['workforce-activity-report', reportFrom, reportThrough, view, groupBy, employeeId, location, outcome, deferredSearch, page, pageSize],
     queryFn: () => getWorkforceActivityReportPage({
       fromDate: reportFrom,
@@ -214,14 +213,15 @@ export function WorkforceActivityReportWorkspace({
       ?? query.data?.filterOptions.employees.find((option) => option.id === employeeId)
   }, [employeeId, employeeOptions, query.data?.filterOptions.employees])
 
+  const current = valid && query.isSuccess && search.trim() === deferredSearch ? query.data : undefined
   const groupedRows = useMemo(() => {
     const groups = new Map<string, WorkforceActivityRow[]>()
-    for (const row of query.data?.rows ?? []) {
+    for (const row of current?.rows ?? []) {
       const label = groupLabel(groupBy, row)
       groups.set(label, [...(groups.get(label) ?? []), row])
     }
     return [...groups.entries()]
-  }, [groupBy, query.data?.rows])
+  }, [groupBy, current?.rows])
 
   const selectedLocationLabel = useMemo(() => {
     if (!location || !query.data) return ''
@@ -273,12 +273,14 @@ export function WorkforceActivityReportWorkspace({
     resetPage()
   }
 
-  const summary = query.data?.summary
+  const summary = current?.summary
   const hasFilters = Boolean(employeeId || location || outcome || search)
-  const totalPages = query.data?.totalPages ?? 0
+  const totalPages = current?.totalPages ?? 0
   const activeTab = viewTabs.find((tab) => tab.value === view) ?? viewTabs[0]
+  const canDownload = canExport && !query.isFetching && !!current?.totalCount
   const exportMutation = useMutation({
     mutationFn: async (format: 'xlsx' | 'pdf') => {
+      if (!canDownload) throw new Error('Wait for the current workforce results before exporting.')
       const report = await exportWorkforceActivityReport({
         fromDate: reportFrom,
         throughDate: reportThrough,
@@ -383,15 +385,16 @@ export function WorkforceActivityReportWorkspace({
 
     <section className="operations-panel reports-results workforce-activity-results" aria-busy={query.isFetching}>
       <div className="reports-section-heading workforce-activity-results-heading">
-        <div><p className="eyebrow">{dateScope === 'day' ? formatUsDateKey(day) : `${formatUsDateKey(reportFrom)} – ${formatUsDateKey(reportThrough)}`}</p><h2>{query.data ? `${query.data.totalCount} ${query.data.totalCount === 1 ? 'record' : 'records'}` : 'Workforce activity'}</h2><p>Times use each row’s recorded time zone. Salary confirmations never create worked hours.</p></div>
-        <div className="workforce-activity-export-actions" aria-label="Workforce activity exports"><button className="primary-action" disabled={!canExport || exportMutation.isPending || !query.data?.totalCount} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending && exportMutation.variables === 'xlsx' ? 'Preparing Excel…' : 'Export Excel'}</button><button className="secondary-button" disabled={!canExport || exportMutation.isPending || !query.data?.totalCount} onClick={() => exportMutation.mutate('pdf')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending && exportMutation.variables === 'pdf' ? 'Preparing PDF…' : 'Export PDF'}</button></div>
+        <div><p className="eyebrow">{dateScope === 'day' ? formatUsDateKey(day) : `${formatUsDateKey(reportFrom)} – ${formatUsDateKey(reportThrough)}`}</p><h2>{current ? `${current.totalCount} ${current.totalCount === 1 ? 'record' : 'records'}` : 'Workforce activity'}</h2><p>Times use each row’s recorded time zone. Salary confirmations never create worked hours.</p></div>
+        <div className="workforce-activity-export-actions" aria-label="Workforce activity exports"><button className="primary-action" disabled={!canDownload || exportMutation.isPending} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending && exportMutation.variables === 'xlsx' ? 'Preparing Excel…' : 'Export Excel'}</button><button className="secondary-button" disabled={!canDownload || exportMutation.isPending} onClick={() => exportMutation.mutate('pdf')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending && exportMutation.variables === 'pdf' ? 'Preparing PDF…' : 'Export PDF'}</button></div>
       </div>
       {!canExport ? <p className="reports-export-note">Report export permission is required to download protected workforce records.</p> : null}
       {exportMutation.isError ? <p className="reports-export-note reports-export-note--error" role="alert">{exportMutation.error.message}</p> : null}
       {exportNotice ? <p className="reports-export-note" role="status">{exportNotice}</p> : null}
-      {query.isPending ? <div className="report-empty" role="status">Loading workforce activity…</div> : null}
+      {!valid ? <p role="alert">Choose a valid date range of 366 days or fewer.</p> : null}
+      {valid && (query.isPending || search.trim() !== deferredSearch) ? <div className="report-empty" role="status">Loading workforce activity…</div> : null}
       {query.isError ? <DataStatePanel icon={AlertTriangle} title="Workforce activity is unavailable" tone="error"><p>{query.error.message}</p><button className="secondary-button" onClick={() => void query.refetch()} type="button"><RefreshCw aria-hidden="true" size={17} />Retry</button></DataStatePanel> : null}
-      {query.isSuccess && query.data.rows.length === 0 ? <div className="report-empty"><strong>{selectedEmployee ? `No workforce activity was found for ${selectedEmployee.label}.` : 'No workforce activity matches this view.'}</strong><span>{selectedEmployee ? view === 'worked' ? `No recorded or confirmed work was found for ${selectedEmployee.label} on this ${dateScope === 'day' ? 'day' : 'date range'}. Open Schedule Comparison to review planned coverage.` : `No scheduled or worked records were found for ${selectedEmployee.label} on this ${dateScope === 'day' ? 'day' : 'date range'}.` : hasFilters ? `Clear a filter or choose another ${dateScope === 'day' ? 'operational day' : 'date range'}.` : view === 'worked' ? `No recorded or confirmed work was found for this ${dateScope === 'day' ? 'day' : 'range'}. Open Schedule Comparison to review planned coverage.` : `No scheduled or worked records were found for this ${dateScope === 'day' ? 'day' : 'range'}.`}</span></div> : null}
+      {current && current.rows.length === 0 ? <div className="report-empty"><strong>{selectedEmployee ? `No workforce activity was found for ${selectedEmployee.label}.` : 'No workforce activity matches this view.'}</strong><span>{selectedEmployee ? view === 'worked' ? `No recorded or confirmed work was found for ${selectedEmployee.label} on this ${dateScope === 'day' ? 'day' : 'date range'}. Open Schedule Comparison to review planned coverage.` : `No scheduled or worked records were found for ${selectedEmployee.label} on this ${dateScope === 'day' ? 'day' : 'date range'}.` : hasFilters ? `Clear a filter or choose another ${dateScope === 'day' ? 'operational day' : 'date range'}.` : view === 'worked' ? `No recorded or confirmed work was found for this ${dateScope === 'day' ? 'day' : 'range'}. Open Schedule Comparison to review planned coverage.` : `No scheduled or worked records were found for this ${dateScope === 'day' ? 'day' : 'range'}.`}</span></div> : null}
       {groupedRows.length ? <div className="workforce-activity-groups">{groupedRows.map(([label, rows]) => <section className="workforce-activity-group" key={label} aria-label={label}>
         <div className="workforce-activity-group__heading"><div><MapPin aria-hidden="true" size={18} /><h3>{label}</h3></div><span>{rows.length} {rows.length === 1 ? 'record' : 'records'} on this page</span></div>
         <div className="workforce-activity-list">{rows.map((row) => <article className={`workforce-activity-row workforce-activity-row--${row.outcome}`} key={row.id}>
@@ -402,13 +405,13 @@ export function WorkforceActivityReportWorkspace({
           <div className="workforce-activity-row__action"><small>{row.timeZone}</small><button className="secondary-button" onClick={() => setSelected(row)} type="button">View details</button></div>
         </article>)}</div>
       </section>)}</div> : null}
-      {query.data && query.data.totalCount > 0 ? <nav className="reports-pagination workforce-activity-pagination" aria-label="Workforce activity pages">
+      {current && current.totalCount > 0 ? <nav className="reports-pagination workforce-activity-pagination" aria-label="Workforce activity pages">
         <label><span>Rows</span><select onChange={(event) => { setPageSize(Number(event.target.value) as (typeof pageSizes)[number]); resetPage() }} value={pageSize}>{pageSizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
-        <span>Page {query.data.page} of {Math.max(1, totalPages)}</span>
+        <span>Page {current.page} of {Math.max(1, totalPages)}</span>
         <button className="secondary-button" disabled={page <= 1 || query.isFetching} onClick={() => setPage((current) => Math.max(1, current - 1))} type="button">Previous</button>
         <button className="secondary-button" disabled={page >= totalPages || query.isFetching} onClick={() => setPage((current) => current + 1)} type="button">Next</button>
       </nav> : null}
     </section>
-    {selected ? <WorkforceActivityDetail onClose={() => setSelected(null)} row={selected} /> : null}
+    {selected && current?.rows.includes(selected) ? <WorkforceActivityDetail onClose={() => setSelected(null)} row={selected} /> : null}
   </div>
 }

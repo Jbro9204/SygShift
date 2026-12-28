@@ -26,6 +26,7 @@ import {
 } from '../components/EarlyClockInWarningDialog'
 import { TimeOffRequestModal } from '../components/TimeOffRequestModal'
 import { getActiveAnnouncementBanners, isCurrentBanner } from '../data/announcements'
+import { useAlertClock } from '../lib/useAlertClock'
 import { getMaintenanceStatus } from '../data/maintenance'
 import { getSessionContext, type SessionContext } from '../data/auth'
 import { getOpenOpportunities, opportunityLocation, opportunityTitle } from '../data/opportunities'
@@ -202,15 +203,18 @@ export function OverviewPage() {
   const announcementsQuery = useQuery({
     enabled: isSupabaseConfigured && sessionQuery.isSuccess,
     queryFn: getActiveAnnouncementBanners,
-    queryKey: ['active-announcement-banners', 'home'],
+    queryKey: ['active-announcement-banners', 'home', session?.employeeId, session?.accessGeneration],
     refetchInterval: 60_000,
     retry: false,
   })
   // Subscribe to the shell's existing clock without starting another polling loop.
   const shellClock = useQuery({ queryKey: ['maintenance-status'], queryFn: getMaintenanceStatus, enabled: false })
+  const bannerNow = useAlertClock((announcementsQuery.data ?? []).flatMap(item => [item.startsAt, item.expiresAt]),
+    shellClock.data?.serverTime ?? timekeepingQuery.data?.serverTimestamp,
+    shellClock.data?.serverTime ? shellClock.dataUpdatedAt : timekeepingQuery.dataUpdatedAt)
   const currentAnnouncements = (announcementsQuery.data ?? [])
     .filter((item) => item.tone !== 'urgent')
-    .filter(item => isCurrentBanner(item, shellClock.data?.serverTime ?? timekeepingQuery.data?.serverTimestamp))
+    .filter(item => isCurrentBanner(item, bannerNow))
   const scheduleQuery = useQuery({
     enabled: isSupabaseConfigured && sessionQuery.isSuccess && operationsHome && scheduleAllowed,
     queryFn: () => getWeeklySchedule(currentWeek),

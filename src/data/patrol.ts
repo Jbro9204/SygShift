@@ -1,7 +1,9 @@
+import { sha256 } from '@noble/hashes/sha2.js'
 import { Upload } from 'tus-js-client'
 import { z } from 'zod'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
 import { getSupabaseClient } from '../lib/supabase'
+import { evidenceFileIssue } from '../patrol/checkpointPolicy'
 
 const requirementSchema = z.object({
   dayOfWeek: z.number().int().min(0).max(6), id: z.string().uuid(), label: z.string(),
@@ -311,7 +313,7 @@ export async function savePatrolRoute(route: PatrolRouteInput): Promise<string> 
     throw new PatrolRouteSaveError('Refresh the route editor before saving. A verified route version and save request are required.', 'rejected')
   }
   try {
-    const { data, error } = await getSupabaseClient().rpc('save_patrol_route', { target_route: route })
+    const { data, error } = await getSupabaseClient().rpc('save_patrol_route', { target_route: route.id === null ? { ...route, autoCode: true } : route })
     if (error) {
       if (error.code === 'PT409') throw new PatrolRouteSaveError('This route changed or this save request no longer matches. Load the latest route and review it before saving again.', 'conflict')
       if (['22023', '42501', '23505', '23514'].includes(error.code ?? '')) {
@@ -413,8 +415,12 @@ function videoDuration(file: File): Promise<number | null> {
     const url = URL.createObjectURL(file)
     video.preload = 'metadata'
     video.onloadedmetadata = () => {
-      const duration = Number.isFinite(video.duration) ? Math.ceil(video.duration) : null
+      const duration = Math.ceil(video.duration)
       URL.revokeObjectURL(url)
+      if (!Number.isInteger(duration) || duration < 1 || duration > 3600) {
+        reject(new Error('Choose a video between 1 second and 60 minutes.'))
+        return
+      }
       resolve(duration)
     }
     video.onerror = () => { URL.revokeObjectURL(url); reject(new Error('The selected video duration could not be verified.')) }
@@ -422,37 +428,83 @@ function videoDuration(file: File): Promise<number | null> {
   })
 }
 
+// A reselected video has a new File identity. Read every byte like Sygilant,
+// without buffering a 500 MiB file or retaining a device-local identifier.
+async function checkpointVideoChecksum(file: File, onProgress: (percentage: number) => void) {
+  const hash = sha256.create()
+  const chunk = 1024 * 1024
+  for (let start = 0; start < file.size; start += chunk) {
+    const end = Math.min(start + chunk, file.size)
+    const bytes = await file.slice(start, end).arrayBuffer()
+    if (bytes.byteLength !== end - start) throw new Error('The complete video could not be read. Reselect the original file.')
+    hash.update(new Uint8Array(bytes))
+    onProgress(Math.round(end / file.size * 15))
+  }
+  return Array.from(hash.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+// Both checkpoint apps use a UUIDv8 scoped to the hit and the exact file bytes.
+// The server separately verifies the actor, assigned stop and immutable metadata.
+async function checkpointUploadKey(hitId: string, checksum: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`patrol:${hitId}:${checksum}`)))
+  const hex = Array.from(bytes.slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`
+}
+
+const storedEvidence = z.object({ evidenceId: z.string().uuid(), status: z.literal('stored') })
+
 export async function uploadPatrolEvidence(hitId: string, file: File, onProgress: (percentage: number) => void): Promise<void> {
+  const issue = evidenceFileIssue(file)
+  if (issue) throw new Error(issue)
   const durationSeconds = await videoDuration(file)
   const mediaKind = file.type.startsWith('video/') ? 'video' : 'photo'
+  const idempotencyKey = mediaKind === 'photo'
+    ? await checkpointUploadKey(hitId, Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())), (byte) => byte.toString(16).padStart(2, '0')).join(''))
+    : await checkpointUploadKey(hitId, await checkpointVideoChecksum(file, onProgress))
   const headers = await apiHeaders()
   headers.set('content-type', 'application/json')
   const authorization = await fetch(`/api/v1/patrol/hits/${hitId}/evidence/upload-url`, {
-    body: JSON.stringify({ byteSize: file.size, durationSeconds, filename: file.name, idempotencyKey: crypto.randomUUID(), mediaKind, mimeType: file.type }),
+    body: JSON.stringify({ byteSize: file.size, durationSeconds, filename: file.name, idempotencyKey, mediaKind, mimeType: file.type }),
     headers, method: 'POST',
   })
   if (!authorization.ok) throw await readApiError(authorization, 'The evidence upload could not be authorized.')
+  const authorized = await authorization.json()
+  if (storedEvidence.safeParse(authorized).success) return onProgress(100)
   const target = z.object({
+    replay: z.boolean().default(false),
     bucket: z.string(), evidenceId: z.string().uuid(), objectKey: z.string(), resumableEndpoint: z.string().url(), signedUploadToken: z.string().min(1),
-  }).parse(await authorization.json())
+  }).parse(authorized)
+
+  async function verify(reconciling: boolean) {
+    const completeHeaders = await apiHeaders()
+    completeHeaders.set('content-type', 'application/json')
+    const completed = await fetch(`/api/v1/patrol/evidence/${target.evidenceId}/complete`, {
+      body: JSON.stringify({ bucket: target.bucket, objectKey: target.objectKey }), headers: completeHeaders, method: 'POST',
+    })
+    if (reconciling && completed.status === 409 && (await completed.clone().json()).error === 'patrol_evidence_not_stored') return false
+    if (!completed.ok) throw await readApiError(completed, 'The uploaded evidence could not be finalized.')
+    const receipt = storedEvidence.safeParse(await completed.json())
+    if (!receipt.success || receipt.data.evidenceId !== target.evidenceId) throw new Error('The evidence receipt did not match. Contact Dispatch.')
+    return true
+  }
+  if (target.replay && await verify(true)) return onProgress(100)
 
   await new Promise<void>((resolve, reject) => {
     const upload = new Upload(file, {
       chunkSize: 6 * 1024 * 1024, endpoint: target.resumableEndpoint, headers: { 'x-signature': target.signedUploadToken },
       metadata: { bucketName: target.bucket, cacheControl: '3600', contentType: file.type, filename: file.name, objectName: target.objectKey },
-      onError: (error) => reject(new Error(error.message || 'The resumable upload failed.')),
-      onProgress: (uploaded, total) => onProgress(total > 0 ? Math.round((uploaded / total) * 100) : 0),
+      fingerprint: async () => `patrol:${hitId}:${target.evidenceId}:${idempotencyKey}`,
+      onError: () => reject(new Error('Evidence transfer was interrupted. Retry to check the existing upload.')),
+      onProgress: (uploaded, total) => {
+        const prepared = mediaKind === 'video' ? 15 : 0
+        onProgress(prepared + (total > 0 ? Math.round((uploaded / total) * (95 - prepared)) : 0))
+      },
       onSuccess: () => resolve(), removeFingerprintOnSuccess: true, retryDelays: [0, 3000, 5000, 10000, 20000], uploadDataDuringCreation: true,
     })
     void upload.findPreviousUploads().then((previous) => { if (previous[0]) upload.resumeFromPreviousUpload(previous[0]); upload.start() }).catch(reject)
   })
 
-  const completeHeaders = await apiHeaders()
-  completeHeaders.set('content-type', 'application/json')
-  const completed = await fetch(`/api/v1/patrol/evidence/${target.evidenceId}/complete`, {
-    body: JSON.stringify({ bucket: target.bucket, objectKey: target.objectKey }), headers: completeHeaders, method: 'POST',
-  })
-  if (!completed.ok) throw await readApiError(completed, 'The uploaded evidence could not be finalized.')
+  await verify(false)
   onProgress(100)
 }
 

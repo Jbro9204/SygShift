@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -1468,6 +1469,7 @@ function LicensingManagementCenter() {
           <h1>Licensing Center</h1>
           <p className="page-summary">
             Monitor licenses, credentials, renewals, missing documents, and shift eligibility from one controlled workspace.
+            <SygilantRelatedWork workflow="reviews" />
           </p>
         </div>
         <div className="licensing-intro__actions">

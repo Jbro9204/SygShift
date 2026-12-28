@@ -4,6 +4,8 @@ import { Download, FileText, Search, ShieldCheck, ShieldAlert } from 'lucide-rea
 import { Link } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
+import { formatUsDateKey } from '../time/timeRules'
+import { reportTimestamp as formatDateTime, validReportRange } from './reportCriteria'
 import {
   authorizeVacancyPatrolFinanceExport,
   getVacancyPatrolFinanceReport,
@@ -23,11 +25,6 @@ const pageSizes = [10, 25, 50] as const
 const reviewedDispositions = ['bill_separately', 'included_in_contract', 'non_billable', 'duplicate_suppressed'] as const
 type ReviewedDisposition = (typeof reviewedDispositions)[number]
 type BillingSelection = ReviewedDisposition | ''
-
-function formatDateTime(value: string | null, timeZone: string): string {
-  if (!value) return 'Not recorded'
-  return new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeStyle: 'short', timeZone }).format(new Date(value))
-}
 
 function locationLabel(row: VacancyPatrolFinanceRow): string {
   return [row.siteName, row.postName].filter(Boolean).join(' / ') || 'Location not linked'
@@ -100,7 +97,7 @@ function BillingReviewDialog({ onClose, row }: { onClose: () => void, row: Vacan
 function RecoveryDetailDialog({ onClose, onReview, row }: { onClose: () => void, onReview: () => void, row: VacancyPatrolFinanceRow }) {
   return <ModalDialog className="reports-detail-modal" description="Read-only linked evidence from Schedule, Patrol, and Finance." onClose={onClose} title={`${row.requestNumber} · ${row.clientName ?? row.siteName ?? 'Vacancy recovery'}`}>
     <div className="reports-detail-grid">
-      <div><span>Service date</span><strong>{row.serviceDate}</strong></div>
+      <div><span>Service date</span><strong>{formatUsDateKey(row.serviceDate)}</strong></div>
       <div><span>Original shift</span><strong>{formatDateTime(row.startsAt, row.timeZone)}–{formatDateTime(row.endsAt, row.timeZone)}</strong></div>
       <div><span>Original hours</span><strong>{row.originalShiftHours.toFixed(2)}</strong></div>
       <div><span>Client</span><strong>{row.clientName ?? 'Not linked'}</strong></div>
@@ -133,19 +130,25 @@ export function VacancyPatrolFinanceReportWorkspace({ from, onRangeChange, throu
   const [selected, setSelected] = useState<VacancyPatrolFinanceRow | null>(null)
   const [reviewing, setReviewing] = useState<VacancyPatrolFinanceRow | null>(null)
   const [downloaded, setDownloaded] = useState('')
-  const valid = Boolean(from && through && through >= from && (Date.parse(through) - Date.parse(from)) / 86_400_000 <= 366)
+  const valid = validReportRange(from, through)
   const query = useQuery({
     enabled: valid,
-    queryFn: () => getVacancyPatrolFinanceReport({ billingDisposition: disposition, from, through }),
+    queryFn: async () => {
+      const result = await getVacancyPatrolFinanceReport({ billingDisposition: disposition, from, through })
+      if (!result.permissions.canView || result.from !== from || result.through !== through) {
+        throw new Error('The Finance report could not be verified for this date range.')
+      }
+      return result
+    },
     queryKey: ['vacancy-patrol-finance-report', from, through, disposition],
   })
   const rows = useMemo(() => {
     const term = search.trim().toLowerCase()
-    return (query.data?.rows ?? []).filter((row) => {
+    return (query.isSuccess ? query.data.rows : []).filter((row) => {
       if (status !== 'all' && row.status !== status) return false
       return !term || `${row.requestNumber} ${row.clientName ?? ''} ${row.siteName ?? ''} ${row.postName ?? ''} ${row.requestedByName} ${row.assignedEmployeeName ?? ''} ${row.billingReference ?? ''}`.toLowerCase().includes(term)
     })
-  }, [query.data?.rows, search, status])
+  }, [query.isSuccess, query.data?.rows, search, status])
   const pages = Math.max(1, Math.ceil(rows.length / pageSize))
   const activePage = Math.min(page, pages)
   const visibleRows = rows.slice((activePage - 1) * pageSize, activePage * pageSize)
@@ -155,7 +158,7 @@ export function VacancyPatrolFinanceReportWorkspace({ from, onRangeChange, throu
 
   const exportMutation = useMutation({
     mutationFn: async (format: 'csv' | 'xlsx' | 'pdf') => {
-      if (!query.data) throw new Error('The Finance report is still loading.')
+      if (!valid || !query.isSuccess || query.isFetching || !query.data.permissions.canExport || !rows.length) throw new Error('The Finance report is still loading.')
       await authorizeVacancyPatrolFinanceExport({ format, from, through })
       const report = { ...query.data, rows }
       if (format === 'csv') return downloadVacancyPatrolFinanceCsv(report)
@@ -165,7 +168,7 @@ export function VacancyPatrolFinanceReportWorkspace({ from, onRangeChange, throu
     onSuccess: (name) => setDownloaded(name),
   })
 
-  const summary = query.data?.summary
+  const summary = query.isSuccess ? query.data.summary : undefined
   return <>
     <section className="operations-panel reports-workspace-heading">
       <Link className="secondary-button reports-back" to={`/reports?from=${from}&through=${through}`}>Back to report library</Link>
@@ -183,8 +186,8 @@ export function VacancyPatrolFinanceReportWorkspace({ from, onRangeChange, throu
     {summary ? <section className="reports-patrol-summary" aria-label="Vacancy Patrol Finance totals"><article><span>Requests</span><strong>{summary.totalRequests}</strong><small>In date range</small></article><article className={summary.awaitingCompletion ? 'reports-patrol-danger' : ''}><span>Awaiting completion</span><strong>{summary.awaitingCompletion}</strong><small>Patrol work open</small></article><article className={summary.pendingReview ? 'reports-patrol-danger' : ''}><span>Finance pending</span><strong>{summary.pendingReview}</strong><small>Ready for review</small></article><article><span>Bill separately</span><strong>{summary.billSeparately}</strong><small>Reference required</small></article><article><span>Included</span><strong>{summary.includedInContract}</strong><small>Contract service</small></article><article><span>Non-billable</span><strong>{summary.nonBillable}</strong><small>No separate charge</small></article><article><span>Duplicates stopped</span><strong>{summary.duplicateSuppressed}</strong><small>Protected from rebill</small></article></section> : null}
 
     <section className="operations-panel reports-results reports-patrol-result" aria-busy={query.isFetching}>
-      <div className="reports-section-heading"><div><p className="eyebrow">Linked service recovery</p><h2>{query.isSuccess ? `${rows.length} matching record${rows.length === 1 ? '' : 's'}` : 'Vacancy recovery results'}</h2><p>Each row retains the original unfilled shift and the Patrol service actually delivered.</p></div><div className="short-notice-export-actions"><button className="secondary-button" disabled={!query.data?.permissions.canExport || exportMutation.isPending || !rows.length} onClick={() => exportMutation.mutate('csv')} type="button"><Download aria-hidden="true" size={17} />CSV</button><button className="primary-action" disabled={!query.data?.permissions.canExport || exportMutation.isPending || !rows.length} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />Excel</button><button className="secondary-button" disabled={!query.data?.permissions.canExport || exportMutation.isPending || !rows.length} onClick={() => exportMutation.mutate('pdf')} type="button"><FileText aria-hidden="true" size={17} />PDF</button></div></div>
-      {query.isPending ? <div className="report-empty">Loading linked Schedule, Patrol, and Finance evidence…</div> : null}
+      <div className="reports-section-heading"><div><p className="eyebrow">Linked service recovery</p><h2>{query.isSuccess ? `${rows.length} matching record${rows.length === 1 ? '' : 's'}` : 'Vacancy recovery results'}</h2><p>Each row retains the original unfilled shift and the Patrol service actually delivered.</p></div><div className="short-notice-export-actions"><button className="secondary-button" disabled={!valid || !query.isSuccess || query.isFetching || !query.data.permissions.canExport || exportMutation.isPending || !rows.length} onClick={() => exportMutation.mutate('csv')} type="button"><Download aria-hidden="true" size={17} />CSV</button><button className="primary-action" disabled={!valid || !query.isSuccess || query.isFetching || !query.data.permissions.canExport || exportMutation.isPending || !rows.length} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />Excel</button><button className="secondary-button" disabled={!valid || !query.isSuccess || query.isFetching || !query.data.permissions.canExport || exportMutation.isPending || !rows.length} onClick={() => exportMutation.mutate('pdf')} type="button"><FileText aria-hidden="true" size={17} />PDF</button></div></div>
+      {valid && query.isPending ? <div className="report-empty">Loading linked Schedule, Patrol, and Finance evidence…</div> : null}
       {query.isError ? <DataStatePanel icon={ShieldAlert} title="Vacancy Patrol Finance report unavailable" tone="error"><p>{query.error.message}</p></DataStatePanel> : null}
       {query.isSuccess && !rows.length ? <div className="report-empty">No vacancy Patrol recoveries match this range and these filters.</div> : null}
       {query.data && !query.data.permissions.canExport ? <div className="reports-export-note">Finance export permission is required to download these protected records.</div> : null}
@@ -192,11 +195,11 @@ export function VacancyPatrolFinanceReportWorkspace({ from, onRangeChange, throu
       {exportMutation.isError ? <div className="inline-alert" role="alert">{exportMutation.error.message}</div> : null}
       {visibleRows.length ? <div className="reports-result-list">{visibleRows.map((row) => {
         const needsReview = row.canReview && row.status === 'completed' && row.billingDisposition === 'pending_review'
-        return <article className="reports-result-card" key={row.requestId}><dl className="reports-result-summary"><div><dt>Service date</dt><dd>{row.serviceDate}<small>{row.requestNumber}</small></dd></div><div><dt>Client / site</dt><dd>{row.clientName ?? 'Not linked'}<small>{locationLabel(row)}</small></dd></div><div><dt>Original shift</dt><dd>{formatDateTime(row.startsAt, row.timeZone)}<small>{row.originalShiftHours.toFixed(2)} scheduled hours</small></dd></div><div><dt>Patrol delivery</dt><dd>{row.completedHits} completed<small>{row.missedHits} missed · {row.remainingHits} remaining</small></dd></div><div><dt>Billing</dt><dd>{vacancyPatrolDispositionLabel(row.billingDisposition)}<small>{row.billingReference ?? 'No reference'}</small></dd></div></dl><button className={`${needsReview ? 'primary-action' : 'secondary-button'} reports-report-card__action`} onClick={() => needsReview ? setReviewing(row) : setSelected(row)} type="button">{needsReview ? 'Review billing' : 'View details'}</button></article>
+        return <article className="reports-result-card" key={row.requestId}><dl className="reports-result-summary"><div><dt>Service date</dt><dd>{formatUsDateKey(row.serviceDate)}<small>{row.requestNumber}</small></dd></div><div><dt>Client / site</dt><dd>{row.clientName ?? 'Not linked'}<small>{locationLabel(row)}</small></dd></div><div><dt>Original shift</dt><dd>{formatDateTime(row.startsAt, row.timeZone)}<small>{row.originalShiftHours.toFixed(2)} scheduled hours</small></dd></div><div><dt>Patrol delivery</dt><dd>{row.completedHits} completed<small>{row.missedHits} missed · {row.remainingHits} remaining</small></dd></div><div><dt>Billing</dt><dd>{vacancyPatrolDispositionLabel(row.billingDisposition)}<small>{row.billingReference ?? 'No reference'}</small></dd></div></dl><button className={`${needsReview ? 'primary-action' : 'secondary-button'} reports-report-card__action`} onClick={() => needsReview ? setReviewing(row) : setSelected(row)} type="button">{needsReview ? 'Review billing' : 'View details'}</button></article>
       })}</div> : null}
       {rows.length > pageSize ? <nav className="reports-pagination" aria-label="Vacancy Patrol report pages"><button className="secondary-button" disabled={activePage <= 1} onClick={() => setPage(activePage - 1)} type="button">Previous</button><span>Page {activePage} of {pages}</span><button className="secondary-button" disabled={activePage >= pages} onClick={() => setPage(activePage + 1)} type="button">Next</button></nav> : null}
     </section>
-    {selected ? <RecoveryDetailDialog onClose={() => setSelected(null)} onReview={() => { setReviewing(selected); setSelected(null) }} row={selected} /> : null}
+    {selected && rows.includes(selected) ? <RecoveryDetailDialog onClose={() => setSelected(null)} onReview={() => { setReviewing(selected); setSelected(null) }} row={selected} /> : null}
     {reviewing ? <BillingReviewDialog onClose={() => setReviewing(null)} row={reviewing} /> : null}
   </>
 }

@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/28/2026 - Elliot reporting, patrol evidence and notice windows (local, not released)
+
+- Correct report filters and exports, recover checkpoint evidence across retries, preserve the original observation, generate route codes and limit urgent notice windows. [Candidate checks and remaining proof](docs/changelogs/CHANGELOG_2026-12-28_SYGSHIFT_PATROL_EVIDENCE.md).
+
 ## 12/27/2026 - Upload cleanup compatibility
 
 - Reject redirects explicitly in the scheduled storage checks. Require coverage of all three storage operations and verify the next cleanup by receipt count. See [production follow-up](docs/changelogs/CHANGELOG_2026-12-27_SYGSHIFT_PERSONAL_HISTORY_AND_CLEANUP.md).

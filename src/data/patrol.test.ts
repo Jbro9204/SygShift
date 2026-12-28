@@ -34,6 +34,14 @@ describe('patrol route data contracts', () => {
     expect(rpc).toHaveBeenCalledWith('save_patrol_route', { target_route: route })
   })
 
+  it('requests automatic allocation only on create and reuses the exact request key', async () => {
+    const route = input()
+    const createdId = crypto.randomUUID()
+    rpc.mockResolvedValue({ error: null, data: createdId })
+    await expect(savePatrolRoute(route)).resolves.toBe(createdId)
+    expect(rpc).toHaveBeenCalledWith('save_patrol_route', { target_route: { ...route, autoCode: true } })
+  })
+
   it.each([
     { idempotencyKey: '' },
     { id: crypto.randomUUID(), expectedVersionId: null },

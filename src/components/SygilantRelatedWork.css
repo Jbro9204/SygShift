@@ -1,0 +1,15 @@
+.sygilant-related-work {
+  display: block;
+  margin-block-start: 0.4rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 0.925rem;
+  line-height: 1.55;
+}
+
+.sygilant-related-work > a {
+  color: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}

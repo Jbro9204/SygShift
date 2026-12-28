@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getActiveAnnouncementBanners, isCurrentBanner } from './announcements'
+import { getActiveAnnouncementBanners, isCurrentBanner, saveAnnouncementBanner } from './announcements'
 
 const supabase = vi.hoisted(() => ({ rpc: vi.fn() }))
 
@@ -22,17 +22,34 @@ describe('employee-facing announcement banner payload', () => {
     const rows = [
       { lifecycleStatus: 'expired' }, { expiresAt: '2026-08-02T12:00:00Z' },
       { startsAt: '2026-07-17T12:00:00Z', expiresAt: '2026-07-31T12:00:00Z', message: 'Earlier notice' },
-      { tone: 'urgent' }, { startsAt: '2026-12-27T12:00:00Z' }, { expiresAt: '2026-12-27T12:00:00Z' },
+      { tone: 'urgent', expiresAt: '2026-12-28T00:00:00Z' }, { startsAt: '2026-12-27T12:00:00Z', expiresAt: '2026-12-28T00:00:00Z' }, { expiresAt: '2026-12-27T12:00:00Z' },
       { startsAt: '2026-12-27T12:00:01Z' }, { active: false }, { canceledAt: '2026-07-20T12:00:00Z' },
     ].map((changes, index) => ({ ...notice, ...changes, id: '10000000-0000-4000-8000-00000000000' + index }))
     supabase.rpc.mockResolvedValue({ data: rows, error: null })
     const cards = await getActiveAnnouncementBanners()
     expect(cards.filter(card => isCurrentBanner(card, '2026-12-27T12:00:00Z')).map(row => row.id))
       .toEqual([rows[3].id, rows[4].id])
-    expect(isCurrentBanner(cards[3])).toBe(true)
+    expect(isCurrentBanner({ ...cards[3], expiresAt: null }, '2026-12-27T12:00:00Z')).toBe(false)
+    expect(isCurrentBanner({ ...cards[3], startsAt: new Date(Date.now() - 60_000).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() })).toBe(true)
     expect(isCurrentBanner(cards[1])).toBe(false)
     expect(cards).toHaveLength(9)
     expect(supabase.rpc).toHaveBeenCalledExactlyOnceWith('get_active_announcement_banners')
+  })
+
+  it('refuses an invalid dedicated window or audience before calling the server', async () => {
+    const input = { title: 'Alert', message: 'Test', active: true, audience: 'all' as const, audienceRoles: [], tone: 'urgent' as const,
+      startsAt: new Date(Date.now() + 30_000).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString() }
+    for (const expiresAt of [null, 'infinity', input.startsAt, '2000-01-01T00:00:00Z']) {
+      await expect(saveAnnouncementBanner({ ...input, expiresAt })).rejects.toThrow('expiration')
+    }
+    await expect(saveAnnouncementBanner({ ...input, startsAt: null })).rejects.toThrow('starts')
+    await expect(saveAnnouncementBanner({ ...input, audience: 'roles' })).rejects.toThrow('role')
+    expect(supabase.rpc).not.toHaveBeenCalled()
+    supabase.rpc.mockResolvedValue({ error: { message: 'Cannot publish' } })
+    await expect(saveAnnouncementBanner(input)).rejects.toThrow('Cannot publish')
+    expect(supabase.rpc).toHaveBeenCalledWith('upsert_announcement_banner', expect.objectContaining({
+      target_starts_at: input.startsAt, target_expires_at: input.expiresAt, target_audience: 'all',
+    }))
   })
 
   it('accepts a mixed dedicated-banner and ordinary-announcement feed with one lifecycle contract', async () => {

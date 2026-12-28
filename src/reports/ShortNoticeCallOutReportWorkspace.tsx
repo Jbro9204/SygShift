@@ -6,6 +6,7 @@ import { ModalDialog } from '../components/ModalDialog'
 import { getShortNoticeCallOutReport, type ShortNoticeCallOutRow } from '../data/shortNoticeCallOutReport'
 import { downloadXlsxWorkbook } from '../lib/xlsxWorkbook'
 import { formatUsDateKey } from '../time/timeRules'
+import { checkedReportRange, validReportRange } from './reportCriteria'
 import {
   coverageStatusLabels,
   filterShortNoticeCallOutRows,
@@ -79,13 +80,13 @@ export function ShortNoticeCallOutReportWorkspace({ canExport, from, onRangeChan
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [selected, setSelected] = useState<ShortNoticeCallOutRow | null>(null)
-  const valid = Boolean(from && through && through >= from && (Date.parse(through) - Date.parse(from)) / 86400000 <= 366)
+  const valid = validReportRange(from, through)
   const query = useQuery({
     queryKey: ['hr-short-notice-call-outs', from, through],
-    queryFn: () => getShortNoticeCallOutReport({ fromDate: from, throughDate: through }),
+    queryFn: async () => checkedReportRange(await getShortNoticeCallOutReport({ fromDate: from, throughDate: through }), from, through),
     enabled: valid,
   })
-  const rows = useMemo(() => filterShortNoticeCallOutRows(query.data?.rows ?? [], filters), [filters, query.data?.rows])
+  const rows = useMemo(() => filterShortNoticeCallOutRows(query.isSuccess ? query.data.rows : [], filters), [filters, query.isSuccess, query.data?.rows])
   const summary = useMemo(() => summarizeShortNoticeCallOutRows(rows), [rows])
   const pages = Math.max(1, Math.ceil(rows.length / pageSize))
   const activePage = Math.min(page, pages)
@@ -94,7 +95,8 @@ export function ShortNoticeCallOutReportWorkspace({ canExport, from, onRangeChan
 
   const exportMutation = useMutation({
     mutationFn: async (format: 'xlsx' | 'pdf') => {
-      const report = await getShortNoticeCallOutReport({ fromDate: from, throughDate: through, export: true })
+      if (!canExport || !valid || !query.isSuccess || query.isFetching) throw new Error('Wait for the current call-out results before exporting.')
+      const report = checkedReportRange(await getShortNoticeCallOutReport({ fromDate: from, throughDate: through, export: true }), from, through)
       const exportRows = filterShortNoticeCallOutRows(report.rows, filters)
       const description = filterDescription(filters)
       const fileName = `Short_Notice_Call_Outs_${from}_through_${through}`
@@ -135,16 +137,16 @@ export function ShortNoticeCallOutReportWorkspace({ canExport, from, onRangeChan
       {!valid ? <p className="inline-alert" role="alert">Choose a valid date range of 366 days or fewer.</p> : null}
     </section>
 
-    <section className="operations-metrics reports-metric-grid short-notice-metrics" aria-label="Short-notice call-out totals">
+    {valid && query.isSuccess ? <section className="operations-metrics reports-metric-grid short-notice-metrics" aria-label="Short-notice call-out totals">
       <article><span>Short-notice events</span><strong>{summary.total}</strong><small>Less than four hours</small></article>
       <article className={summary.afterStart ? 'import-metric--attention' : ''}><span>After shift start</span><strong>{summary.afterStart}</strong><small>Includes late reports</small></article>
       <article><span>No-call / no-show</span><strong>{summary.noShows}</strong><small>Separate severe category</small></article>
       <article className={summary.uncovered ? 'import-metric--attention' : ''}><span>Coverage unresolved</span><strong>{summary.uncovered}</strong><small>Current recorded status</small></article>
       <article><span>Repeat employees</span><strong>{summary.repeatEmployees}</strong><small>More than one event</small></article>
-    </section>
+    </section> : null}
 
     <section className="operations-panel reports-results short-notice-results" aria-busy={query.isFetching}>
-      <div className="reports-section-heading"><div><p className="eyebrow">HR attendance review</p><h2>{query.isSuccess ? `${rows.length} matching event${rows.length === 1 ? '' : 's'}` : 'Short-notice results'}</h2><p>This report documents notice timing and operational impact. It does not automatically assign discipline or attendance points.</p></div><div className="short-notice-export-actions"><button className="primary-action" disabled={!canExport || exportMutation.isPending || query.isFetching} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending ? 'Preparing…' : 'Export Excel'}</button><button className="secondary-button" disabled={!canExport || exportMutation.isPending || query.isFetching} onClick={() => exportMutation.mutate('pdf')} type="button"><FileText aria-hidden="true" size={17} />Export PDF</button></div></div>
+      <div className="reports-section-heading"><div><p className="eyebrow">HR attendance review</p><h2>{query.isSuccess ? `${rows.length} matching event${rows.length === 1 ? '' : 's'}` : 'Short-notice results'}</h2><p>This report documents notice timing and operational impact. It does not automatically assign discipline or attendance points.</p></div><div className="short-notice-export-actions"><button className="primary-action" disabled={!canExport || !valid || !query.isSuccess || exportMutation.isPending || query.isFetching} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending ? 'Preparing…' : 'Export Excel'}</button><button className="secondary-button" disabled={!canExport || !valid || !query.isSuccess || exportMutation.isPending || query.isFetching} onClick={() => exportMutation.mutate('pdf')} type="button"><FileText aria-hidden="true" size={17} />Export PDF</button></div></div>
       {!canExport ? <p className="reports-export-note">HR report export permission is required to download protected records.</p> : null}
       {exportMutation.isSuccess ? <p className="form-feedback" role="status">{exportMutation.data.format.toUpperCase()} prepared with {exportMutation.data.count} matching records.</p> : null}
       {exportMutation.isError ? <p className="inline-alert" role="alert">{exportMutation.error.message}</p> : null}
@@ -155,6 +157,6 @@ export function ShortNoticeCallOutReportWorkspace({ canExport, from, onRangeChan
       {rows.length > 10 ? <nav className="reports-pagination attendance-report-pagination" aria-label="Short-notice report pages"><label>Rows <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1) }}>{[10, 25, 50].map((size) => <option key={size}>{size}</option>)}</select></label><span>Page {activePage} of {pages}</span><button className="secondary-button" disabled={activePage === 1} onClick={() => setPage(activePage - 1)} type="button">Previous</button><button className="secondary-button" disabled={activePage === pages} onClick={() => setPage(activePage + 1)} type="button">Next</button></nav> : null}
       {summary.afterStart > 0 ? <div className="short-notice-caution"><AlertTriangle aria-hidden="true" size={19} /><span>After-start records require factual HR review. This report does not infer whether an absence was protected or unexcused.</span></div> : null}
     </section>
-    {selected ? <ShortNoticeDetail onClose={() => setSelected(null)} row={selected} /> : null}
+    {selected && rows.includes(selected) ? <ShortNoticeDetail onClose={() => setSelected(null)} row={selected} /> : null}
   </>
 }

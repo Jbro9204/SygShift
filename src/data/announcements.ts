@@ -434,10 +434,12 @@ export async function getActiveAnnouncementBanners(): Promise<AnnouncementBanner
 // of the original notice. Apply only to current cards, never to History.
 export function isCurrentBanner(banner: AnnouncementBanner, serverTime?: string) {
   if (!banner.active || banner.lifecycleStatus !== 'active' || banner.canceledAt) return false
-  const now = Date.parse(serverTime ?? '')
-  // Never suppress a server-authorized urgent alert while the clock loads.
-  if (!Number.isFinite(now)) return banner.tone === 'urgent'
-  return Date.parse(banner.startsAt) <= now && (banner.expiresAt === null || Date.parse(banner.expiresAt) > now)
+  const serverNow = Date.parse(serverTime ?? '')
+  // While the clock loads, only consider server-returned urgent alerts, still
+  // enforcing their finite window. Failed refreshes must never extend a window.
+  if (!Number.isFinite(serverNow) && banner.tone !== 'urgent') return false
+  const now = Number.isFinite(serverNow) ? serverNow : Date.now()
+  return Date.parse(banner.startsAt) <= now && Date.parse(banner.expiresAt ?? '') > now
 }
 
 export async function getAnnouncementBannerManager(): Promise<AnnouncementBannerManager> {
@@ -446,7 +448,20 @@ export async function getAnnouncementBannerManager(): Promise<AnnouncementBanner
   return announcementBannerManagerSchema.parse(data)
 }
 
+export function bannerWindowError(startsAt?: string | null, expiresAt?: string | null) {
+  const start = Date.parse(startsAt ?? '')
+  const end = Date.parse(expiresAt ?? '')
+  if (!Number.isFinite(start)) return 'Choose when this alert starts.'
+  if (!Number.isFinite(end) || end <= Math.max(Date.now(), start)) {
+    return 'Choose an expiration after both the start time and the current time.'
+  }
+  return null
+}
+
 export async function saveAnnouncementBanner(input: AnnouncementBannerMutationInput): Promise<AnnouncementBannerManager> {
+  const invalid = bannerWindowError(input.startsAt, input.expiresAt)
+  if (invalid) throw new Error(invalid)
+  if (input.audience === 'roles' && input.audienceRoles.length === 0) throw new Error('Select at least one role.')
   const { data, error } = await getSupabaseClient().rpc('upsert_announcement_banner', {
     target_active: input.active,
     target_audience: input.audience,

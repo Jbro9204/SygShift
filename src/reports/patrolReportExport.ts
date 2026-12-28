@@ -1,13 +1,25 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import type { PatrolReport } from '../data/patrol'
 import { downloadXlsxWorkbook, type XlsxSheet } from '../lib/xlsxWorkbook'
+import { formatUsDateKey } from '../time/timeRules'
+import { reportTimestamp } from './reportCriteria'
 import { addReportPdfFooters, addReportPdfPage, drawReportPdfText, reportPdfColors } from './pdfReportLayout'
 
 export type PatrolReportProfile = 'internal' | 'client'
 
-function dateTime(value: string | null): string {
-  if (!value) return 'Not completed'
-  return new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value))
+export function patrolSelectionSummary(rows: PatrolReport['rows']): PatrolReport['summary'] {
+  return rows.reduce((total, row) => {
+    if (row.classification === 'required') {
+      total.required++
+      if (row.status === 'completed') total.completed++
+      if (row.status === 'missed') total.missed++
+    } else if (row.classification === 'extra') total.extra++
+    else if (row.status === 'completed') total.makeupCompleted++
+    else if (row.status === 'assigned') total.makeupAssigned++
+    if (row.outcome === 'incident') total.incidents++
+    total.evidence += row.evidenceCount
+    return total
+  }, { required: 0, completed: 0, missed: 0, extra: 0, makeupAssigned: 0, makeupCompleted: 0, incidents: 0, evidence: 0 })
 }
 
 function title(value: string | null): string {
@@ -16,14 +28,15 @@ function title(value: string | null): string {
 }
 
 function reportColumns(profile: PatrolReportProfile) {
+  if (profile !== 'internal' && profile !== 'client') throw new Error('Choose Internal or Client-ready before exporting.')
   const common = [
-    { label: 'Service Date', value: (row: PatrolReport['rows'][number]) => row.serviceDate },
+    { label: 'Service Date', value: (row: PatrolReport['rows'][number]) => formatUsDateKey(row.serviceDate) },
     { label: 'Route', value: (row: PatrolReport['rows'][number]) => row.routeName },
     { label: 'Stop', value: (row: PatrolReport['rows'][number]) => row.locationLabel },
     { label: 'Activity Type', value: (row: PatrolReport['rows'][number]) => title(row.classification) },
     { label: 'Requirement', value: (row: PatrolReport['rows'][number]) => `${row.requirementLabel}${row.hitNumber ? ` #${row.hitNumber}` : ''}` },
     { label: 'Status', value: (row: PatrolReport['rows'][number]) => title(row.status) },
-    { label: 'Completed', value: (row: PatrolReport['rows'][number]) => dateTime(row.completedAt) },
+    { label: 'Completed', value: (row: PatrolReport['rows'][number]) => reportTimestamp(row.completedAt, undefined, 'Not completed') },
     { label: 'Outcome', value: (row: PatrolReport['rows'][number]) => title(row.outcome) },
     { label: 'Evidence', value: (row: PatrolReport['rows'][number]) => row.evidenceCount },
   ]
@@ -51,38 +64,52 @@ function filename(profile: PatrolReportProfile, extension: string, generatedAt: 
   return `sygshift-patrol-${profile}-${generatedAt.slice(0, 10)}.${extension}`
 }
 
-export function downloadPatrolCsv(report: PatrolReport, profile: PatrolReportProfile): string {
+export function patrolReportCsv(report: PatrolReport, profile: PatrolReportProfile): string {
   const columns = reportColumns(profile)
-  const escape = (value: unknown) => `"${String(value ?? '').replaceAll('"', '""')}"`
+  const escape = (value: unknown) => {
+    const raw = String(value ?? '')
+    const safe = /^\s*[=+@-]|^[\t\r\n]/u.test(raw) ? `'${raw}` : raw
+    return `"${safe.replaceAll('"', '""')}"`
+  }
   const rows = [columns.map((column) => escape(column.label)).join(',')]
   for (const row of report.rows) rows.push(columns.map((column) => escape(column.value(row))).join(','))
+  return `\ufeff${rows.join('\r\n')}`
+}
+
+export function downloadPatrolCsv(report: PatrolReport, profile: PatrolReportProfile): string {
   const name = filename(profile, 'csv', report.generatedAt)
-  downloadBlob(new Blob([`\ufeff${rows.join('\r\n')}`], { type: 'text/csv;charset=utf-8' }), name)
+  downloadBlob(new Blob([patrolReportCsv(report, profile)], { type: 'text/csv;charset=utf-8' }), name)
   return name
 }
 
-export function downloadPatrolXlsx(report: PatrolReport, profile: PatrolReportProfile): string {
+export function patrolReportSheet(report: PatrolReport, profile: PatrolReportProfile): XlsxSheet {
   const columns = reportColumns(profile)
-  const sheet: XlsxSheet = {
+  const summary = patrolSelectionSummary(report.rows)
+  const heading = [
+    [`SygShift Patrol Activity · ${profile === 'internal' ? 'Internal' : 'Client-ready'}`],
+    ['Generated', reportTimestamp(report.generatedAt)],
+    ['Matching records', report.rows.length],
+    ['Required hits', summary.required],
+    ['Completed hits', summary.completed],
+    ['Missed hits', summary.missed],
+    ['Extra hits', summary.extra],
+    ['Makeup assigned', summary.makeupAssigned],
+    ['Makeup completed', summary.makeupCompleted],
+    ['Incidents', summary.incidents],
+    ['Evidence files', summary.evidence],
+  ]
+  const header = heading.length + 1
+  return {
     centerColumns: [0, 4, 5, 6, 7],
-    columnWidths: columns.map((column) => column.label.includes('Note') ? 52 : column.label.includes('Route') || column.label.includes('Stop') ? 24 : 18),
-    filterRowIndex: 9,
-    freezeRows: 10,
-    headerRows: [9],
-    metadataRows: [1, 2, 3, 4, 5, 6, 7],
+    columnWidths: columns.map(({ label }) => label === 'Patrol Note' ? 52 : ['Route', 'Stop', 'Completed'].includes(label) ? 32 : 22),
+    filterRowIndex: header,
+    freezeRows: header + 1,
+    headerRows: [header],
+    metadataRows: heading.slice(1).map((_, index) => index + 1),
     mergedCells: [`A1:${String.fromCharCode(64 + Math.min(columns.length, 26))}1`],
     name: profile === 'internal' ? 'Internal Patrol Activity' : 'Client Patrol Activity',
     rows: [
-      [`SygShift Patrol Activity · ${profile === 'internal' ? 'Internal' : 'Client-ready'}`],
-      ['Generated', dateTime(report.generatedAt)],
-      ['Required hits', report.summary.required],
-      ['Completed hits', report.summary.completed],
-      ['Missed hits', report.summary.missed],
-      ['Extra hits', report.summary.extra],
-      ['Makeup assigned', report.summary.makeupAssigned],
-      ['Makeup completed', report.summary.makeupCompleted],
-      ['Incidents', report.summary.incidents],
-      ['Evidence files', report.summary.evidence],
+      ...heading,
       [],
       columns.map((column) => column.label),
       ...report.rows.map((row) => columns.map((column) => column.value(row))),
@@ -91,8 +118,11 @@ export function downloadPatrolXlsx(report: PatrolReport, profile: PatrolReportPr
     titleRows: [0],
     wrapColumns: columns.map((column, index) => column.label.includes('Note') || column.label.includes('Route') || column.label.includes('Stop') ? index : -1).filter((index) => index >= 0),
   }
+}
+
+export function downloadPatrolXlsx(report: PatrolReport, profile: PatrolReportProfile): string {
   const name = filename(profile, 'xlsx', report.generatedAt)
-  downloadXlsxWorkbook([sheet], name)
+  downloadXlsxWorkbook([patrolReportSheet(report, profile)], name)
   return name
 }
 
@@ -110,7 +140,7 @@ export async function patrolReportPdf(report: PatrolReport, profile: PatrolRepor
   const beginPage = () => {
     const state = addReportPdfPage({
       bold, document: pdf, height: pageHeight, kicker: 'SygShift Operations Reporting', margin, regular,
-      subtitle: `${profile === 'internal' ? 'Internal operational report' : 'Client-ready report'} | Generated ${dateTime(report.generatedAt)}`,
+      subtitle: `${profile === 'internal' ? 'Internal operational report' : 'Client-ready report'} | Generated ${reportTimestamp(report.generatedAt)} | ${report.rows.length} matching record${report.rows.length === 1 ? '' : 's'}`,
       title: 'Patrol Activity', width: pageWidth,
     })
     const headerTop = state.bodyTop
@@ -131,11 +161,15 @@ export async function patrolReportPdf(report: PatrolReport, profile: PatrolRepor
     const rowTop = current.y
     const rowBottom = rowTop - rowHeight
     if (rowIndex % 2 === 1) current.page.drawRectangle({ x: margin, y: rowBottom, width: usableWidth, height: rowHeight, color: reportPdfColors.soft })
-    columns.forEach((column, index) => drawReportPdfText(current.page, column.value(row), {
-      x: margin + index * columnWidth + 4, y: rowTop - 15,
-      font: regular, size: 7, color: reportPdfColors.ink,
-      maximumWidth: columnWidth - 8,
-    }))
+    columns.forEach((column, index) => {
+      const value = column.value(row)
+      const lines = column.label === 'Completed' ? String(value).split(', ') : [value]
+      lines.forEach((line, lineIndex) => drawReportPdfText(current.page, line, {
+        x: margin + index * columnWidth + 4, y: rowTop - (lines.length === 1 ? 15 : 10 + lineIndex * 9),
+        font: regular, size: 7, color: reportPdfColors.ink,
+        maximumWidth: columnWidth - 8,
+      }))
+    })
     current.page.drawLine({
       start: { x: margin, y: rowBottom }, end: { x: pageWidth - margin, y: rowBottom },
       thickness: 0.45, color: reportPdfColors.rule,

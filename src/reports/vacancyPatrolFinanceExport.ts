@@ -1,6 +1,8 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import type { VacancyPatrolFinanceReport, VacancyPatrolFinanceRow } from '../data/vacancyPatrolFinance'
 import { downloadXlsxWorkbook, type XlsxSheet } from '../lib/xlsxWorkbook'
+import { formatUsDateKey } from '../time/timeRules'
+import { reportTimestamp as dateTime } from './reportCriteria'
 import { addReportPdfFooters, addReportPdfPage, drawReportPdfText, reportPdfColors } from './pdfReportLayout'
 
 const dispositionLabels = {
@@ -20,25 +22,14 @@ export function vacancyPatrolStatusLabel(value: VacancyPatrolFinanceRow['status'
   return value.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
-function dateTime(value: string | null, timeZone?: string): string {
-  if (!value) return 'Not recorded'
-  return new Intl.DateTimeFormat('en-US', {
-    dateStyle: 'short', timeStyle: 'short', ...(timeZone ? { timeZone } : {}),
-  }).format(new Date(value))
-}
-
 function location(row: VacancyPatrolFinanceRow): string {
   return [row.siteName, row.postName].filter(Boolean).join(' / ') || 'Location not linked'
-}
-
-function hitProgress(row: VacancyPatrolFinanceRow): string {
-  return `${row.completedHits} completed · ${row.missedHits} missed · ${row.remainingHits} remaining`
 }
 
 function columns() {
   return [
     { label: 'Request', value: (row: VacancyPatrolFinanceRow) => row.requestNumber },
-    { label: 'Service Date', value: (row: VacancyPatrolFinanceRow) => row.serviceDate },
+    { label: 'Service Date', value: (row: VacancyPatrolFinanceRow) => formatUsDateKey(row.serviceDate) },
     { label: 'Client', value: (row: VacancyPatrolFinanceRow) => row.clientName ?? 'Not linked' },
     { label: 'Site / Post', value: location },
     { label: 'Original Shift Start', value: (row: VacancyPatrolFinanceRow) => dateTime(row.startsAt, row.timeZone) },
@@ -102,7 +93,7 @@ export function vacancyPatrolFinanceXlsxSheet(report: VacancyPatrolFinanceReport
     columnWidths: fields.map((column) => {
       if (column.label.includes('Reason')) return 48
       if (column.label.includes('Site') || column.label.includes('Client') || column.label.includes('Route')) return 26
-      if (column.label.includes('At') || column.label.includes('Shift')) return 23
+      if (column.label.includes('At') || column.label.includes('Shift')) return 31
       return 19
     }),
     filterRowIndex: 13,
@@ -114,7 +105,7 @@ export function vacancyPatrolFinanceXlsxSheet(report: VacancyPatrolFinanceReport
     rows: [
       ['SygShift Vacancy Patrol Coverage & Billing'],
       ['Generated', dateTime(report.generatedAt)],
-      ['Reporting period', `${report.from} through ${report.through}`],
+      ['Reporting period', `${formatUsDateKey(report.from)} through ${formatUsDateKey(report.through)}`],
       ['Exported matching rows', report.rows.length],
       ['All recovery requests in range', report.summary.totalRequests],
       ['Awaiting Patrol completion', report.summary.awaitingCompletion],
@@ -152,18 +143,18 @@ export async function vacancyPatrolFinancePdf(report: VacancyPatrolFinanceReport
   const table = [
     { label: 'Date / Request', width: 82 },
     { label: 'Client / Site', width: 120 },
-    { label: 'Original Shift', width: 104 },
+    { label: 'Original Shift', width: 120 },
     { label: 'Hours', width: 43 },
-    { label: 'Patrol Hits', width: 70 },
+    { label: 'Patrol Hits', width: 78 },
     { label: 'Recovery', width: 78 },
     { label: 'Billing', width: 112 },
-    { label: 'Reference', width: usableWidth - 609 },
+    { label: 'Reference', width: usableWidth - 633 },
   ]
 
   const beginPage = () => {
     const state = addReportPdfPage({
       bold, document: pdf, height: pageHeight, kicker: 'SygShift Finance Reporting', margin, regular,
-      subtitle: `${report.from} through ${report.through} | Generated ${dateTime(report.generatedAt)}`,
+      subtitle: `${formatUsDateKey(report.from)} through ${formatUsDateKey(report.through)} | Generated ${dateTime(report.generatedAt)}`,
       title: 'Vacancy Patrol Coverage & Billing', width: pageWidth,
     })
     const headerTop = state.bodyTop
@@ -185,11 +176,11 @@ export async function vacancyPatrolFinancePdf(report: VacancyPatrolFinanceReport
     const rowBottom = rowTop - rowHeight
     if (rowIndex % 2 === 1) current.page.drawRectangle({ x: margin, y: rowBottom, width: usableWidth, height: rowHeight, color: reportPdfColors.soft })
     const cells = [
-      [row.serviceDate, row.requestNumber],
+      [formatUsDateKey(row.serviceDate), row.requestNumber],
       [row.clientName ?? 'Not linked', location(row)],
       [dateTime(row.startsAt, row.timeZone), dateTime(row.endsAt, row.timeZone)],
       [`${row.originalShiftHours.toFixed(2)}`, 'scheduled'],
-      [hitProgress(row), row.remainingHits ? `${row.remainingHits} remaining` : 'complete'],
+      [`${row.completedHits} completed`, `${row.missedHits} missed / ${row.remainingHits} left`],
       [vacancyPatrolStatusLabel(row.status), row.acceptedRouteName ?? row.requestedRouteName ?? 'Route pending'],
       [vacancyPatrolDispositionLabel(row.billingDisposition), row.reviewedByName ?? 'Awaiting reviewer'],
       [row.billingReference ?? '-', row.billingReason ?? ''],

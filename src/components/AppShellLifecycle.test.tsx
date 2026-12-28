@@ -11,6 +11,7 @@ import type { RequiredActionCheckpointItem } from '../data/actionCenter'
 import { MyTimePage } from '../time/MyTimePage'
 import { TimeWorkspace } from '../time/TimeWorkspace'
 import { AppShell } from './AppShell'
+import { SygilantRelatedWork } from './SygilantRelatedWork'
 
 const employeeId = 'a25a5f5f-45b6-4e43-87a6-79298ed9347f'
 const accessToken = 'header.eyJleHAiOjQxMDI0NDQ4MDAsInNlc3Npb25faWQiOiI3YzIxNzAxYS01NmVkLTRjNjQtOGM0Ny1jOWRjNTE2ZTQzOTgifQ.signature'
@@ -250,7 +251,7 @@ vi.mock('../data/actionCenter', () => ({
   }),
 }))
 vi.mock('../data/maintenance', () => ({
-  getMaintenanceStatus: vi.fn(async () => ({ active: [], recentlyCompleted: [], upcoming: [] })),
+  getMaintenanceStatus: vi.fn(async () => ({ serverTime: '2026-10-27T14:00:00Z', active: [], recentlyCompleted: [], upcoming: [] })),
   maintenanceFeatureForPath: vi.fn(() => null),
 }))
 vi.mock('../data/systemStatus', () => ({
@@ -676,12 +677,41 @@ describe('AppShell shared-session lifecycle', () => {
     expect(screen.getByText('Platform home')).toBeInTheDocument()
   })
 
+  it('keeps an authorized legacy HR bookmark out of the old editor and strips employee details', async () => {
+    shared.guardPermissions = ['hr.people.view', 'apps.sygilant.access']
+    prepareSharedSession('platform')
+    renderShell('/hr/people/synthetic-record?private=example#fragment')
+    expect(await screen.findByRole('link', { name: 'Open Employee files' })).toHaveAttribute('href', 'https://sygilant.us/hr/people')
+    expect(screen.queryByText('Legacy employee editor')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to SygShift' })).toHaveAttribute('href', '/')
+  })
+
+  it('denies the legacy HR bookmark before rendering a handoff when the employee lacks People access', async () => {
+    prepareSharedSession('platform')
+    renderShell('/hr/people/synthetic-record')
+    expect(await screen.findByText('Platform home')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Open Employee files' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Legacy employee editor')).not.toBeInTheDocument()
+  })
+
+  it('offers related work only after the authoritative checkpoint is verified', async () => {
+    shared.requiredActionError = new Error('Checkpoint unavailable')
+    prepareSharedSession('platform')
+    renderShell('/actions')
+    await screen.findByText('Action Center workspace')
+    expect(screen.queryByRole('link', { name: /My Actions in Sygilant/ })).not.toBeInTheDocument()
+    shared.requiredActionError = null
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Retry check' }))
+    expect(await screen.findByRole('link', { name: /My Actions in Sygilant/ })).toHaveAttribute('href', 'https://sygilant.us/my-actions')
+  })
+
   it('redirects an authenticated employee when the authoritative checkpoint is blocking', async () => {
     shared.requiredActionBlocking = true
     prepareSharedSession('platform')
     renderShell('/time')
 
     expect(await screen.findByText('Action Center workspace')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /My Actions in Sygilant/ })).not.toBeInTheDocument()
     expect(screen.queryByText('Time route')).not.toBeInTheDocument()
     expect(document.querySelector('.app-shell--required-actions')).not.toBeNull()
   })
@@ -1360,13 +1390,15 @@ describe('AppShell shared-session lifecycle', () => {
         operationalAlert('Expired alert', { id: '10000000-0000-4000-8000-000000000003', liveUntil: '2026-10-05T12:00:00.000Z' }),
         operationalAlert('Inactive alert', { id: '10000000-0000-4000-8000-000000000004', active: false }),
         operationalAlert('Resolved alert', { id: '10000000-0000-4000-8000-000000000005', lifecycleStatus: 'resolved' }),
+        operationalAlert('Acknowledged alert', { id: '10000000-0000-4000-8000-000000000006', liveUntil: '2026-10-05T13:00:00Z', acknowledgedAt: '2026-10-05T11:58:00Z' }),
       ],
     }
     prepareSharedSession('platform')
     renderShell('/')
 
     expect(await screen.findByText('Current urgent alert')).toBeVisible()
-    expect(screen.getByLabelText('Alert 1 of 2')).toBeVisible()
+    expect(screen.getByLabelText('Alert 1 of 2. Show next alert')).toBeVisible()
+    expect(screen.queryByText('Acknowledged alert')).not.toBeInTheDocument()
     expect(screen.queryByText('Expired alert')).not.toBeInTheDocument()
     expect(screen.queryByText('Inactive alert')).not.toBeInTheDocument()
     expect(screen.queryByText('Resolved alert')).not.toBeInTheDocument()
@@ -1381,7 +1413,7 @@ describe('AppShell shared-session lifecycle', () => {
     expect(screen.getByText('Maintenance is in progress.')).toBeVisible()
   })
 
-  it('keeps one stable alert lane and pauses on keyboard focus, without duplicate active notices', async () => {
+  it('keeps exactly one urgent notice steady until the employee asks to see the next one', async () => {
     shared.announcementBanners = [
       announcementBanner('Short notice'),
       { ...announcementBanner('A longer notice with another line of text'), id: '30000000-0000-4000-8000-000000000002' },
@@ -1391,8 +1423,8 @@ describe('AppShell shared-session lifecycle', () => {
     const first = await screen.findByText('Short notice')
     const stack = screen.getByRole('region', { name: 'Workspace alerts' })
     const lane = first.closest('.workspace-alert-strip')
-    expect(stack.querySelectorAll('.workspace-alert-strip')).toHaveLength(2)
-    expect(stack.querySelector('[aria-hidden="true"][inert]')).toHaveTextContent('A longer notice')
+    expect(stack.querySelectorAll('.workspace-alert-strip')).toHaveLength(1)
+    expect(stack).not.toHaveTextContent('A longer notice')
     expect(lane).not.toHaveAttribute('inert')
     vi.useFakeTimers()
     fireEvent.focus(stack)
@@ -1400,9 +1432,26 @@ describe('AppShell shared-session lifecycle', () => {
     expect(lane).not.toHaveAttribute('inert')
     fireEvent.blur(stack)
     await act(async () => { await vi.advanceTimersByTimeAsync(9_000) })
-    expect(lane).toHaveAttribute('inert')
-    expect(stack.querySelector('.workspace-alert-strip:not([inert])')).toHaveTextContent('A longer notice')
+    expect(lane).toHaveTextContent('Short notice')
+    fireEvent.click(screen.getByRole('button', { name: 'Alert 1 of 2. Show next alert' }))
+    expect(stack).toHaveTextContent('A longer notice')
+    expect(stack).not.toHaveTextContent('Short notice')
     expect(screen.getByRole('region', { name: 'Workspace alerts' })).toBe(stack)
+  })
+
+  it('clears expired content after a failed refresh and tab resume, without completing an action', async () => {
+    shared.announcementBanners = [{ ...announcementBanner('Short-lived alert'), expiresAt: '2026-10-27T14:00:05Z' }]
+    prepareSharedSession('platform')
+    const { queryClient } = renderShell('/')
+    expect(await screen.findByText('Short-lived alert')).toBeVisible()
+    shared.announcementBannerError = new Error('Offline')
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['active-announcement-banners'] }) })
+    expect(screen.getByText('Short-lived alert')).toBeVisible()
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 6_000)
+    act(() => { window.dispatchEvent(new Event('pageshow')) })
+    expect(screen.queryByText('Short-lived alert')).not.toBeInTheDocument()
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0)
   })
 
   it('shows a plain-language global warning when banner alerts cannot be verified', async () => {
@@ -1808,7 +1857,8 @@ function renderShell(initialEntry: string) {
           <Route element={<AppShell />}>
             <Route path="/" element={<div>Platform home</div>} />
             <Route path="/support" element={<label>Unsaved note<input /></label>} />
-            <Route path="/actions" element={<div>Action Center workspace <Link to="/time">Attempt time route</Link></div>} />
+            <Route path="/actions" element={<div>Action Center workspace <Link to="/time">Attempt time route</Link><SygilantRelatedWork workflow="actions" /></div>} />
+            <Route path="/hr/people/:employeeId" element={<div>Legacy employee editor</div>} />
             <Route path="/my-documents" element={<div>My Documents workspace</div>} />
             <Route path="/sygsphere" element={<div>SygSphere workspace <Link to="/time">Attempt time route</Link></div>} />
             <Route path="/time" element={<div>Time route</div>} />

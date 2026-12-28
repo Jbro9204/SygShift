@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from '@tanstack/react-query'
 import { CheckCircle2, Clock3, Inbox, LifeBuoy, LockKeyhole, MessageSquare, RefreshCw, Search, Send, ShieldCheck, UserRoundCheck } from 'lucide-react'
@@ -85,7 +86,7 @@ export function SupportTicketsPage() {
   }, [selectedId, setParams, ticket?.id])
 
   return <div className="page page--support support-workspace">
-    <section className="page-intro support-hero"><div><p className="eyebrow">Help &amp; Support</p><h1>{workspace?.permissions.staffAccess ? 'Support Tickets' : 'My Support Tickets'}</h1><p className="page-summary">{workspace?.permissions.staffAccess ? 'Work the requests routed to your authorized roles. Administrators can access every ticket.' : 'Review your requests, responses, and current status in one place.'}</p></div><div className="support-hero__actions"><button className="secondary-button" onClick={() => void refresh()} type="button"><RefreshCw size={18} />Refresh</button><SupportHelpButton entry="workspace" /></div></section>
+    <section className="page-intro support-hero"><div><p className="eyebrow">Help &amp; Support</p><h1>{workspace?.permissions.staffAccess ? 'Support Tickets' : 'My Support Tickets'}</h1><p className="page-summary">{workspace?.permissions.staffAccess ? 'Work the requests routed to your authorized roles. Administrators can access every ticket.' : 'Review your requests, responses, and current status in one place.'}</p><SygilantRelatedWork workflow="support" /></div><div className="support-hero__actions"><button className="secondary-button" onClick={() => void refresh()} type="button"><RefreshCw size={18} />Refresh</button><SupportHelpButton entry="workspace" /></div></section>
     {!isSupabaseConfigured ? <DataStatePanel icon={LifeBuoy} title="Support needs the secure connection" tone="setup"><p>Connect the protected data service before submitting or reviewing tickets.</p></DataStatePanel> : <>
       {workspace && !workspaceQuery.isError && workspace.unreadNotifications > 0 ? <div className="inline-success"><MessageSquare size={18} />You have {workspace.unreadNotifications} unread ticket update{workspace.unreadNotifications === 1 ? '' : 's'}.</div> : null}
       <section className="support-board">

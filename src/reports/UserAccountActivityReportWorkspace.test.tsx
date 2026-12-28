@@ -27,6 +27,29 @@ beforeEach(() => {
 })
 
 describe('User Account Activity role filters', () => {
+  it('does not export the previous account list during the search delay, placeholder state or failed refresh', async () => {
+    getReport.mockResolvedValueOnce(userAccountActivityReportFixture({ totalCount: 30 }))
+    renderWorkspace(true)
+    await screen.findByRole('heading', { name: '30 matching employees' })
+    const excel = screen.getByRole('button', { name: 'Export Excel' })
+    const pdf = screen.getByRole('button', { name: 'Export PDF' })
+    expect(excel).toBeEnabled()
+    let refuse!: (error: Error) => void
+    getReport.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'training' } })
+    expect(excel).toBeDisabled()
+    expect(pdf).toBeDisabled()
+    fireEvent.click(excel)
+    expect(screen.queryByText('30 matching employees')).not.toBeInTheDocument()
+    await waitFor(() => expect(getReport).toHaveBeenLastCalledWith(expect.objectContaining({ search: 'training' })))
+    expect(pdf).toBeDisabled()
+    refuse(new Error('Account refresh unavailable'))
+    await screen.findByText('Account refresh unavailable')
+    expect(excel).toBeDisabled()
+    expect(pdf).toBeDisabled()
+    expect(getReport.mock.calls.some(([args]) => args?.export)).toBe(false)
+  })
+
   it.each([[0, '0 matching employees'], [1, '1 matching employee'], [2, '2 matching employees']] as const)('labels %i matches correctly', async (totalCount, label) => {
     getReport.mockResolvedValue(userAccountActivityReportFixture({ totalCount }))
     renderWorkspace()

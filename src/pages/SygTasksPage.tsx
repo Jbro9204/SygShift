@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useSygTasksCreation } from '../hooks/useSygTasksCreation'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -249,7 +250,7 @@ export function SygTasksPage() {
         {mode === 'boards' ? <BoardRail boards={authorizedBoards} selectedId={selectedBoard?.id} onAdd={openCreateBoard} onSelect={(board) => navigate(sygTaskPath(board.id))} /> : null}
         <section className="sygtasks-main">
           <header className="sygtasks-main__heading">
-            <div><p>{mode === 'my-work' ? 'Personal focus' : selectedBoard?.scope ?? 'Workspace'}</p><h2>{mode === 'my-work' ? 'My Work' : selectedBoard?.name ?? 'Choose a board'}</h2><span>{mode === 'my-work' ? 'My Work counts current tasks you own, follow, review or are assigned. The sidebar badge counts unread updates and active alarms.' : selectedBoard?.description || 'Work shared with this board.'}</span></div>
+            <div><p>{mode === 'my-work' ? 'Personal focus' : selectedBoard?.scope ?? 'Workspace'}</p><h2>{mode === 'my-work' ? 'My Work' : selectedBoard?.name ?? 'Choose a board'}</h2><span>{mode === 'my-work' ? 'My Work counts current tasks you own, follow, review or are assigned. The sidebar badge counts unread updates and active alarms.' : selectedBoard?.description || 'Work shared with this board.'}</span>{mode === 'my-work' ? <SygilantRelatedWork workflow="tasks" /> : null}</div>
             {mode === 'boards' && selectedBoard ? <div>{selectedBoard.canManageBoard ? <button type="button" className="sygtasks-button sygtasks-button--secondary" onClick={openBoardSettings}><Settings2 aria-hidden="true" size={17} />Board Settings</button> : null}{selectedBoard.canCreateTask ? <button type="button" className="sygtasks-button sygtasks-button--primary" onClick={openCreateTask}><Plus aria-hidden="true" size={17} />New Task</button> : null}</div> : null}
           </header>
           {mode === 'my-work' ? <SygTasksSummary summary={summary} /> : null}

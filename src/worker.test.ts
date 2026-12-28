@@ -187,6 +187,48 @@ function isOperationalClaim(input: RequestInfo | URL, init: RequestInit | undefi
 }
 
 describe('Cloudflare Worker boundary', () => {
+  it('checks checkpoint photo size, reused receipts and incomplete reads without deleting evidence', async () => {
+    const id = crypto.randomUUID()
+    const target = { bucket: 'patrol-evidence', objectKey: 'guard/hit/603.jpg', evidenceId: id }
+    const request = (path: string, body: object) => worker.fetch(new Request('https://app.sygshift.example/api/v1/patrol/' + path, {
+      method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    }), environment(new Response('asset'), configuredEnvironment))
+    let truncated = true
+    const mock = withClearMaintenanceStatus(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/rpc/service_begin_patrol_evidence_upload')) return Response.json({ ...target, status: 'stored' })
+      if (url.includes('/rpc/service_has_required_action_checkpoint')) return Response.json(false)
+      if (url.includes('/rpc/service_get_patrol_evidence_upload_target')) return Response.json(target)
+      if (url.includes('/rpc/service_complete_patrol_evidence_upload')) return Response.json({ evidenceId: id, status: 'stored' })
+      if (url.includes('/storage/v1/object/')) {
+        if (init?.method === 'HEAD') return new Response(null, { headers: { 'content-type': 'image/jpeg', 'content-length': '4' } })
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array([255]))
+            if (!truncated) controller.enqueue(new Uint8Array([216, 255, 1]))
+            controller.close()
+          },
+        }))
+      }
+      return Response.json({ ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000002',
+        username: 'fixture', display_name: 'Test Guard', role: 'guard', has_mfa: false, permissions: ['patrol.evidence.upload'] })
+    })
+    vi.stubGlobal('fetch', mock)
+    try {
+      const upload = { idempotencyKey: 'd4c1f529-f0c5-81e4-8f4c-c88d8fca5a80', filename: '603.jpg', mediaKind: 'photo', mimeType: 'image/jpeg' }
+      const path = 'hits/' + crypto.randomUUID() + '/evidence/upload-url'
+      expect((await request(path, { ...upload, byteSize: 26214401 })).status).toBe(413)
+      expect(await (await request(path, { ...upload, byteSize: 26214400 })).json()).toMatchObject({ status: 'stored', evidenceId: id })
+      const complete = 'evidence/' + id + '/complete'
+      expect((await request(complete, target)).status).toBe(502)
+      expect(mock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+      truncated = false
+      expect(await (await request(complete, target)).json()).toMatchObject({ status: 'stored', evidenceId: id })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each([
     ['support_ticket_opened', 'New ticket', 'Requester: Robin & Co'],
     ['support_ticket_received', 'Ticket received', 'Requester: Robin & Co'],

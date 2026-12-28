@@ -1,0 +1,49 @@
+import type { PatrolAssignment, PatrolMakeupObligation, PatrolObligation, PatrolWorkspace } from '../data/patrol'
+import type { TimekeepingDashboard } from '../data/timekeeping'
+
+export function openPatrol(assignment: PatrolAssignment) {
+  return assignment.status === 'active' && assignment.continuityStatus !== 'review_required'
+}
+
+export function outstanding(obligation: PatrolObligation) {
+  return !obligation.completedHitId && ['scheduled', 'due', 'late'].includes(obligation.status)
+}
+
+// The assigned revision, not the route builder's current version, owns all
+// stop rules. An older assignment may legitimately use a retired stop.
+export function requireCurrentStop(workspace: PatrolWorkspace, original: PatrolAssignment,
+  obligation: PatrolObligation | PatrolMakeupObligation | null, expectedStop: PatrolObligation | PatrolMakeupObligation) {
+  const current = workspace.assignments.find(item => item.id === original.id)
+  if (!current || !openPatrol(current) || current.employeeId !== workspace.actor.employeeId
+    || current.employeeId !== original.employeeId || current.shiftId !== original.shiftId
+    || current.routeId !== original.routeId || current.routeVersionId !== original.routeVersionId) {
+    throw new Error('Your patrol assignment changed or closed. Refresh My Patrol and ask Operations to verify the assigned route.')
+  }
+  const stop = obligation && 'makeupAssignmentId' in obligation
+    ? current.makeupObligations.find(item => item.id === obligation.id && item.makeupAssignmentId === obligation.makeupAssignmentId
+      && item.assignmentId === current.id && item.status === 'assigned')
+    : current.obligations.find(item => item.stopId === expectedStop.stopId && (!obligation || (item.id === obligation.id && outstanding(item))))
+  if (!stop || stop.stopId !== expectedStop.stopId || stop.allowPhotos !== expectedStop.allowPhotos
+    || stop.allowVideos !== expectedStop.allowVideos || stop.requireEvidence !== expectedStop.requireEvidence
+    || stop.locationConfigured !== expectedStop.locationConfigured) {
+    throw new Error('The assigned stop changed or is no longer available. Refresh My Patrol or contact Dispatch. No other stop was substituted.')
+  }
+}
+
+export function dutyEvent(dashboard: TimekeepingDashboard, target: PatrolAssignment) {
+  const event = dashboard.lastEvent
+  if (dashboard.employee.id !== target.employeeId || !event || event.voided || event.shiftId !== target.shiftId
+    || !['clock_in','break_end'].includes(event.kind)
+    || !dashboard.eligibleShifts.some(s => s.shiftId === target.shiftId && ['assigned','confirmed'].includes(s.status))) return null
+  return event.id
+}
+
+export function evidenceFileIssue(file: File) {
+  if (!file.size) return 'The selected file is empty.'
+  if (!['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm'].includes(file.type)) {
+    return 'Choose a JPEG, PNG or WebP photo, or an MP4, MOV or WebM video.'
+  }
+  if (file.type.startsWith('image/') && file.size > 26_214_400) return 'Checkpoint photos must be 25 MiB or smaller.'
+  if (file.size > 524_288_000) return 'Checkpoint videos must be 500 MiB or smaller.'
+  return ''
+}

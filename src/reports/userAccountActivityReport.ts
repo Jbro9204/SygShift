@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib'
+import { reportTimestamp } from './reportCriteria'
 import type { UserAccountActivityReport, UserAccountActivityRow } from '../data/userAccountActivityReport'
 import type { XlsxSheet } from '../lib/xlsxWorkbook'
 import { addReportPdfFooters, addReportPdfPage, drawReportPdfText, reportPdfColors, type ReportPdfPage } from './pdfReportLayout'
@@ -24,11 +25,7 @@ export const securityExceptionLabels: Record<UserAccountActivityRow['securityExc
 }
 
 export function formatAccountActivityDate(value: string | null): string {
-  if (!value) return 'Never'
-  return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit', day: '2-digit', year: 'numeric',
-    hour: 'numeric', minute: '2-digit', timeZone: 'America/Denver', timeZoneName: 'short',
-  }).format(new Date(value))
+  return reportTimestamp(value, undefined, 'Never')
 }
 
 export function userAccountActivityWorkbook(report: UserAccountActivityReport, filterDescription: string): XlsxSheet[] {

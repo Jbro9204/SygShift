@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ChevronLeft, ChevronRight, DatabaseZap, FileBarChart, Search, ShieldAlert } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { hasAnyEffectivePermission, patrolActivityReportPermissions } from '../app/accessPolicy'
+import { canAccessRoute, hasAnyEffectivePermission, patrolActivityReportPermissions } from '../app/accessPolicy'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import { getSessionContext } from '../data/auth'
 import { getOperationsReport } from '../data/operations'
 import { getTimekeepingOperationsReportPage } from '../data/timeOperations'
 import { isSupabaseConfigured } from '../lib/supabase'
+import { defaultReportRange, reportTimestamp, validReportRange } from '../reports/reportCriteria'
 import {
   getOperationalReportDefinition,
   operationalReportDefinitions,
@@ -47,29 +48,23 @@ function number(value: number): string {
   return new Intl.NumberFormat('en-US').format(value)
 }
 
-function isoDate(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-}
-
-function defaultRange() {
-  const through = new Date()
-  const from = new Date(through)
-  from.setDate(from.getDate() - 13)
-  return { from: isoDate(from), through: isoDate(through) }
-}
-
 function storedRange() {
   try {
     const parsed = JSON.parse(localStorage.getItem(rangeStorageKey) ?? '{}') as { from?: string; through?: string }
-    if (parsed.from && parsed.through) return { from: parsed.from, through: parsed.through }
+    if (typeof parsed.from === 'string' && typeof parsed.through === 'string' && validReportRange(parsed.from, parsed.through)) return { from: parsed.from, through: parsed.through }
   } catch {
     // A malformed local preference must not prevent Reports from opening.
   }
-  return defaultRange()
+  return defaultReportRange()
 }
 
 function saveRange(from: string, through: string) {
-  localStorage.setItem(rangeStorageKey, JSON.stringify({ from, through }))
+  if (!validReportRange(from, through)) return
+  try {
+    localStorage.setItem(rangeStorageKey, JSON.stringify({ from, through }))
+  } catch {
+    // Report navigation still works if the browser refuses local preferences.
+  }
 }
 
 function labelFor(field: string): string {
@@ -87,10 +82,7 @@ function valueFor(value: unknown, field?: string): string {
   if (typeof value === 'object') return JSON.stringify(value, null, 2)
   const text = String(value)
   if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
-    const parsed = new Date(text)
-    if (!Number.isNaN(parsed.valueOf())) {
-      return new Intl.DateTimeFormat('en-US', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Denver' }).format(parsed)
-    }
+    return reportTimestamp(text)
   }
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
     const [year, month, day] = text.split('-')
@@ -110,6 +102,15 @@ function RangeControls({ from, onChange, through }: { from: string; onChange: (f
   </div>
 }
 
+async function loadReportPage(request: Parameters<typeof getTimekeepingOperationsReportPage>[0]) {
+  const result = await getTimekeepingOperationsReportPage(request)
+  if (result.reportKey !== request.reportKey || result.fromDate !== request.fromDate || result.throughDate !== request.throughDate ||
+      result.scope !== request.scope || result.page !== request.page || result.pageSize !== request.pageSize) {
+    throw new Error('The returned report did not match your selection. Refresh the report to try again.')
+  }
+  return result
+}
+
 function ReportCatalogCard({ category, description, path, title }: { category: string; description: string; path: string; title: string }) {
   return <article className="reports-report-card"><div className="reports-report-card__copy"><p className="eyebrow">{category}</p><h3>{title}</h3><p>{description}</p></div><Link className="secondary-button reports-report-card__action" to={path}>Open report</Link></article>
 }
@@ -120,23 +121,24 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
   const canViewLicensingReport = permissions.includes('licensing.view')
   const canViewPatrolReport = hasAnyEffectivePermission({ permissions }, patrolActivityReportPermissions)
   const canViewVacancyPatrolFinanceReport = permissions.includes('patrol.recovery.finance.view')
-  const canViewClientReport = permissions.includes('clients.activity.view') || permissions.includes('clients.manage')
+  const canViewClientReport = canAccessRoute('/clients', { permissions }) &&
+    (permissions.includes('clients.activity.view') || permissions.includes('clients.manage'))
   const canViewHrReports = permissions.includes('hr.reporting.view')
   const canViewAccountActivityReport = permissions.includes('reports.account_activity.view')
   const reportQuery = useQuery({ queryKey: ['operations-report'], queryFn: getOperationsReport, enabled: isSupabaseConfigured && canViewOperationalSummary })
   const attentionQuery = useQuery({
     queryKey: ['reports-attention-preview', from, through],
-    queryFn: () => getTimekeepingOperationsReportPage({ reportKey: 'timekeepingExceptions', fromDate: from, throughDate: through, scope: 'active', sort: 'priority', page: 1, pageSize: 10 }),
-    enabled: isSupabaseConfigured && through >= from && canViewTimeReports,
+    queryFn: () => loadReportPage({ reportKey: 'timekeepingExceptions', fromDate: from, throughDate: through, scope: 'active', sort: 'priority', page: 1, pageSize: 10 }),
+    enabled: isSupabaseConfigured && validReportRange(from, through) && canViewTimeReports,
   })
 
   if (!isSupabaseConfigured) return <DataStatePanel icon={DatabaseZap} title="Reports need the secure connection" tone="setup"><p>Reports become available after the protected data connection is restored.</p></DataStatePanel>
-  if (canViewOperationalSummary && reportQuery.isPending) return <DataStatePanel icon={FileBarChart} title="Loading report library"><p>Gathering current operational totals.</p></DataStatePanel>
-  if (canViewOperationalSummary && reportQuery.isError) return <DataStatePanel icon={ShieldAlert} title="Reports unavailable" tone="error"><p>{reportQuery.error.message}</p></DataStatePanel>
 
-  const report = reportQuery.data
-  const attentionRows = attentionQuery.data?.rows.slice(0, 5) ?? []
+  const report = canViewOperationalSummary && reportQuery.isSuccess ? reportQuery.data : null
+  const attentionRows = canViewTimeReports && attentionQuery.isSuccess ? attentionQuery.data.rows.slice(0, 5) : []
   return <>
+    {canViewOperationalSummary && reportQuery.isPending ? <p role="status">Gathering current operational totals…</p> : null}
+    {canViewOperationalSummary && reportQuery.isError ? <p role="alert">Operational totals unavailable. {reportQuery.error.message}</p> : null}
     {report ? <section className="operations-metrics reports-metric-grid" aria-label="Reports overview">
       <article><span>Published weeks</span><strong>{number(report.schedule.weeks)}</strong><small>{number(report.schedule.shifts)} scheduled shifts</small></article>
       <article><span>Assigned slots</span><strong>{number(report.schedule.assignedSlots)}</strong><small>{number(report.schedule.openShifts)} open</small></article>
@@ -150,14 +152,17 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
 
     {canViewTimeReports ? <section className="operations-panel reports-attention" aria-labelledby="reports-attention-title">
       <div className="reports-section-heading"><div><p className="eyebrow">Attention preview</p><h2 id="reports-attention-title">Items needing review</h2><p>The five highest-priority timekeeping items in the selected range.</p></div><Link className="secondary-button" to={`/reports/timekeepingExceptions?from=${from}&through=${through}&scope=active&sort=priority`}>Open full report</Link></div>
-      {attentionQuery.isPending ? <div className="report-empty">Loading attention items…</div> : null}
+      {!validReportRange(from, through) ? <p role="alert">Choose a valid date range of 366 days or fewer.</p>
+        : attentionQuery.isPending ? <div className="report-empty">Loading attention items…</div> : null}
       {attentionQuery.isError ? <div className="shell-alert" role="alert">{attentionQuery.error.message}</div> : null}
       {!attentionQuery.isPending && !attentionQuery.isError && attentionRows.length === 0 ? <div className="report-empty">No unresolved timekeeping items are in this range.</div> : null}
       {attentionRows.length ? <div className="reports-attention-list">{attentionRows.map((row, index) => <article key={rowKey(row, index)}><div><strong>{valueFor(row.employeeName)}</strong><span>{valueFor(row.exceptionCode)} · {valueFor(row.sitePost)}</span></div><span>{valueFor(row.scheduledStartAt ?? row.detectedAt)}</span></article>)}</div> : null}
     </section> : null}
 
     {report ? <section className="operations-panel reports-snapshot" aria-labelledby="reports-snapshot-title">
-      <div className="reports-section-heading"><div><p className="eyebrow">Operational snapshot</p><h2 id="reports-snapshot-title">Current activity</h2></div><Link className="secondary-button" to="/payroll">Open Payroll</Link></div>
+      <div className="reports-section-heading"><div><p className="eyebrow">Operational snapshot</p><h2 id="reports-snapshot-title">Current activity</h2></div>
+        {canAccessRoute('/payroll', { permissions }) && <Link className="secondary-button" to="/payroll">Open Payroll</Link>}
+      </div>
       <div className="reports-snapshot-grid">
         <article><h3>Active employees by role</h3>{report.people.activeBreakdown ? <>
           <dl>
@@ -180,7 +185,7 @@ function ReportLibrary({ from, permissions, through }: { from: string; permissio
         {canViewHrReports ? <ReportCatalogCard category="HR attendance" description="Identify employees who called out with less than four hours’ notice, including after-start and no-call/no-show records, coverage outcomes, repeat occurrences, and HR review status." path={`/reports/shortNoticeCallOuts?from=${from}&through=${through}`} title="Short-Notice Call-Outs" /> : null}
         {canViewTimeReports ? <ReportCatalogCard category="Workforce planning" description="Review daily, consecutive and weekly overtime projections, contributing shifts and armed Flex capacity." path="/reports/scheduledOvertimeForecast" title="Scheduled Overtime Forecast" /> : null}
         {canViewClientReport ? <ReportCatalogCard category="Client operations" description="Review client status, renewals, linked sites, contacts, protected documents, shifts, patrol hits, incidents, and service history." path="/clients" title="Client Portfolio & Activity" /> : null}
-        {canViewPatrolReport ? <ReportCatalogCard category="Patrol operations" description="Review required, completed, missed, makeup, extra, incident, location, and protected-evidence activity." path="/reports/patrolActivity" title="Patrol Activity" /> : null}
+        {canViewPatrolReport ? <ReportCatalogCard category="Patrol operations" description="Review required, completed, missed, makeup, extra, incident, location, and protected-evidence activity." path={`/reports/patrolActivity?from=${from}&through=${through}`} title="Patrol Activity" /> : null}
         {canViewVacancyPatrolFinanceReport ? <ReportCatalogCard category="Finance & patrol" description="Reconcile regular schedule vacancies replaced by Patrol service, completed hits, and the documented billing disposition without creating duplicate charges." path={`/reports/vacancyPatrolFinance?from=${from}&through=${through}`} title="Vacancy Patrol Coverage & Billing" /> : null}
         {canViewLicensingReport ? <ReportCatalogCard category="Licensing & credentials" description="See who is licensed, expiring, expired, pending review, restricted, or missing a required license." path="/reports/licensingStatus" title="Guard Licensing Status" /> : null}
         {canViewTimeReports ? operationalReportDefinitions.map((definition) => <ReportCatalogCard category="Time & attendance" description={definition.description} key={definition.key} path={`/reports/${definition.key}?from=${from}&through=${through}&scope=active&sort=priority`} title={definition.title} />) : null}
@@ -202,10 +207,12 @@ function ReportWorkspace({ definition, from, onRangeChange, through }: { definit
   const scope = scopeValue === 'archive' || scopeValue === 'all' ? scopeValue : 'active'
   const sortValue = searchParams.get('sort')
   const sort = sortValue === 'newest' || sortValue === 'oldest' || sortValue === 'employee' ? sortValue : 'priority'
-  const filterValue = searchParams.get('filter') ?? ''
+  const filterValue = definition.filter?.options.find(option => option.value === searchParams.get('filter'))?.value ?? ''
   const rawPageSize = Number(searchParams.get('pageSize') ?? 10)
   const pageSize = pageSizes.includes(rawPageSize as 10 | 25 | 50) ? rawPageSize as 10 | 25 | 50 : 10
-  const page = Math.max(1, Number(searchParams.get('page') ?? 1) || 1)
+  const requestedPage = Number(searchParams.get('page'))
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 && (requestedPage - 1) * pageSize < 2_147_483_647 ? requestedPage : 1
+  const valid = validReportRange(from, through)
 
   const updateParameters = (changes: Record<string, string | number | null>) => {
     const next = new URLSearchParams(searchParams)
@@ -218,9 +225,8 @@ function ReportWorkspace({ definition, from, onRangeChange, through }: { definit
 
   const query = useQuery({
     queryKey: ['operational-report-page', definition.key, from, through, scope, search, filterValue, sort, page, pageSize],
-    queryFn: () => getTimekeepingOperationsReportPage({ reportKey: definition.key, fromDate: from, throughDate: through, scope, search, filterKey: definition.filter?.key, filterValue, sort, page, pageSize }),
-    enabled: isSupabaseConfigured && through >= from,
-    placeholderData: (previous) => previous,
+    queryFn: () => loadReportPage({ reportKey: definition.key, fromDate: from, throughDate: through, scope, search, filterKey: definition.filter?.key, filterValue, sort, page, pageSize }),
+    enabled: isSupabaseConfigured && valid,
   })
 
   return <>
@@ -233,17 +239,18 @@ function ReportWorkspace({ definition, from, onRangeChange, through }: { definit
         <label><span>Sort</span><select onChange={(event) => updateParameters({ sort: event.target.value, page: 1 })} value={sort}><option value="priority">Priority</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="employee">Employee name</option></select></label>
         <label><span>Rows</span><select onChange={(event) => updateParameters({ pageSize: event.target.value, page: 1 })} value={pageSize}>{pageSizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
       </div>
-      <div className="reports-scope-tabs" role="tablist" aria-label="Report status"><button aria-selected={scope === 'active'} className={scope === 'active' ? 'reports-scope-tab reports-scope-tab--active' : 'reports-scope-tab'} onClick={() => updateParameters({ scope: 'active', page: 1 })} role="tab" type="button">{definition.activeLabel}{query.data ? ` (${number(query.data.activeCount)})` : ''}</button><button aria-selected={scope === 'archive'} className={scope === 'archive' ? 'reports-scope-tab reports-scope-tab--active' : 'reports-scope-tab'} onClick={() => updateParameters({ scope: 'archive', page: 1 })} role="tab" type="button">{definition.archiveLabel}{query.data ? ` (${number(query.data.archiveCount)})` : ''}</button></div>
+      <div className="reports-scope-tabs" role="tablist" aria-label="Report status"><button aria-selected={scope === 'active'} className={scope === 'active' ? 'reports-scope-tab reports-scope-tab--active' : 'reports-scope-tab'} onClick={() => updateParameters({ scope: 'active', page: 1 })} role="tab" type="button">{definition.activeLabel}{query.isSuccess ? ` (${number(query.data.activeCount)})` : ''}</button><button aria-selected={scope === 'archive'} className={scope === 'archive' ? 'reports-scope-tab reports-scope-tab--active' : 'reports-scope-tab'} onClick={() => updateParameters({ scope: 'archive', page: 1 })} role="tab" type="button">{definition.archiveLabel}{query.isSuccess ? ` (${number(query.data.archiveCount)})` : ''}</button><button aria-selected={scope === 'all'} className={scope === 'all' ? 'reports-scope-tab reports-scope-tab--active' : 'reports-scope-tab'} onClick={() => updateParameters({ scope: 'all', page: 1 })} role="tab" type="button">All{query.isSuccess ? ` (${number(query.data.activeCount + query.data.archiveCount)})` : ''}</button></div>
     </section>
     <section className="operations-panel reports-results" aria-live="polite">
-      <div className="reports-section-heading"><div><p className="eyebrow">Results</p><h2>{query.data ? `${number(query.data.totalCount)} records` : 'Loading records'}</h2></div><Link className="secondary-button reports-canonical-link" to={definition.canonicalPath}>{definition.canonicalLabel}</Link></div>
-      {query.isPending ? <div className="report-empty">Loading report results…</div> : null}
+      <div className="reports-section-heading"><div><p className="eyebrow">Results</p><h2>{query.isSuccess ? `${number(query.data.totalCount)} record${query.data.totalCount === 1 ? '' : 's'}` : valid && query.isPending ? 'Loading records' : 'Report results'}</h2></div><Link className="secondary-button reports-canonical-link" to={definition.canonicalPath}>{definition.canonicalLabel}</Link></div>
+      {!valid ? <p role="alert">Choose a valid date range of 366 days or fewer.</p>
+        : query.isPending ? <div className="report-empty">Loading report results…</div> : null}
       {query.isError ? <DataStatePanel icon={ShieldAlert} title="Report unavailable" tone="error"><p>{query.error.message}</p><p>Your access is verified on the server before any report data is returned.</p></DataStatePanel> : null}
-      {!query.isPending && !query.isError && query.data?.rows.length === 0 ? <div className="report-empty">No records match this date range and these filters.</div> : null}
-      {query.data?.rows.length ? <div className="reports-result-list">{query.data.rows.map((row, index) => <ReportResultCard definition={definition} key={rowKey(row, index)} onInspect={() => setSelectedRow(row)} row={row} />)}</div> : null}
-      {query.data && query.data.totalPages > 1 ? <div className="reports-pagination" aria-label="Report pages"><button className="secondary-button" disabled={page <= 1 || query.isFetching} onClick={() => updateParameters({ page: page - 1 })} type="button"><ChevronLeft aria-hidden="true" size={18} />Previous</button><span>Page {page} of {query.data.totalPages}</span><button className="secondary-button" disabled={page >= query.data.totalPages || query.isFetching} onClick={() => updateParameters({ page: page + 1 })} type="button">Next<ChevronRight aria-hidden="true" size={18} /></button></div> : null}
+      {!query.isPending && !query.isError && query.isSuccess && query.data.rows.length === 0 ? <div className="report-empty">No records match this date range and these filters.</div> : null}
+      {query.isSuccess && query.data.rows.length ? <div className="reports-result-list">{query.data.rows.map((row, index) => <ReportResultCard definition={definition} key={rowKey(row, index)} onInspect={() => setSelectedRow(row)} row={row} />)}</div> : null}
+      {query.isSuccess && query.data.totalPages > 1 ? <div className="reports-pagination" aria-label="Report pages"><button className="secondary-button" disabled={page <= 1 || query.isFetching} onClick={() => updateParameters({ page: page - 1 })} type="button"><ChevronLeft aria-hidden="true" size={18} />Previous</button><span>Page {page} of {query.data.totalPages}</span><button className="secondary-button" disabled={page >= query.data.totalPages || query.isFetching} onClick={() => updateParameters({ page: page + 1 })} type="button">Next<ChevronRight aria-hidden="true" size={18} /></button></div> : null}
     </section>
-    {selectedRow ? <ModalDialog className="reports-detail-modal" description="Read-only report detail. Operational changes are completed in the linked source workspace." onClose={() => setSelectedRow(null)} title={definition.title}><div className="reports-detail-grid">{definition.detailFields.map((field) => <div key={field}><span>{labelFor(field)}</span><strong>{valueFor(selectedRow[field], field)}</strong></div>)}</div><div className="modal-actions"><Link className="primary-action" to={definition.canonicalPath}>{definition.canonicalLabel}</Link><button className="secondary-button" onClick={() => setSelectedRow(null)} type="button">Close</button></div></ModalDialog> : null}
+    {selectedRow && query.isSuccess && query.data.rows.includes(selectedRow) ? <ModalDialog className="reports-detail-modal" description="Read-only report detail. Operational changes are completed in the linked source workspace." onClose={() => setSelectedRow(null)} title={definition.title}><div className="reports-detail-grid">{definition.detailFields.map((field) => <div key={field}><span>{labelFor(field)}</span><strong>{valueFor(selectedRow[field], field)}</strong></div>)}</div><div className="modal-actions"><Link className="primary-action" to={definition.canonicalPath}>{definition.canonicalLabel}</Link><button className="secondary-button" onClick={() => setSelectedRow(null)} type="button">Close</button></div></ModalDialog> : null}
   </>
 }
 
@@ -265,7 +272,7 @@ export function ReportsPage() {
     queryFn: getSessionContext,
     queryKey: ['session-context'],
   })
-  const permissions = sessionQuery.data?.permissions ?? []
+  const permissions = sessionQuery.isSuccess ? sessionQuery.data.permissions : []
   const canViewLicensingStatusReport = permissions.includes('licensing.view')
   const canExportLicensingStatusReport = permissions.includes('reports.export')
   const canViewPatrolActivityReport = hasAnyEffectivePermission({ permissions }, patrolActivityReportPermissions)
@@ -295,6 +302,7 @@ export function ReportsPage() {
     setSearchParams(next)
   }
 
+  if (!isSupabaseConfigured) return <DataStatePanel icon={DatabaseZap} title="Reports need the secure connection" tone="setup"><p>Reports become available after the protected data connection is restored.</p></DataStatePanel>
   return <div className="page page--reports">
     {!reportKey ? <section className="page-intro reports-page-intro"><div><p className="eyebrow">Operations</p><h1>Reports</h1><p className="page-summary">Choose a focused operational report without loading every record into one screen.</p></div><RangeControls from={from} onChange={changeRange} through={through} /></section> : null}
     {reportKey && !definition && !isLicensingStatusReport && !isPatrolActivityReport && !isScheduledOvertimeForecast && !isShortNoticeCallOutReport && !isUserAccountActivityReport && !isVacancyPatrolFinanceReport ? <DataStatePanel icon={ShieldAlert} title="Report not found" tone="error"><p>This report is not part of the approved report library.</p><Link className="secondary-button" to="/reports">Return to Reports</Link></DataStatePanel> : null}
@@ -310,8 +318,9 @@ export function ReportsPage() {
     {isLicensingStatusReport && sessionQuery.isSuccess && !canViewLicensingStatusReport ? <DataStatePanel icon={ShieldAlert} title="Licensing report access required" tone="error"><p>This report contains protected licensing information and requires Licensing access with verified MFA.</p><Link className="secondary-button" to="/reports">Return to Reports</Link></DataStatePanel> : null}
     {isLicensingStatusReport && canViewLicensingStatusReport ? <LicensingStatusReportWorkspace canExport={canExportLicensingStatusReport} /> : null}
     {isPatrolActivityReport && sessionQuery.isPending ? <DataStatePanel icon={FileBarChart} title="Verifying Patrol report access"><p>Checking your current Patrol reporting permissions.</p></DataStatePanel> : null}
+    {isPatrolActivityReport && sessionQuery.isError ? <DataStatePanel icon={ShieldAlert} title="Report access unavailable" tone="error"><p>{sessionQuery.error.message}</p><button className="secondary-button" onClick={() => void sessionQuery.refetch()} type="button">Retry</button></DataStatePanel> : null}
     {isPatrolActivityReport && sessionQuery.isSuccess && !canViewPatrolActivityReport ? <DataStatePanel icon={ShieldAlert} title="Patrol report access required" tone="error"><p>This report requires protected Patrol reporting access.</p><Link className="secondary-button" to="/reports">Return to Reports</Link></DataStatePanel> : null}
-    {isPatrolActivityReport && canViewPatrolActivityReport ? <PatrolActivityReportWorkspace /> : null}
+    {isPatrolActivityReport && canViewPatrolActivityReport ? <PatrolActivityReportWorkspace from={from} through={through} onRangeChange={changeRange} /> : null}
     {isScheduledOvertimeForecast && sessionQuery.isPending ? <DataStatePanel icon={FileBarChart} title="Verifying scheduled overtime access"><p>Checking your current Time reporting permission.</p></DataStatePanel> : null}
     {isScheduledOvertimeForecast && sessionQuery.isError ? <DataStatePanel icon={ShieldAlert} title="Report access unavailable" tone="error"><p>{sessionQuery.error.message}</p></DataStatePanel> : null}
     {isScheduledOvertimeForecast && sessionQuery.isSuccess && !canViewScheduledOvertimeForecast ? <DataStatePanel icon={ShieldAlert} title="Scheduled overtime report access required" tone="error"><p>This report requires protected Time reporting access with verified MFA.</p><Link className="secondary-button" to="/reports">Return to Reports</Link></DataStatePanel> : null}

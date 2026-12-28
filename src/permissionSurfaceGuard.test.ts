@@ -184,7 +184,8 @@ describe('permission surface guardrails', () => {
 
   it('keeps workspace announcement banners multi-entry and audience-aware', () => {
     expect(appShell).toContain('getActiveAnnouncementBanners')
-    expect(appShell).toContain('WORKSPACE_ALERT_ROTATE_MS')
+    expect(appShell).not.toContain('WORKSPACE_ALERT_ROTATE_MS')
+    expect(appShell).toContain("['active-announcement-banners', verificationEmployeeId, verificationAccessGeneration]")
     expect(appShell).toContain('WorkspaceAlertStrip')
     expect(appShell).toContain('payroll-export-reminder-')
     expect(workspaceAlertMigration).toContain('public.get_active_announcement_banners()')

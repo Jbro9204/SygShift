@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { isolatedPostgresRuntime, startIsolatedPostgres, stopIsolatedPostgres } from './isolated-postgres-startup.mjs'
+
+// Synthetic, loopback-only PostgreSQL. Never inherit a hosted connection.
+const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PG|^(?:DATABASE_URL|SUPABASE_)/iu.test(key)))
+const { bin, extension } = isolatedPostgresRuntime({ platform: process.platform, environment })
+const directory = mkdtempSync(join(tmpdir(), 'sygshift-patrol-evidence-'))
+const data = join(directory, 'data')
+const listener = createServer()
+await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve) })
+const { port } = listener.address()
+await new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))
+const run = (name, args, input) => {
+  const result = spawnSync(join(bin, name + extension), args, {
+    input, encoding: 'utf8', env: environment, windowsHide: true, timeout: 30000,
+    ...(name === 'pg_ctl' ? { stdio: 'ignore' } : {}),
+  })
+  assert.equal(result.status, 0, result.stderr || result.error?.message)
+  return (result.stdout ?? '').trim()
+}
+const sql = input => run('psql', ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port), '-U', 'postgres',
+  '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], input)
+const read = file => readFileSync('supabase/' + file, 'utf8').replaceAll('\r\n', '\n')
+const original = read('migrations/20260902110000_enterprise_patrol_operations.sql')
+const vacancy = read('migrations/20260928021235_vacancy_patrol_service_recovery.sql')
+const continuity = read('migrations/20261118134218_activate_patrol_schedule_continuity.sql')
+const between = (start, end, source = original) => {
+  const index = source.indexOf(start)
+  const stop = source.indexOf(end, index)
+  assert(index >= 0 && stop > index)
+  return source.slice(index, stop)
+}
+const migration = read('migrations/20261228193000_patrol_checkpoint_evidence_recovery.sql')
+const facts = read('migrations/20261228201028_patrol_checkpoint_fact_guards.sql')
+assert.match(facts, /^begin;[\s\S]*\bcommit;\s*$/iu)
+assert.match(migration, /^begin;[\s\S]*\bcommit;\s*$/iu)
+const rehearsal = [
+  'begin;', 'set local plpgsql.check_asserts=on;',
+  read('tests/patrol_evidence_fixture.sql'),
+  between('create table public.patrol_hit_evidence (', '\n);') + '\n);',
+  between('create or replace function public.save_patrol_hit(', 'create or replace function public.assign_patrol_makeup('),
+  between('do $patch_patrol_evidence_predicate$', 'do $vacancy_patrol_release_checks$', vacancy),
+  'do $$ declare definition text; begin',
+  between("  definition:=pg_get_functiondef('public.save_patrol_hit(", '  -- Record the normalizer', continuity),
+  'end $$;',
+  between('create or replace function public.save_patrol_hit(', 'revoke all on function public.save_patrol_hit(', continuity),
+  between('create or replace function public.service_begin_patrol_evidence_upload(', 'create or replace function public.service_fail_patrol_evidence_upload('),
+  read('tests/patrol_evidence_before.sql'),
+  migration.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, ''),
+  facts.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, ''),
+  read('tests/patrol_evidence_recovery.sql'), read('tests/patrol_checkpoint_facts.sql'),
+  read('tests/tamara_time_zone_rehearsal.sql'), 'rollback;',
+].join('\n')
+for (const [keyword, expected] of [['begin;',1], ['commit;',0], ['rollback;',1]]) {
+  assert.equal(rehearsal.split('\n').filter(line => line.trim().toLowerCase() === keyword).length, expected, keyword)
+}
+let started = false
+let failure
+try {
+  run('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8'])
+  startIsolatedPostgres({ data, directory, port, run, utc:true })
+  started = true
+  assert.equal(sql(rehearsal), '')
+  assert.equal(sql("select to_regclass('public.patrol_hit_evidence') is null"), 't')
+  console.log('Patrol evidence: valid photos, existing video, size limits, replay, rejection, ownership, stored receipts, duty checks and temporary TAMARA zone proposal passed; rolled back; no production connections.')
+} catch (error) {
+  failure = error
+  throw error
+} finally {
+  stopIsolatedPostgres({ data, run, started, priorError: failure })
+  rmSync(directory, { recursive: true, force: true })
+}

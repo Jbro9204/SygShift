@@ -8,7 +8,8 @@ import { isolatedPostgresRuntime, startIsolatedPostgres, stopIsolatedPostgres } 
 
 assert.equal(process.versions.node, '24.19.0')
 const arguments_ = process.argv.slice(2)
-assert(arguments_.length === 0 || (arguments_.length === 2 && arguments_[0] === '--release-rehearsal' && isAbsolute(arguments_[1])), 'Use only --release-rehearsal <absolute Sygilant root>')
+const routeCodesOnly = arguments_.length === 1 && arguments_[0] === '--route-codes-only'
+assert(routeCodesOnly || arguments_.length === 0 || (arguments_.length === 2 && arguments_[0] === '--release-rehearsal' && isAbsolute(arguments_[1])), 'Use only --route-codes-only or --release-rehearsal <absolute Sygilant root>')
 const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PG|^(?:DATABASE_URL|SUPABASE_)/iu.test(key)))
 const { bin, extension } = isolatedPostgresRuntime({ platform: process.platform, environment, override: process.env.PATROL_TEST_POSTGRES_BIN })
 const directory = mkdtempSync(join(tmpdir(), 'sygshift-route-builder-'))
@@ -101,11 +102,13 @@ insert into public.shift_assignments values('70000000-0000-4000-8000-00000000000
 let checks=0
 const check=(actual,expected,label)=>{assert.deepEqual(actual,expected,label);checks+=1}
 function rejected(statement,state){sql(`do $test$ begin begin ${statement} raise exception 'Expected rejection did not occur';exception when sqlstate '${state}' then null;end;end $test$;`);checks+=1}
-let started=false, priorError
-try {
-  run('initdb',['-D',data,'-U','postgres','--auth-local=trust','--auth-host=trust','--encoding=UTF8','--locale=C'])
-  startIsolatedPostgres({data,directory,port,run,utc:true});started=true
-  sql(setup)
+const concurrent=(statement)=>new Promise((yes,no)=>{
+  const child=spawn(join(bin,'psql'+extension),connection,{env:environment,windowsHide:true,stdio:'pipe'});let output='',error=''
+  child.stdout.on('data',(value)=>{output+=value});child.stderr.on('data',(value)=>{error+=value})
+  const timer=setTimeout(()=>child.kill(),15_000)
+  child.once('error',no);child.once('close',(code)=>{clearTimeout(timer);if(code===0)yes(output.trim());else no(new Error(error))});child.stdin.end(context()+statement)
+})
+async function verifyExistingRouteBuilder() {
   if (arguments_.length) {
     const { renderPatrolRelease } = await import('./patrol-release-sql.mjs')
     const supplementalTables = ['auth.users','auth.identities','auth.mfa_factors','auth.sessions',
@@ -273,12 +276,6 @@ try {
   check(sql('begin;'+context()+save(rollbackPayload)+'rollback;').includes('-'),true,'Rollback-only save executed')
   check(sql("select count(*) from public.patrol_routes where code='rollback-check'"),'0','Rollback-only save retained no route')
   const concurrentPayload=route(id(8),{code:'concurrent-retry'})
-  const concurrent=(statement)=>new Promise((yes,no)=>{
-    const child=spawn(join(bin,'psql'+extension),connection,{env:environment,windowsHide:true,stdio:'pipe'});let output='',error=''
-    child.stdout.on('data',(value)=>{output+=value});child.stderr.on('data',(value)=>{error+=value})
-    const timer=setTimeout(()=>child.kill(),15_000)
-    child.once('error',no);child.once('close',(code)=>{clearTimeout(timer);if(code===0)yes(output.trim());else no(new Error(error))});child.stdin.end(context()+statement)
-  })
   const copies=await Promise.all([concurrent(save(concurrentPayload)),concurrent(save(concurrentPayload))])
   check(copies[0],copies[1],'Concurrent exact retry deduplicates')
   check(sql("select count(*) from public.patrol_routes where code='concurrent-retry'"),'1','One concurrent route')
@@ -288,5 +285,62 @@ try {
   check(competing.filter((result)=>result.status==='fulfilled').length,1,'Only one competing edit succeeds')
   check(competing.filter((result)=>result.status==='rejected'&&result.reason.message.includes('Load the latest version')).length,1,'Competing stale edit requires reload')
   check(sql(`select count(*) from public.patrol_route_versions where route_id='${concurrentRouteId}'`),'2','No lost-update version is inserted')
-  console.log(JSON.stringify({passed:true,checks,syntheticOnly:true,productionConnections:0,rollbackVerified:true,concurrentRetryVerified:true,protectedRecordsUnchanged:true,releaseRehearsalVerified:arguments_.length>0,artifacts:directory}))
+}
+
+async function verifyRouteCodes() {
+  const migration = read('supabase/migrations/20261228200723_patrol_route_automatic_code.sql')
+  const before = sql("select md5(pg_get_functiondef('public.save_patrol_route(jsonb)'::regprocedure))")
+  sql(migration.replace(/commit;\s*$/u,'rollback;'))
+  check(sql("select md5(pg_get_functiondef('public.save_patrol_route(jsonb)'::regprocedure))"),before,'Rehearsal rolled back exact route writer')
+  sql(migration)
+  const generated = (n,name='Cherry Tree — Overnight!') => route(id(1000+n),{name,autoCode:true,code:'ignored-client-code'})
+  const assigned = (routeId) => sql(`select code from public.patrol_routes where id='${routeId}'`)
+  const savedVersion = (routeId) => sql(`select current_version_id from public.patrol_routes where id='${routeId}'`)
+  rejected(context(guard)+save(generated(1)), '42501')
+  rejected(context(manager,false)+save(generated(1)), '42501')
+  const original = generated(1)
+  const firstId = sql(context()+save(original))
+  const base = 'cherry-tree-overnight'
+  check(assigned(firstId),base,'Automatic code comes from the name')
+  check(sql(`select name from public.patrol_routes where id='${firstId}'`),original.name,'Display name preserved')
+  const rename = { ...original,id:firstId,idempotencyKey:id(2000),expectedVersionId:savedVersion(firstId),name:'Renamed',code:base,status:'archived' }
+  rejected(context()+save({...rename,code:'renamed'}),'22023')
+  check(sql(context()+save(rename)),firstId,'Rename and archive do not regenerate the code')
+  const saves = Array.from({length:8},(_,i)=>generated(i+2))
+  const ids = await Promise.all([...saves,...saves.slice(0,3)].map(input=>concurrent(save(input))))
+  check(ids.slice(-3),ids.slice(0,3),'Concurrent retries retain the same route')
+  check(new Set(ids).size,8,'Each distinct create yields exactly one route')
+  check(sql(`select string_agg(code,',' order by code) from public.patrol_routes where code like '${base}%'`),
+    [base,...saves.map((_,i)=>base+'-'+(i+2))].join(','),'Serialized suffixes include archived routes')
+  check(sql(context()+save(original)),firstId,'Late retry cannot issue a different code')
+  rejected(context()+save({...original,name:'Other'}),'PT409')
+  check(sql(context()+save({...rename,status:'draft',expectedVersionId:savedVersion(firstId),idempotencyKey:id(2001)})),firstId,'Restore retains identity')
+  check(assigned(firstId),base,'Restore retains saved code')
+  const long = 'A'.repeat(60)+'-long-route'
+  for (const [n,name,expected] of [[31,long,'a'.repeat(60)+'-lo'],[32,long,'a'.repeat(60)+'-2'],[33,'X','patrol'],[34,'巡回','patrol-2'],[35,'////','patrol-3']]) {
+    check(assigned(sql(context()+save(generated(n,name)))),expected,'Short, non-ASCII, long and punctuation fallback')
+  }
+  const automatic = generated(40,'No client code')
+  delete automatic.code
+  delete automatic.autoCode
+  check(assigned(sql(context()+save(automatic))),'no-client-code','Name alone supplies a valid code')
+  const beforeRetry = sql("select count(*) from public.patrol_routes")
+  sql("begin;"+context()+save(generated(55))+"rollback;")
+  check(sql("select count(*) from public.patrol_routes"),beforeRetry,'Uncommitted automatic save leaves no route')
+  check(assigned(sql(context()+save(generated(55)))),base+'-10','Rolled-back code is not skipped')
+}
+
+let started=false, priorError
+try {
+  run('initdb',['-D',data,'-U','postgres','--auth-local=trust','--auth-host=trust','--encoding=UTF8','--locale=C'])
+  startIsolatedPostgres({data,directory,port,run,utc:true});started=true
+  if (routeCodesOnly) {
+    sql(setup.slice(0,setup.indexOf('insert into public.schedules')))
+    sql(read('supabase/migrations/20261117182334_patrol_route_builder_integrity.sql'))
+  } else {
+    sql(setup)
+    await verifyExistingRouteBuilder()
+  }
+  await verifyRouteCodes()
+  console.log(JSON.stringify({passed:true,checks,syntheticOnly:true,productionConnections:0,rollbackVerified:true,concurrentRetryVerified:true,protectedRecordsUnchanged:true,automaticCodesVerified:true,routeCodesOnly,releaseRehearsalVerified:arguments_.length===2,artifacts:directory}))
 } catch(error){priorError=error;throw error} finally {stopIsolatedPostgres({data,run,started,priorError})}

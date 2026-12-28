@@ -89,8 +89,12 @@ export function UserAccountActivityReportWorkspace({ canExport }: { canExport: b
     queryFn: () => getUserAccountActivityReport({ ...appliedFilters, pageSize, offset }),
     placeholderData: (previous) => previous,
   })
+  const reconciling = filters.search !== appliedSearch || query.isPlaceholderData
+  const current = query.isSuccess && !reconciling ? query.data : undefined
+  const canDownload = canExport && !!current && !query.isFetching
   const exportMutation = useMutation({
     mutationFn: async (format: 'xlsx' | 'pdf') => {
+      if (!canDownload) throw new Error('Wait for the current account results before exporting.')
       const report = await getUserAccountActivityReport({ ...appliedFilters, export: true, offset: 0, pageSize: 50 })
       const description = describeFilters(appliedFilters)
       const fileName = `SygShift_User_Account_Activity_${new Date().toISOString().slice(0, 10)}`
@@ -99,12 +103,13 @@ export function UserAccountActivityReportWorkspace({ canExport }: { canExport: b
       return { count: report.rows.length, format }
     },
   })
-  const total = query.data?.totalCount ?? 0
+  const total = current?.totalCount ?? 0
   const page = Math.floor(offset / pageSize) + 1
   const pages = Math.max(1, Math.ceil(total / pageSize))
   const roleOptions = query.data?.roleOptions ?? []
 
   function updateFilter<K extends keyof UserAccountActivityFilters>(key: K, value: UserAccountActivityFilters[K]) {
+    setSelected(null)
     setFilters((current) => ({ ...current, [key]: value }))
     if (key !== 'search') setOffset(0)
     exportMutation.reset()
@@ -131,26 +136,26 @@ export function UserAccountActivityReportWorkspace({ canExport }: { canExport: b
     </section>
 
     <section className="operations-metrics reports-metric-grid account-activity-metrics" aria-label="User account activity totals">
-      <article><span>Matching employees</span><strong>{query.data?.summary.total ?? '—'}</strong><small>Current filters</small></article>
-      <article><span>Active accounts</span><strong>{query.data?.summary.activeAccounts ?? '—'}</strong><small>Available for sign-in</small></article>
-      <article className={query.data?.summary.neverSignedIn ? 'import-metric--attention' : ''}><span>Never signed in</span><strong>{query.data?.summary.neverSignedIn ?? '—'}</strong><small>Completed sign-ins</small></article>
-      <article className={query.data?.summary.pendingSetup ? 'import-metric--attention' : ''}><span>Pending setup</span><strong>{query.data?.summary.pendingSetup ?? '—'}</strong><small>No account or password pending</small></article>
-      <article className={query.data?.summary.mfaAttention ? 'import-metric--attention' : ''}><span>MFA attention</span><strong>{query.data?.summary.mfaAttention ?? '—'}</strong><small>Required but not enrolled</small></article>
-      <article className={query.data?.summary.securityExceptions ? 'import-metric--attention' : ''}><span>Security exceptions</span><strong>{query.data?.summary.securityExceptions ?? '—'}</strong><small>Status mismatch or missing MFA</small></article>
+      <article><span>Matching employees</span><strong>{current?.summary.total ?? '—'}</strong><small>Current filters</small></article>
+      <article><span>Active accounts</span><strong>{current?.summary.activeAccounts ?? '—'}</strong><small>Available for sign-in</small></article>
+      <article className={current?.summary.neverSignedIn ? 'import-metric--attention' : ''}><span>Never signed in</span><strong>{current?.summary.neverSignedIn ?? '—'}</strong><small>Completed sign-ins</small></article>
+      <article className={current?.summary.pendingSetup ? 'import-metric--attention' : ''}><span>Pending setup</span><strong>{current?.summary.pendingSetup ?? '—'}</strong><small>No account or password pending</small></article>
+      <article className={current?.summary.mfaAttention ? 'import-metric--attention' : ''}><span>MFA attention</span><strong>{current?.summary.mfaAttention ?? '—'}</strong><small>Required but not enrolled</small></article>
+      <article className={current?.summary.securityExceptions ? 'import-metric--attention' : ''}><span>Security exceptions</span><strong>{current?.summary.securityExceptions ?? '—'}</strong><small>Status mismatch or missing MFA</small></article>
     </section>
 
-    <section className="operations-panel reports-results account-activity-results" aria-busy={query.isFetching}>
-      <div className="reports-section-heading"><div><p className="eyebrow">Account readiness</p><h2>{query.data ? `${total} matching employee${total === 1 ? '' : 's'}` : 'Loading employees'}</h2><p>Use the Employee File for employment records and User Accounts for login or security changes.</p></div><div className="account-activity-export-actions"><button className="primary-action" disabled={!canExport || exportMutation.isPending || query.isFetching} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending ? 'Preparing…' : 'Export Excel'}</button><button className="secondary-button" disabled={!canExport || exportMutation.isPending || query.isFetching} onClick={() => exportMutation.mutate('pdf')} type="button"><FileText aria-hidden="true" size={17} />Export PDF</button></div></div>
+    <section className="operations-panel reports-results account-activity-results" aria-busy={query.isFetching || reconciling}>
+      <div className="reports-section-heading"><div><p className="eyebrow">Account readiness</p><h2>{current ? `${total} matching employee${total === 1 ? '' : 's'}` : query.isError ? 'Account activity unavailable' : 'Loading employees'}</h2><p>Use the Employee File for employment records and User Accounts for login or security changes.</p></div><div className="account-activity-export-actions"><button className="primary-action" disabled={!canDownload || exportMutation.isPending} onClick={() => exportMutation.mutate('xlsx')} type="button"><Download aria-hidden="true" size={17} />{exportMutation.isPending ? 'Preparing…' : 'Export Excel'}</button><button className="secondary-button" disabled={!canDownload || exportMutation.isPending} onClick={() => exportMutation.mutate('pdf')} type="button"><FileText aria-hidden="true" size={17} />Export PDF</button></div></div>
       {!canExport ? <p className="reports-export-note">Account activity export permission is required to download protected records.</p> : null}
       {exportMutation.isSuccess ? <p className="form-feedback" role="status">{exportMutation.data.format.toUpperCase()} prepared with {exportMutation.data.count} employee{exportMutation.data.count === 1 ? '' : 's'}.</p> : null}
       {exportMutation.isError ? <p className="inline-alert" role="alert">{exportMutation.error.message}</p> : null}
-      {query.isPending ? <div className="report-empty">Loading protected account activity…</div> : null}
+      {query.isPending || reconciling ? <div className="report-empty" role="status">Loading protected account activity…</div> : null}
       {query.isError ? <div className="inline-alert" role="alert">{query.error.message}</div> : null}
-      {query.isSuccess && !query.data.rows.length ? <div className="report-empty">No employees match these filters.</div> : null}
-      {query.data?.rows.length ? <div className="reports-result-list account-activity-list">{query.data.rows.map((row) => <article className={`reports-result-card account-activity-row${row.securityException !== 'none' ? ' account-activity-row--attention' : ''}`} key={row.employeeId}><dl className="reports-result-summary account-activity-summary"><div><dt>Employee</dt><dd>{row.employeeName}<small>{row.employeeNumber ?? 'No employee number'} · @{row.username}</small></dd></div><div><dt>Account</dt><dd>{accountStateLabels[row.accountState]}<small>{row.employmentStatus.replaceAll('_', ' ')}</small></dd></div><div><dt>Sign-in activity</dt><dd>{loginStateLabels[row.loginState]}<small>{formatAccountActivityDate(row.lastCompletedSignInAt)}</small></dd></div><div><dt>MFA</dt><dd>{row.requiresMfa ? (row.mfaEnrolled ? 'Enrolled' : 'Required — missing') : 'Not required'}<small>{row.activeSessionCount} active session{row.activeSessionCount === 1 ? '' : 's'}</small></dd></div><div><dt>Next action</dt><dd>{row.nextAction}<small>{row.securityException === 'none' ? 'No security exception' : securityExceptionLabels[row.securityException]}</small></dd></div></dl><button className="secondary-button" onClick={() => setSelected(row)} type="button">View details</button></article>)}</div> : null}
+      {current && !current.rows.length ? <div className="report-empty">No employees match these filters.</div> : null}
+      {current?.rows.length ? <div className="reports-result-list account-activity-list">{current.rows.map((row) => <article className={`reports-result-card account-activity-row${row.securityException !== 'none' ? ' account-activity-row--attention' : ''}`} key={row.employeeId}><dl className="reports-result-summary account-activity-summary"><div><dt>Employee</dt><dd>{row.employeeName}<small>{row.employeeNumber ?? 'No employee number'} · @{row.username}</small></dd></div><div><dt>Account</dt><dd>{accountStateLabels[row.accountState]}<small>{row.employmentStatus.replaceAll('_', ' ')}</small></dd></div><div><dt>Sign-in activity</dt><dd>{loginStateLabels[row.loginState]}<small>{formatAccountActivityDate(row.lastCompletedSignInAt)}</small></dd></div><div><dt>MFA</dt><dd>{row.requiresMfa ? (row.mfaEnrolled ? 'Enrolled' : 'Required — missing') : 'Not required'}<small>{row.activeSessionCount} active session{row.activeSessionCount === 1 ? '' : 's'}</small></dd></div><div><dt>Next action</dt><dd>{row.nextAction}<small>{row.securityException === 'none' ? 'No security exception' : securityExceptionLabels[row.securityException]}</small></dd></div></dl><button className="secondary-button" onClick={() => setSelected(row)} type="button">View details</button></article>)}</div> : null}
       {total > 0 ? <nav className="reports-pagination account-activity-pagination" aria-label="User account report pages"><label>Rows <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value) as 10 | 25 | 50); setOffset(0) }}><option value={10}>10</option><option value={25}>25</option><option value={50}>50</option></select></label><span>Page {page} of {pages}</span><button className="secondary-button" disabled={offset === 0 || query.isFetching} onClick={() => setOffset(Math.max(0, offset - pageSize))} type="button">Previous</button><button className="secondary-button" disabled={offset + pageSize >= total || query.isFetching} onClick={() => setOffset(offset + pageSize)} type="button">Next</button></nav> : null}
-      {query.data?.summary.securityExceptions ? <div className="account-activity-caution"><AlertTriangle aria-hidden="true" size={19} /><span>Security exceptions need review in User Accounts. This report never changes an account automatically.</span></div> : <div className="account-activity-clear"><UserRoundCheck aria-hidden="true" size={19} /><span>No account-status security exceptions match the current filters.</span></div>}
+      {current?.summary.securityExceptions ? <div className="account-activity-caution"><AlertTriangle aria-hidden="true" size={19} /><span>Security exceptions need review in User Accounts. This report never changes an account automatically.</span></div> : <div className="account-activity-clear"><UserRoundCheck aria-hidden="true" size={19} /><span>No account-status security exceptions match the current filters.</span></div>}
     </section>
-    {selected ? <AccountActivityDetail onClose={() => setSelected(null)} row={selected} /> : null}
+    {selected && current?.rows.includes(selected) ? <AccountActivityDetail onClose={() => setSelected(null)} row={selected} /> : null}
   </>
 }

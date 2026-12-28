@@ -1,0 +1,143 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { uploadPatrolEvidence } from './patrol'
+
+const start = vi.hoisted(() => vi.fn())
+vi.mock('tus-js-client', () => ({
+  Upload: class {
+    file: File
+    settings: { onSuccess: () => void; onProgress: (sent: number, total: number) => void }
+    constructor(file: File, settings: { onSuccess: () => void; onProgress: (sent: number, total: number) => void }) {
+      this.file = file
+      this.settings = settings
+    }
+    findPreviousUploads() { return Promise.resolve([]) }
+    start() { start(); this.settings.onProgress(this.file.size, this.file.size); this.settings.onSuccess() }
+  },
+}))
+vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({
+  auth: { getSession: async () => ({ data: { session: { access_token: 'fixture' } } }) },
+}) }))
+vi.mock('../lib/protectedSessionHeaders', () => ({ appendProtectedSessionHeaders: () => new Headers() }))
+const hitId = '20000000-0000-4000-8000-000000000001'
+const evidenceId = '30000000-0000-4000-8000-000000000001'
+const photo = new File([new Uint8Array([255, 216, 255, 1])], '603.jpg', { type: 'image/jpeg' })
+const progress = vi.fn()
+const run = (file = photo) => uploadPatrolEvidence(hitId, file, progress)
+const authorization = (replay: boolean) => Response.json({
+  ok: true, evidenceId, bucket: 'patrol-evidence', objectKey: 'guard/hit/object.jpg',
+  replay, resumableEndpoint: 'https://storage.invalid/upload', signedUploadToken: 'fixture',
+})
+const receipt = (id = evidenceId) => Response.json({ evidenceId: id, status: 'stored' })
+const uploadKey = (request: RequestInit) => JSON.parse(String(request.body)).idempotencyKey
+const videoFile = (lastByte = 19, lastModified = 111) =>
+  new File([new Uint8Array(2 * 1024 * 1024), new Uint8Array([lastByte])], '603.mp4', { type: 'video/mp4', lastModified })
+function videoMetadata(duration = 9.1) {
+  vi.stubGlobal('document', {
+    createElement: () => ({
+      duration, onloadedmetadata: () => {},
+      set src(_url: string) { this.onloadedmetadata() },
+    }),
+  })
+}
+
+describe('Tamarac / ZW checkpoint evidence transport', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+  it('uses the same photo identity on both apps and reconciles a dropped receipt before retransmission', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(authorization(false)).mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(authorization(true)).mockResolvedValueOnce(receipt())
+    vi.stubGlobal('fetch', fetcher)
+    await expect(run()).rejects.toThrow('network')
+    expect(progress).not.toHaveBeenCalledWith(100)
+    await run(new File([photo], '603.jpg', { type: 'image/jpeg', lastModified: 123 }))
+    expect(progress).toHaveBeenLastCalledWith(100)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(uploadKey(fetcher.mock.calls[0][1])).toBe('d4c1f529-f0c5-81e4-8f4c-c88d8fca5a80')
+    expect(uploadKey(fetcher.mock.calls[2][1])).toBe(uploadKey(fetcher.mock.calls[0][1]))
+  })
+
+  it('resumes only after the server confirms pending bytes', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(authorization(true))
+      .mockResolvedValueOnce(Response.json({ error: 'patrol_evidence_not_stored' }, { status: 409 }))
+      .mockResolvedValueOnce(receipt())
+    vi.stubGlobal('fetch', fetcher)
+    await run()
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(progress).toHaveBeenLastCalledWith(100)
+  })
+
+  it('matches the Sygilant hit and video checksum across reselection and checks a lost receipt before retransmitting', async () => {
+    videoMetadata()
+    const fetcher = vi.fn().mockResolvedValueOnce(authorization(false)).mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(authorization(true)).mockResolvedValueOnce(receipt())
+    vi.stubGlobal('fetch', fetcher)
+    const original = videoFile()
+    const readWhole = vi.spyOn(original, 'arrayBuffer')
+    const parts = vi.spyOn(original, 'slice')
+    await expect(run(original)).rejects.toThrow('network')
+    expect(readWhole).not.toHaveBeenCalled()
+    expect(parts.mock.results.map(part => part.value.size)).toEqual([1048576, 1048576, 1])
+    expect(progress).not.toHaveBeenCalledWith(100)
+    await run(videoFile(19, 222))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(progress).toHaveBeenLastCalledWith(100)
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({
+      mediaKind: 'video', mimeType: 'video/mp4', durationSeconds: 10, byteSize: 2097153,
+      idempotencyKey: 'af1e39b6-548a-8066-8209-221ef43312d5',
+    })
+    expect(uploadKey(fetcher.mock.calls[2][1])).toBe(uploadKey(fetcher.mock.calls[0][1]))
+  })
+
+  it('does not reuse a video receipt for another hit or a one-byte change in the last chunk', async () => {
+    videoMetadata()
+    const fetcher = vi.fn().mockImplementation(async () => receipt())
+    vi.stubGlobal('fetch', fetcher)
+    await run(videoFile())
+    await run(videoFile(20))
+    await uploadPatrolEvidence(crypto.randomUUID(), videoFile(), progress)
+    expect(new Set(fetcher.mock.calls.map(([, request]) => uploadKey(request))).size).toBe(3)
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('stops before authorization if the file read is incomplete', async () => {
+    videoMetadata()
+    const file = videoFile()
+    vi.spyOn(file, 'slice').mockReturnValueOnce(new Blob(['short']))
+    vi.stubGlobal('fetch', vi.fn())
+    await expect(run(file)).rejects.toThrow(/complete video/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([0, -1, NaN, Infinity, 3600.1])('rejects unusable video duration %s before authorization', async duration => {
+    videoMetadata(duration)
+    vi.stubGlobal('fetch', vi.fn())
+    await expect(run(videoFile())).rejects.toThrow(/between 1 second/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('reuses a stored receipt without uploading bytes again', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ ok: true, status: 'stored', evidenceId })))
+    await run()
+    expect(progress).toHaveBeenLastCalledWith(100)
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('never proceeds on a mismatched receipt or an unverifiable replay', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(authorization(true)).mockResolvedValueOnce(receipt(crypto.randomUUID()))
+      .mockResolvedValueOnce(authorization(true)).mockResolvedValueOnce(Response.json({}, { status: 502 }))
+    vi.stubGlobal('fetch', fetcher)
+    await expect(run()).rejects.toThrow(/receipt did not match/)
+    await expect(run()).rejects.toThrow()
+    expect(start).not.toHaveBeenCalled()
+    expect(progress).not.toHaveBeenCalledWith(100)
+  })
+
+  it('rejects empty, unsupported or oversize files before transfer', async () => {
+    vi.stubGlobal('fetch', vi.fn())
+    await expect(run(new File([], 'empty.jpg', { type: 'image/jpeg' }))).rejects.toThrow(/empty/)
+    await expect(run(new File(['x'], 'wrong.gif', { type: 'image/gif' }))).rejects.toThrow(/JPEG/)
+    await expect(run(new File([new Uint8Array(26214401)], 'large.jpg', { type: 'image/jpeg' }))).rejects.toThrow(/25 MiB/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})

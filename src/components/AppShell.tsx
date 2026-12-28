@@ -1,4 +1,5 @@
 import { PeopleHandoff } from './PeopleHandoff'
+import { RelatedWorkPermissions } from './relatedWorkPermissions'
 import { isPeopleHandoff } from '../lib/peopleHandoff'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { type QueryClient, useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -16,6 +17,7 @@ import {
 } from '../app/internalNavigation'
 import { canAccessRoute, canLaunchSygilantPlatform, hasAnyEffectivePermission, resolveAuthorizedLandingRoute } from '../app/accessPolicy'
 import { getActiveAnnouncementBanners, isCurrentBanner, type AnnouncementBanner } from '../data/announcements'
+import { useAlertClock } from '../lib/useAlertClock'
 import { getTimekeepingOperationsWorkspace, isOperationalAlertLive } from '../data/timeOperations'
 import { getRequiredActionCheckpoint } from '../data/actionCenter'
 import {
@@ -95,7 +97,6 @@ const SESSION_ACTIVITY_THROTTLE_MS = 5_000
 const SECURE_ACCESS_REQUEST_TIMEOUT_MS = 12_000
 const TEST_ACCESS_REFRESH_MS = 15_000
 const REQUIRED_ACTION_CHECKPOINT_TIMEOUT_MS = 8_000
-const WORKSPACE_ALERT_ROTATE_MS = 9_000
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'sygshift.sidebar.collapsed'
 const SIDEBAR_GROUP_STORAGE_KEY = 'sygshift.sidebar.open-group'
 
@@ -223,70 +224,33 @@ async function getRequiredActionCheckpointWithinDeadline(signal: AbortSignal) {
 }
 
 function WorkspaceAlertStrip({ entries }: { entries: WorkspaceAlertEntry[] }) {
-  const [activeIndex, setActiveIndex] = useState(0)
-  const [focused, setFocused] = useState(false)
-  const [hovered, setHovered] = useState(false)
-  const entryKey = entries.map((entry) => entry.id).join('|')
-
-  useEffect(() => {
-    setActiveIndex(0)
-  }, [entryKey])
-
-  useEffect(() => {
-    if (entries.length <= 1 || focused || hovered) return undefined
-    const interval = window.setInterval(() => {
-      setActiveIndex((current) => (current + 1) % entries.length)
-    }, WORKSPACE_ALERT_ROTATE_MS)
-
-    return () => window.clearInterval(interval)
-  }, [entries.length, entryKey, focused, hovered])
-
-  if (entries.length === 0) return null
-
+  const [selectedId, setSelectedId] = useState<string>()
+  // Stay on the same notice through background refreshes and reordering. A
+  // removed or expired notice immediately yields to the first remaining one.
+  const index = Math.max(0, entries.findIndex((entry) => entry.id === selectedId))
+  const current = entries[index]
+  useEffect(() => { setSelectedId(current?.id) }, [current?.id])
+  if (!current) return null
+  const Icon = current.icon === 'payroll' ? FileClock : current.icon === 'attendance' ? BellRing : Megaphone
   return (
-    <section
-      aria-label="Workspace alerts"
-      aria-live="polite"
-      className="workspace-alert-stack"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocusCapture={() => setFocused(true)}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
-      }}
-    >
-      {entries.map((current, index) => {
-        const active = index === activeIndex % entries.length
-        const Icon = current.icon === 'payroll' ? FileClock : current.icon === 'attendance' ? BellRing : Megaphone
-        return (
-          <div
-            key={current.id}
-            className={`workspace-alert-strip workspace-alert-strip--${current.tone}`}
-            aria-hidden={active ? undefined : true}
-            inert={!active}
-          >
-            <div className="workspace-alert-strip__icon">
-              <Icon aria-hidden="true" size={24} />
-            </div>
-            <div className="workspace-alert-strip__copy">
-              <strong>{current.title}</strong>
-              <div className="workspace-alert-strip__ticker">
-                <span>{current.message}</span>
-              </div>
-            </div>
-            {entries.length > 1 ? (
-              <div className="workspace-alert-strip__position" aria-label={`Alert ${index + 1} of ${entries.length}`}>
-                {index + 1}/{entries.length}
-              </div>
-            ) : null}
-            {current.ctaHref && current.ctaLabel ? (
-              <Link className="workspace-alert-strip__action" to={current.ctaHref}>
-                {current.ctaLabel}
-              </Link>
-            ) : null}
-          </div>
-        )
-      })}
+    <section aria-label="Workspace alerts" aria-live="polite" className="workspace-alert-stack">
+      <div className={`workspace-alert-strip workspace-alert-strip--${current.tone}`}>
+        <div className="workspace-alert-strip__icon"><Icon aria-hidden="true" size={24} /></div>
+        <div className="workspace-alert-strip__copy">
+          <strong>{current.title}</strong>
+          <div className="workspace-alert-strip__ticker"><span>{current.message}</span></div>
+        </div>
+        {entries.length > 1 && (
+          <button type="button" className="workspace-alert-strip__position"
+            aria-label={`Alert ${index + 1} of ${entries.length}. Show next alert`}
+            onClick={() => setSelectedId(entries[(index + 1) % entries.length].id)}>
+            {index + 1}/{entries.length} →
+          </button>
+        )}
+        {current.ctaHref && current.ctaLabel && (
+          <Link className="workspace-alert-strip__action" to={current.ctaHref}>{current.ctaLabel}</Link>
+        )}
+      </div>
     </section>
   )
 }
@@ -388,7 +352,7 @@ export function AppShell() {
   const activeBannerQuery = useQuery({
     enabled: isSupabaseConfigured && workspaceDataAllowed,
     queryFn: getActiveAnnouncementBanners,
-    queryKey: ['active-announcement-banners'],
+    queryKey: ['active-announcement-banners', verificationEmployeeId, verificationAccessGeneration],
     refetchInterval: 60_000,
   })
   const operationalAlertQuery = useQuery({
@@ -397,7 +361,7 @@ export function AppShell() {
       const today = new Date().toISOString().slice(0, 10)
       return getTimekeepingOperationsWorkspace(today, today)
     },
-    queryKey: ['time-operations-shell-alerts'],
+    queryKey: ['time-operations-shell-alerts', verificationEmployeeId, verificationAccessGeneration],
     refetchInterval: 30_000,
   })
   const maintenanceStatusQuery = useQuery({
@@ -422,10 +386,15 @@ export function AppShell() {
   })
   const requiredActionCheckpoint = requiredActionQuery.data ?? null
   const requiredActionCheckpointActive = Boolean(requiredActionCheckpoint?.blocking)
+  const bannerNow = useAlertClock((activeBannerQuery.data ?? []).flatMap(item => [item.startsAt, item.expiresAt]),
+    maintenanceStatusQuery.data?.serverTime, maintenanceStatusQuery.dataUpdatedAt) ?? new Date().toISOString()
+  const operationalNow = useAlertClock((operationalAlertQuery.data?.alerts ?? []).map(item => item.liveUntil),
+    operationalAlertQuery.data?.serverTimestamp, operationalAlertQuery.dataUpdatedAt)
   const workspaceAlerts = useMemo<WorkspaceAlertEntry[]>(() => {
+    if (!workspaceDataAllowed) return []
     const announcementAlerts = (activeBannerQuery.data ?? [])
       .filter((banner) => banner.tone === 'urgent')
-      .filter(banner => isCurrentBanner(banner, maintenanceStatusQuery.data?.serverTime))
+      .filter(banner => isCurrentBanner(banner, bannerNow))
       .map((banner) => {
         const ctaAllowed = Boolean(
           banner.ctaHref
@@ -456,9 +425,9 @@ export function AppShell() {
         }]
       : []
 
-    const attendanceAlerts = (operationalAlertQuery.data?.alerts ?? [])
+    const attendanceAlerts = (canViewOperationalAlerts ? operationalAlertQuery.data?.alerts ?? [] : [])
       .filter((alert) => (
-        isOperationalAlertLive(alert, operationalAlertQuery.data?.serverTimestamp)
+        isOperationalAlertLive(alert, operationalNow)
         && !alert.acknowledgedAt
         && (alert.priority === 'urgent' || alert.priority === 'high')
       ))
@@ -491,7 +460,7 @@ export function AppShell() {
         ctaLabel: 'Open Time & Attendance',
       },
     ]
-  }, [activeBannerQuery.data, activeBannerQuery.isError, maintenanceStatusQuery.data?.serverTime, operationalAlertQuery.data?.alerts, operationalAlertQuery.data?.serverTimestamp, payrollReminderWeek.fromLabel, payrollReminderWeek.throughLabel, sessionContext, showPayrollReminder])
+  }, [activeBannerQuery.data, activeBannerQuery.isError, bannerNow, canViewOperationalAlerts, operationalAlertQuery.data?.alerts, operationalNow, payrollReminderWeek.fromLabel, payrollReminderWeek.throughLabel, sessionContext, showPayrollReminder, workspaceDataAllowed])
 
   const visibleNavigationGroups = navigationGroups
     .map((group) => ({
@@ -556,6 +525,10 @@ export function AppShell() {
     ? JSON.stringify([sessionContext.employeeId, authSessionId, sessionContext.accessGeneration,
       sharedIdentityScope, sessionContext.role, [...sessionContext.permissions].sort()]) : ''
   const recovery = useRecoveryBinding(recoveryOwner, location.pathname)
+  const relatedWorkPermissions = sessionContext && authSessionId && workspaceDataAllowed && !authLoading
+    && canOpenSygilant && sharedIdentityScopePermitsRoute && !lacksRouteAccess && !isAccountSecurityRoute
+    && !needsSecurityCheckpoint && requiredActionQuery.isSuccess && !requiredActionCheckpointActive
+    ? sessionContext.permissions : []
   // Required actions deliberately keep the application UI and every outbound
   // communications control unavailable. The global runtime remains connected,
   // however, so an already-authorized employee can still receive a direct call
@@ -1761,7 +1734,11 @@ export function AppShell() {
 
         <main id="main-content" tabIndex={-1}>
           {requiredActionCheckpoint ? <RequiredActionsCheckpointNotice checkpoint={requiredActionCheckpoint} /> : null}
-          {unavailableRouteWindow ? <MaintenanceUnavailablePanel window={unavailableRouteWindow} /> : isPeopleHandoff(location.pathname) ? <PeopleHandoff /> : <Outlet />}
+          {unavailableRouteWindow ? <MaintenanceUnavailablePanel window={unavailableRouteWindow} />
+            : isPeopleHandoff(location.pathname) ? <PeopleHandoff permissions={sessionContext?.permissions} />
+              : <RelatedWorkPermissions.Provider value={relatedWorkPermissions}>
+                <Outlet />
+              </RelatedWorkPermissions.Provider>}
         </main>
       </div>
       </div>

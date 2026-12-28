@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { VacancyPatrolFinanceReport } from '../data/vacancyPatrolFinance'
 import { vacancyPatrolFinanceCsv, vacancyPatrolFinancePdf, vacancyPatrolFinanceXlsxSheet } from './vacancyPatrolFinanceExport'
 
@@ -24,6 +25,25 @@ const report: VacancyPatrolFinanceReport = {
 }
 
 describe('vacancy Patrol Finance PDF', () => {
+  it('shows a missed visit even with zero remaining and keeps site times distinct from generated time', async () => {
+    const source = { ...report, rows: [{ ...report.rows[0], completedHits: 2, missedHits: 1, timeZone: 'America/New_York' }] }
+    const loading = getDocument({ data: await vacancyPatrolFinancePdf(source), disableFontFace: true })
+    try {
+      const page = await (await loading.promise).getPage(1)
+      const fields = (await page.getTextContent()).items.flatMap(item => 'str' in item ? [item.str] : [])
+      expect(fields).toContain('2 completed')
+      expect(fields).toContain('1 missed / 0 left')
+      expect(fields).not.toContain('complete')
+      for (const output of [fields.join(' '), vacancyPatrolFinanceCsv(source), JSON.stringify(vacancyPatrolFinanceXlsxSheet(source).rows)]) {
+        expect(output).toContain('09/27/2026, 6:00 PM EDT')
+        expect(output).toContain('09/28/2026, 12:00 AM EDT')
+      }
+      expect(fields.join(' ')).toContain('09/27/2026, 8:00 PM MDT')
+    } finally {
+      await loading.destroy()
+    }
+  })
+
   it('creates a stable, compatibility-safe PDF with aligned table text', async () => {
     const bytes = await vacancyPatrolFinancePdf(report)
     const text = new TextDecoder('latin1').decode(bytes)

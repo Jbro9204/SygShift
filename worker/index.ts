@@ -367,6 +367,8 @@ interface PatrolEvidenceUploadOperation {
   bucket: string
   evidenceId: string
   objectKey: string
+  replay?: boolean
+  status?: 'stored' | 'pending_upload'
 }
 
 interface PatrolEvidenceAccessObject {
@@ -4157,6 +4159,7 @@ async function readPrivateStoragePrefix(
   config: { serviceRoleKey: string, url: string },
   bucket: string,
   objectKey: string,
+  byteSize: number,
 ): Promise<Uint8Array> {
   const response = await fetch(privateStorageObjectUrl(config, bucket, objectKey), {
     headers: {
@@ -4167,9 +4170,19 @@ async function readPrivateStoragePrefix(
   })
   if (!response.ok || !response.body) throw new Error('The stored evidence prefix could not be read.')
   const reader = response.body.getReader()
-  const first = await reader.read()
-  await reader.cancel().catch(() => undefined)
-  return (first.value ?? new Uint8Array()).slice(0, 64)
+  const prefix = new Uint8Array(Math.min(64, byteSize))
+  try {
+    let offset = 0
+    while (offset < prefix.length) {
+      const chunk = await reader.read()
+      if (chunk.done) throw new ApiError('patrol_evidence_unverifiable', 502, 'Evidence verification was interrupted. Retry verification.')
+      prefix.set(chunk.value.subarray(0, prefix.length - offset), offset)
+      offset += chunk.value.length
+    }
+    return prefix
+  } finally {
+    await reader.cancel().catch(() => undefined)
+  }
 }
 
 async function handlePatrolEvidenceUploadAuthorization(
@@ -4184,7 +4197,9 @@ async function handlePatrolEvidenceUploadAuthorization(
   await requireMaintenanceWriteAccess({ serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }, 'patrol')
   const body = await readJsonBody(request)
   const idempotencyKey = requiredText(body.idempotencyKey, 'Upload request ID', 36)
-  if (!validUuid(idempotencyKey)) throw new ApiError('invalid_patrol_upload', 422, 'The upload request identifier is invalid.')
+  if (!validUuid(idempotencyKey) && !/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+    throw new ApiError('invalid_patrol_upload', 422, 'The upload request identifier is invalid.')
+  }
   const mediaKind = requiredText(body.mediaKind, 'Media kind', 10)
   if (mediaKind !== 'photo' && mediaKind !== 'video') throw new ApiError('invalid_patrol_media', 422, 'Choose a photo or video.')
   const filename = sanitizeHrDocumentFilename(requiredText(body.filename, 'File name', 255))
@@ -4194,7 +4209,7 @@ async function handlePatrolEvidenceUploadAuthorization(
     'image/jpeg': ['jpg', 'jpeg'], 'image/png': ['png'], 'image/webp': ['webp'],
     'video/mp4': ['mp4', 'm4v'], 'video/quicktime': ['mov'], 'video/webm': ['webm'],
   }
-  if (!allowedExtensions[mimeType]?.includes(extension)) {
+  if (!allowedExtensions[mimeType]?.includes(extension) || (mediaKind === 'photo') !== mimeType.startsWith('image/')) {
     throw new ApiError('patrol_media_type_mismatch', 400, 'The patrol evidence file name and content type do not match.')
   }
   const byteSize = Number(body.byteSize)
@@ -4203,6 +4218,9 @@ async function handlePatrolEvidenceUploadAuthorization(
     : Math.ceil(Number(body.durationSeconds))
   if (!Number.isSafeInteger(byteSize) || byteSize < 1 || byteSize > 524_288_000) {
     throw new ApiError('invalid_patrol_media_size', 413, 'Patrol evidence must be 500 MB or smaller.')
+  }
+  if (mediaKind === 'photo' && byteSize > 26_214_400) {
+    throw new ApiError('invalid_patrol_media_size', 413, 'Checkpoint photos must be 25 MiB or smaller.')
   }
   if (durationSeconds !== null && (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 3600)) {
     throw new ApiError('invalid_patrol_video_duration', 422, 'Patrol video length could not be accepted.')
@@ -4223,6 +4241,9 @@ async function handlePatrolEvidenceUploadAuthorization(
     },
     session.config.serviceRoleKey,
   )
+  if (operation.status === 'stored') {
+    return json({ evidenceId: operation.evidenceId, status: 'stored', requestId }, 200)
+  }
   const signed = await createPrivateSignedUpload(
     { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
     operation.bucket,
@@ -4233,6 +4254,7 @@ async function handlePatrolEvidenceUploadAuthorization(
     evidenceId: operation.evidenceId,
     expiresInSeconds: 7200,
     objectKey: operation.objectKey,
+    replay: operation.replay === true,
     requestId,
     resumableEndpoint: signedStorageResumableEndpoint(session.config.url),
     signedUploadToken: signed.token,
@@ -4268,11 +4290,12 @@ async function handlePatrolEvidenceUploadCompletion(
     },
     method: 'HEAD',
   })
-  if (!stored.ok) throw new ApiError('patrol_evidence_not_stored', 409, 'The upload has not finished. Wait for it to complete and try again.')
+  if (stored.status === 404) throw new ApiError('patrol_evidence_not_stored', 409, 'The upload has not finished. Wait for it to complete and try again.')
+  if (!stored.ok) throw new ApiError('patrol_evidence_unverifiable', 502, 'Storage is unavailable. Retry verification.')
   const byteSize = Number(stored.headers.get('content-length'))
   const mimeType = normalizedMimeType(stored.headers.get('content-type') ?? '')
   if (!Number.isSafeInteger(byteSize) || byteSize < 1 || !mimeType) throw new ApiError('patrol_evidence_unverifiable', 502, 'The stored evidence could not be verified.')
-  const prefix = await readPrivateStoragePrefix(serviceConfig, bucket, objectKey)
+  const prefix = await readPrivateStoragePrefix(serviceConfig, bucket, objectKey, byteSize)
   if (!patrolEvidenceSignatureMatches(prefix, mimeType)) {
     await deletePrivateStorageObject(serviceConfig, bucket, objectKey).catch(() => undefined)
     await callRpc(

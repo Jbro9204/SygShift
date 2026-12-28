@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -1251,6 +1252,7 @@ export function RequestsPage() {
             {privileged
               ? 'Request your own planned leave and manage the team’s time-off decisions from one dedicated workspace.'
               : 'Request planned time away, follow every decision, and keep urgent call-offs separate.'}
+            {activeTab === 'time-off' ? <SygilantRelatedWork workflow="leave" /> : null}
           </p>
         </div>
       </section>

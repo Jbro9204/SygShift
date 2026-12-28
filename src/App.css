@@ -13626,6 +13626,7 @@ a.home-metric-card:focus-visible {
 
 .workspace-alert-strip__copy {
   display: grid;
+  overflow-wrap: anywhere;
   min-width: 0;
   gap: 3px;
 }
@@ -13654,6 +13655,8 @@ a.home-metric-card:focus-visible {
 
 .workspace-alert-strip__position {
   display: inline-flex;
+  cursor: pointer;
+  white-space: nowrap;
   min-width: 42px;
   min-height: 32px;
   align-items: center;

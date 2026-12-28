@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { UserAccountActivityReport, UserAccountActivityRow } from '../data/userAccountActivityReport'
 import type { PatrolReport } from '../data/patrol'
 import type { ShortNoticeCallOutReport, ShortNoticeCallOutRow } from '../data/shortNoticeCallOutReport'
-import { patrolReportPdf } from './patrolReportExport'
+import { patrolReportCsv, patrolReportPdf, patrolReportSheet, patrolSelectionSummary } from './patrolReportExport'
 import { shortNoticeCallOutPdf } from './shortNoticeCallOutReport'
 import { userAccountActivityPdf } from './userAccountActivityReport'
 
@@ -104,6 +104,38 @@ function patrolReport(count: number): PatrolReport {
 }
 
 describe('shared report PDF layout', () => {
+  it('exports only the matching patrol set, including its totals, correct Excel filter row and safe client fields', async () => {
+    const report = patrolReport(60)
+    report.rows = [
+      { ...report.rows[0], employeeName: 'Private Officer', note: '=test("internal only")', routeName: '  +Route', evidenceCount: 3, outcome: 'incident' },
+      { ...report.rows[1], classification: 'extra' },
+      { ...report.rows[2], classification: 'makeup', status: 'assigned', completedAt: null, outcome: null },
+      { ...report.rows[3], classification: 'makeup' },
+      { ...report.rows[4], status: 'missed', completedAt: null, outcome: null },
+    ]
+    expect(patrolSelectionSummary(report.rows)).toEqual({ completed: 1, evidence: 7, extra: 1, incidents: 1, makeupAssigned: 1, makeupCompleted: 1, missed: 1, required: 2 })
+    const sheet = patrolReportSheet(report, 'client')
+    expect(sheet.rows).toContainEqual(['Required hits', 2])
+    expect(sheet.rows).toContainEqual(['Evidence files', 7])
+    const header = sheet.rows.findIndex(row => row[0] === 'Service Date')
+    expect(header).toBeGreaterThan(0)
+    expect(sheet.headerRows).toEqual([header])
+    expect(sheet.filterRowIndex).toBe(header)
+    expect(sheet.freezeRows).toBe(header + 1)
+    const csv = patrolReportCsv(report, 'client')
+    expect(csv).toContain('"\'  +Route"')
+    const internal = patrolReportCsv(report, 'internal')
+    expect(internal).toContain('"\'=test(""internal only"")"')
+    expect(internal).toContain('Private Officer')
+    const pdf = (await textByPage(await patrolReportPdf(report, 'client'))).flat().join(' ')
+    for (const output of [csv, JSON.stringify(sheet.rows), pdf]) {
+      expect(output).not.toMatch(/Private Officer|SYG-1100|internal only|Location Verification|Verified/)
+      expect(output).toContain('09/24/2026')
+      expect(output).toContain('10:00 AM MDT')
+      expect(output).toContain('Not completed')
+    }
+  })
+
   it('repeats the complete account report banner and table heading on every page', async () => {
     const bytes = await userAccountActivityPdf(accountReport(83), 'All employees | All account states | 30-day threshold')
     if (process.env.PDF_LAYOUT_QA_OUTPUT) await writeFile(process.env.PDF_LAYOUT_QA_OUTPUT, bytes)

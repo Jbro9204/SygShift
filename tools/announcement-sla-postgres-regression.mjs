@@ -37,9 +37,9 @@ const transaction = file => {
 const inbox = migration('20260906133034_employee_notification_center')
 const schema = inbox.slice(inbox.indexOf('create table public.employee_notification_campaigns'), inbox.indexOf('alter table public.employee_notification_campaigns'))
 const insertNotice = inbox.slice(inbox.indexOf('create or replace function private.create_employee_notification('), inbox.indexOf('create or replace function private.mirror_support_ticket_notification()'))
-const readProjection = (file, signature) => {
+const readProjection = (file, signature, namespace = 'public') => {
   const source = migration(file)
-  const start = source.indexOf('create or replace function public.' + signature)
+  const start = source.indexOf('create or replace function ' + namespace + '.' + signature)
   const end = source.indexOf('$$;', start)
   assert(start >= 0 && end > start, 'Missing read projection: ' + signature)
   return source.slice(start, end + 3)
@@ -60,6 +60,13 @@ const rehearsal = [
   read('supabase/tests/employee_notice_readers_fixture.sql'),
   transaction('20261225221500_employee_notice_projection'),
   read('supabase/tests/employee_notice_projection.sql'),
+  read('supabase/tests/banner_window_fixture.sql'),
+  readProjection('20260729100000_announcement_banner_permissions', 'require_announcement_banner_manager()', 'private'),
+  readProjection('20260829150000_banner_alert_lifecycle_controls', 'announcement_banner_record(', 'private'),
+  readProjection('20260829150000_banner_alert_lifecycle_controls', 'get_announcement_banner_manager()'),
+  readProjection('20260829150000_banner_alert_lifecycle_controls', 'upsert_announcement_banner('),
+  transaction('20261228201627_banner_finite_windows'),
+  read('supabase/tests/banner_window_regression.sql'),
   'rollback;',
 ].join('\n')
 assert.deepEqual(rehearsal.match(/^\s*(?:begin|commit|rollback);/gimu)?.map(s => s.trim()), ['begin;', 'rollback;'])
@@ -72,5 +79,5 @@ try {
   sql('create database announcement_sla_fixture;', 'postgres')
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.support_tickets') is null and to_regclass('private.support_first_response_overdue_receipts') is null;"), 't')
-  console.log('Announcement deadlines, response notices, scoped ticket targets and active-only employee counts passed in isolated PostgreSQL. All fixture data rolled back.')
+  console.log('Finite banner windows, announcement deadlines, response notices, scoped ticket targets and active-only employee counts passed in isolated PostgreSQL. All fixture data rolled back.')
 } catch (error) { priorError = error; throw error } finally { stopIsolatedPostgres({ data, run, started, priorError }) }

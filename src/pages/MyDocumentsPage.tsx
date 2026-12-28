@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import '@fontsource/alex-brush/400.css'
 import '@fontsource/allura/400.css'
 import '@fontsource/dancing-script/600.css'
@@ -41,7 +42,7 @@ export function MyDocumentsPage() {
   const pendingLegacy = legacyQuery.data?.assignments.filter((item) => item.status === 'pending').length ?? 0
   return (
     <main className="my-documents-page">
-      <header className="my-documents-hero"><div><p className="eyebrow">My Records</p><h1>My Documents</h1><p>Review documents assigned specifically to you, complete required fields, and sign or acknowledge through one protected workspace.</p></div><FileCheck2 aria-hidden="true" size={34}/></header>
+      <header className="my-documents-hero"><div><p className="eyebrow">My Records</p><h1>My Documents</h1><p>Review documents assigned specifically to you, complete required fields, and sign or acknowledge through one protected workspace.</p><SygilantRelatedWork workflow="documents" /></div><FileCheck2 aria-hidden="true" size={34}/></header>
       <section className="my-documents-security"><ShieldCheck size={21}/><div><strong>Protected document actions</strong><span>Identity verification appears automatically when a protected preview, download, or completion requires it.</span></div><strong>{pendingSignatures.length + pendingLegacy} pending</strong></section>
         {error ? <DataStatePanel icon={AlertTriangle} tone="error" title="Document action unavailable"><p>{error}</p></DataStatePanel> : null}
         {signatureQuery.isPending || legacyQuery.isPending ? <DataStatePanel icon={Files} title="Loading your documents"><p>Checking your secure assignments.</p></DataStatePanel> : null}

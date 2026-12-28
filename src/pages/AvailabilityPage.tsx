@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, format } from 'date-fns'
@@ -131,6 +132,7 @@ export function AvailabilityPage() {
           <h1>Availability</h1>
           <p className="page-summary">
             Employees can record when they are available or unavailable, and schedulers can approve it before building coverage.
+            <SygilantRelatedWork workflow="availability" />
           </p>
         </div>
       </section>

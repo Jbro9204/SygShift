@@ -1,3 +1,4 @@
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BellRing, CalendarClock, CircleStop, DatabaseZap, Eye, Megaphone, Plus, Search, Send, ShieldAlert, Trash2, XCircle } from 'lucide-react'
@@ -13,6 +14,7 @@ import {
   getAnnouncementWorkItems,
   getCommunicationWorkspace,
   announcementVisibilityError,
+  bannerWindowError,
   previewAnnouncementWorkItem,
   publishAnnouncementWorkItem,
   saveAnnouncementBanner,
@@ -136,6 +138,14 @@ export function ComposerModal({ workspace, item, onClose }: { workspace: Communi
   </ModalDialog>
 }
 
+function bannerInstant(value: string, original?: string | null) {
+  if (original && value === toLocalInput(original)) return original
+  const local = Date.parse(value)
+  if (!Number.isFinite(local)) return null
+  const iso = new Date(local).toISOString()
+  return toLocalInput(iso) === value ? iso : null
+}
+
 function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose: () => void }) {
   const queryClient = useQueryClient()
   const [title, setTitle] = useState(banner?.title ?? '')
@@ -144,13 +154,19 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
   const [tone, setTone] = useState<AnnouncementBanner['tone']>(banner?.tone ?? 'info')
   const [audience, setAudience] = useState<AnnouncementBannerAudience>(banner?.audience ?? 'all')
   const [roles, setRoles] = useState<AppRole[]>(banner?.audienceRoles ?? [])
-  const [expiresAt, setExpiresAt] = useState(toLocalInput(banner?.expiresAt))
+  const [startsAt, setStartsAt] = useState(() => toLocalInput(banner?.startsAt ?? new Date().toISOString()))
+  const [expiresAt, setExpiresAt] = useState(() => banner ? toLocalInput(banner.expiresAt) : defaultAnnouncementExpirationLocal())
+  // Retain the exact instant, including seconds and a repeated fall-back hour, when only copy changes.
+  const start = bannerInstant(startsAt, banner?.startsAt)
+  const end = bannerInstant(expiresAt, banner?.expiresAt)
+  const windowError = bannerWindowError(start, end) ?? (audience === 'roles' && !roles.length ? 'Select at least one role.' : null)
   const mutation = useMutation({ mutationFn: (input: AnnouncementBannerMutationInput) => saveAnnouncementBanner(input), onSuccess: async () => { await Promise.all([queryClient.invalidateQueries({ queryKey: ['announcement-banner-manager'] }), queryClient.invalidateQueries({ queryKey: ['communications-workspace'] }), queryClient.invalidateQueries({ queryKey: ['active-announcement-banners'] })]); onClose() } })
   return <ModalDialog busy={mutation.isPending} busyLabel="Saving banner alert…" className="communications-modal communications-modal--banner" description="Set the message, audience, urgency, and expiration in one controlled alert." onClose={onClose} title={banner ? 'Edit banner alert' : 'New banner alert'}>
     <form className="communications-banner-editor" onSubmit={(event) => {
       event.preventDefault()
-      if (suggestion) return
-      mutation.mutate({ active: true, audience, audienceRoles: roles, bannerId: banner?.id, expiresAt: toIso(expiresAt), message, title, tone })
+      if (suggestion || windowError || mutation.isPending) return
+      mutation.mutate({ active: true, audience, audienceRoles: roles, bannerId: banner?.id, startsAt: start, expiresAt: end,
+        ctaHref: banner?.ctaHref, ctaLabel: banner?.ctaLabel, message, title, tone })
     }}>
       <section className="communications-banner-editor__section">
         <div className="communications-banner-editor__heading"><p className="eyebrow">Alert content</p><h3>What employees will see</h3><p>Use a short title and a clear, action-focused message.</p></div>
@@ -162,7 +178,8 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
             {suggestion.length <= 420 ? <button className="secondary-button" type="button" onClick={() => setMessage(suggestion)}>Use suggestion</button> : <p>Shorten the message to 420 characters before saving.</p>}
           </div> : null}
           <label><span>Tone</span><select onChange={(event) => setTone(event.target.value as AnnouncementBanner['tone'])} value={tone}><option value="info">Information</option><option value="success">Success</option><option value="warning">Warning</option><option value="urgent">Urgent</option></select><small>Controls the alert color and emphasis.</small></label>
-          <label><span>Expires (optional)</span><input onChange={(event) => setExpiresAt(event.target.value)} type="datetime-local" value={expiresAt} /><small>The alert is removed automatically at this time.</small></label>
+          <label><span>Starts</span><input onChange={(event) => setStartsAt(event.target.value)} type="datetime-local" required value={startsAt} /><small>Device time · {Intl.DateTimeFormat().resolvedOptions().timeZone}</small></label>
+          <label><span>Expires</span><input onChange={(event) => setExpiresAt(event.target.value)} type="datetime-local" required value={expiresAt} /><small>The alert leaves the screen automatically. History is retained.</small></label>
         </div>
       </section>
       <section className="communications-banner-editor__section">
@@ -173,7 +190,8 @@ function BannerModal({ banner, onClose }: { banner?: AnnouncementBanner, onClose
         </div>
       </section>
       {mutation.isError ? <div className="inline-alert" role="alert">{mutation.error.message}</div> : null}
-      <div className="communications-modal__actions communications-banner-editor__actions"><button className="secondary-button" onClick={onClose} type="button">Cancel</button><button className="primary-action" type="submit" disabled={Boolean(suggestion)}>Save banner</button></div>
+      {windowError && <div className="inline-alert" role="alert">{windowError}</div>}
+      <div className="communications-modal__actions communications-banner-editor__actions"><button className="secondary-button" onClick={onClose} type="button">Cancel</button><button className="primary-action" type="submit" disabled={Boolean(suggestion || windowError || mutation.isPending)}>Save banner</button></div>
     </form>
   </ModalDialog>
 }
@@ -271,7 +289,7 @@ export function AnnouncementsPage() {
     else setHistoryPage(1)
   }
   const statusClass = (value: string) => value === 'failed' ? 'status-badge status-badge--separated' : value === 'scheduled' ? 'status-badge status-badge--leave' : 'status-badge status-badge--active'
-  return <div className="page page--announcements communications-workspace"><section className="page-intro communications-hero"><div><p className="eyebrow">Communication Center</p><h1>Announcements</h1><p className="page-summary">Create approved messages, target the right employees, and review delivery without long operational lists.</p></div><div className="communications-hero__actions">{workspace?.permissions.canManageBanners ? <button className="secondary-button" onClick={() => setBannerItem('new')} type="button"><BellRing size={18} />New banner alert</button> : null}{workspace?.permissions.canSend ? <button className="primary-action" onClick={() => setComposerItem('new')} type="button"><Plus size={19} />New announcement</button> : null}</div></section>
+  return <div className="page page--announcements communications-workspace"><section className="page-intro communications-hero"><div><p className="eyebrow">Communication Center</p><h1>Announcements</h1><p className="page-summary">Create approved messages, target the right employees, and review delivery without long operational lists.</p><SygilantRelatedWork workflow="inbox" /></div><div className="communications-hero__actions">{workspace?.permissions.canManageBanners ? <button className="secondary-button" onClick={() => setBannerItem('new')} type="button"><BellRing size={18} />New banner alert</button> : null}{workspace?.permissions.canSend ? <button className="primary-action" onClick={() => setComposerItem('new')} type="button"><Plus size={19} />New announcement</button> : null}</div></section>
     {!isSupabaseConfigured ? <DataStatePanel icon={DatabaseZap} title="Communication tools need the secure connection" tone="setup"><p>Connect the protected data service before managing announcements.</p></DataStatePanel> : workspaceQuery.isPending ? <DataStatePanel icon={Megaphone} title="Loading communication center"><p>Getting approved templates, active messages, and work in progress.</p></DataStatePanel> : workspaceQuery.isError ? <DataStatePanel icon={ShieldAlert} title="Announcements unavailable" tone="error"><p>{workspaceQuery.error.message}</p></DataStatePanel> : workspace ? <>
       {!workspace.permissions.hasMfa && (workspace.permissions.canSend || workspace.permissions.canManageBanners) ? <div className="inline-alert" role="alert">MFA is required before publishing announcements or changing banner alerts.</div> : null}
       {pilot?.state === 'ready' ? <section className="operations-panel communications-panel"><div className="section-heading"><div><h2>Work email delivery pilot</h2><p>Review the two work mailboxes before queueing the test.</p></div><button className="secondary-button" onClick={() => setPilotRecipients(pilot.recipients)} type="button">Review work email test</button></div></section> : null}

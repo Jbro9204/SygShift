@@ -3,6 +3,7 @@ import type { ShortNoticeCallOutReport, ShortNoticeCallOutRow } from '../data/sh
 import type { XlsxSheet } from '../lib/xlsxWorkbook'
 import { addReportPdfFooters, addReportPdfPage, drawReportPdfText } from './pdfReportLayout'
 import { formatUsDateKey } from '../time/timeRules'
+import { reportTimestamp } from './reportCriteria'
 
 export interface ShortNoticeCallOutFilters {
   search: string
@@ -46,10 +47,7 @@ export function formatNoticeMinutes(minutes: number): string {
 }
 
 export function formatOperationalDateTime(value: string, timeZone = 'America/Denver'): string {
-  return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit', day: '2-digit', year: 'numeric',
-    hour: 'numeric', minute: '2-digit', timeZone, timeZoneName: 'short',
-  }).format(new Date(value))
+  return reportTimestamp(value, timeZone)
 }
 
 export function filterShortNoticeCallOutRows(rows: ShortNoticeCallOutRow[], filters: ShortNoticeCallOutFilters) {

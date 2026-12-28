@@ -61,7 +61,8 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
   const [selectedEmployee, setSelectedEmployee] = useState<LicensingEmployee | null>(null)
   const rawPageSize = Number(searchParams.get('pageSize') ?? 10)
   const pageSize = pageSizes.includes(rawPageSize as 10 | 25 | 50) ? rawPageSize as 10 | 25 | 50 : 10
-  const page = Math.max(1, Number(searchParams.get('page') ?? 1) || 1)
+  const requestedPage = Number(searchParams.get('page'))
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
   const employeeScope: LicensingEmployeeScope = searchParams.get('employeeScope') === 'all' ? 'all' : 'guards'
   const employmentValue = searchParams.get('employment')
   const employmentStatus: LicensingEmploymentScope = ['onboarding', 'active', 'leave', 'inactive', 'separated', 'all'].includes(employmentValue ?? '')
@@ -90,11 +91,12 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
     setSearchParams(next)
   }
 
+  const missingCredential = credentialTypeId !== 'all' && centerQuery.isSuccess && !centerQuery.data.credentialTypes.some(type => type.id === credentialTypeId)
   const baseEmployees = filterLicensingReportEmployees(centerQuery.data?.employees ?? [], {
     ...filters,
     licenseStatus: 'all',
   })
-  const filteredEmployees = filterLicensingReportEmployees(centerQuery.data?.employees ?? [], filters)
+  const filteredEmployees = missingCredential ? [] : filterLicensingReportEmployees(centerQuery.data?.employees ?? [], filters)
   const summary = summarizeLicensingReport(baseEmployees)
   const totalPages = filteredEmployees.length === 0 ? 0 : Math.ceil(filteredEmployees.length / pageSize)
   const safePage = totalPages === 0 ? 1 : Math.min(page, totalPages)
@@ -102,7 +104,7 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
 
   const exportMutation = useMutation({
     mutationFn: async () => {
-      if (!centerQuery.data) throw new Error('The licensing report is not ready yet.')
+      if (!canExport || !centerQuery.isSuccess || centerQuery.isFetching || !filteredEmployees.length) throw new Error('The licensing report is not ready yet.')
       const authorization = await authorizeLicensingStatusExport({
         credentialTypeId: filters.credentialTypeId === 'all' ? null : filters.credentialTypeId,
         employeeScope: filters.employeeScope,
@@ -110,12 +112,13 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
         licenseStatus: filters.licenseStatus,
         search: filters.search,
       })
-      return downloadLicensingStatusWorkbook({
+      const result = downloadLicensingStatusWorkbook({
         credentialTypes: centerQuery.data.credentialTypes,
         employees: filteredEmployees,
         filters,
         generatedAt: authorization.authorizedAt,
       })
+      return { ...result, count: filteredEmployees.length }
     },
   })
 
@@ -136,7 +139,7 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
     <section className="operations-panel reports-workspace-heading reports-licensing-heading">
       <Link className="secondary-button reports-back" to="/reports"><ArrowLeft aria-hidden="true" size={18} />Back to report library</Link>
       <div><p className="eyebrow">Licensing report</p><h1>Guard Licensing Status</h1><p>See who is currently licensed, approaching expiration, expired, pending review, restricted, or missing a required guard license.</p></div>
-      {canExport ? <button className="primary-action" disabled={exportMutation.isPending || filteredEmployees.length === 0} onClick={() => exportMutation.mutate()} type="button"><Download aria-hidden="true" size={18} />{exportMutation.isPending ? 'Preparing workbook...' : 'Download Excel report'}</button> : null}
+      {canExport ? <button className="primary-action" disabled={exportMutation.isPending || centerQuery.isFetching || filteredEmployees.length === 0} onClick={() => exportMutation.mutate()} type="button"><Download aria-hidden="true" size={18} />{exportMutation.isPending ? 'Preparing workbook...' : 'Download Excel report'}</button> : null}
     </section>
 
     <section className="reports-licensing-status-grid" aria-label="Guard license status summary">
@@ -150,11 +153,12 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
         <label><span>Employees</span><select onChange={(event) => updateParameters({ employeeScope: event.target.value === 'all' ? 'all' : null, page: 1 })} value={employeeScope}><option value="guards">Guards only</option><option value="all">All employees</option></select></label>
         <label><span>Employment</span><select onChange={(event) => updateParameters({ employment: event.target.value === 'active' ? null : event.target.value, page: 1 })} value={employmentStatus}><option value="active">Active</option><option value="onboarding">Onboarding</option><option value="leave">On leave</option><option value="inactive">Inactive</option><option value="separated">Separated</option><option value="all">All statuses</option></select></label>
         <label><span>License status</span><select onChange={(event) => updateParameters({ licenseStatus: event.target.value === 'all' ? null : event.target.value, page: 1 })} value={licenseStatus}><option value="all">All license statuses</option>{statusCards.map((status) => <option key={status.key} value={status.key}>{status.label}</option>)}</select></label>
-        <label><span>Credential type</span><select onChange={(event) => updateParameters({ credential: event.target.value === 'all' ? null : event.target.value, page: 1 })} value={credentialTypeId}><option value="all">All credential types</option>{centerQuery.data.credentialTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}</select></label>
+        <label><span>Credential type</span><select onChange={(event) => updateParameters({ credential: event.target.value === 'all' ? null : event.target.value, page: 1 })} value={credentialTypeId}><option value="all">All credential types</option>{missingCredential ? <option value={credentialTypeId} disabled>Unavailable credential</option> : null}{centerQuery.data.credentialTypes.map((type) => <option key={type.id} value={type.id}>{type.name}</option>)}</select></label>
         <label><span>Rows</span><select onChange={(event) => updateParameters({ pageSize: event.target.value, page: 1 })} value={pageSize}>{pageSizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
       </div>
+      {missingCredential ? <div role="alert">This credential type is unavailable. Choose another credential type to continue.</div> : null}
       {!canExport ? <div className="reports-export-note"><ShieldAlert aria-hidden="true" size={18} /><span>You can view this report. Downloading requires the protected Report Export permission.</span></div> : null}
-      {exportMutation.isSuccess ? <div className="form-feedback form-feedback--success" role="status">Downloaded {exportMutation.data.fileName} with {filteredEmployees.length} employee records.</div> : null}
+      {exportMutation.isSuccess ? <div className="form-feedback form-feedback--success" role="status">Downloaded {exportMutation.data.fileName} with {exportMutation.data.count} employee record{exportMutation.data.count === 1 ? '' : 's'}.</div> : null}
       {exportMutation.isError ? <div className="inline-alert" role="alert">{exportMutation.error.message}</div> : null}
     </section>
 
@@ -177,6 +181,6 @@ export function LicensingStatusReportWorkspace({ canExport }: { canExport: boole
       {totalPages > 1 ? <div className="reports-pagination" aria-label="Licensing report pages"><button className="secondary-button" disabled={safePage <= 1} onClick={() => updateParameters({ page: safePage - 1 })} type="button"><ChevronLeft aria-hidden="true" size={18} />Previous</button><span>Page {safePage} of {totalPages}</span><button className="secondary-button" disabled={safePage >= totalPages} onClick={() => updateParameters({ page: safePage + 1 })} type="button">Next<ChevronRight aria-hidden="true" size={18} /></button></div> : null}
     </section>
 
-    {selectedEmployee ? <LicensingEmployeeDetails employee={selectedEmployee} onClose={() => setSelectedEmployee(null)} /> : null}
+    {selectedEmployee && filteredEmployees.includes(selectedEmployee) ? <LicensingEmployeeDetails employee={selectedEmployee} onClose={() => setSelectedEmployee(null)} /> : null}
   </>
 }
