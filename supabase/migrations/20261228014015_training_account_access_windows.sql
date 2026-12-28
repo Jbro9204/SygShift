@@ -27,15 +27,102 @@ alter table private.training_access_windows enable row level security;
 alter table private.training_access_events enable row level security;
 revoke all on private.training_access_windows,private.training_access_events from public,anon,authenticated,service_role;
 
+-- Keep historical accounts registered for audit and payroll exclusion. A
+-- mixed-role setup is never silently converted by removing an assignment.
+create function private.training_guard_eligible(subject uuid)
+returns boolean language sql stable security invoker set search_path='' as $$
+  select exists(
+    select from private.training_accounts t
+    join public.employees e on e.id=t.employee_id and e.role='guard'
+    left join private.training_account_setups s on s.employee_id=e.id
+    where t.employee_id=subject
+      and (s.request_id is null or (s.profile->>'role'='guard' and s.profile->'accessRoleIds'='[]'::jsonb))
+      and (select array_agg(r.code::text) from public.access_roles r
+        where r.system_role and r.base_app_role='guard' and r.active)=array['system_guard']
+      and not exists(select from public.employee_access_roles a
+        where a.employee_id=e.id and not exists(select from public.access_roles r
+          where r.id=a.role_id and r.code='system_guard' and r.system_role and r.base_app_role='guard' and r.active))
+      and not exists(select from public.employee_permission_overrides o
+        where o.employee_id=e.id and o.active and o.effect='grant')
+      and private.employee_requires_mfa(e.id) is false
+  )
+$$;
+revoke all on function private.training_guard_eligible(uuid) from public,anon,authenticated,service_role;
+
+-- Both the original Admin endpoint and the timed form share this preparation
+-- function. Keep all identity, role management, replay and provider checks.
+do $setup$
+declare
+  prepare_fn regprocedure:='public.admin_prepare_training_account(uuid,text,text,text,public.app_role,public.employment_type,text,uuid[])'::regprocedure;
+  finish_fn regprocedure:='public.service_finish_training_account(uuid,uuid,uuid,uuid)'::regprocedure;
+  directory_fn regprocedure:='public.get_access_control_center()'::regprocedure;
+  prepare_anchor text:='if target_request_id is null or target_request_id::text';
+  finish_anchor text:='if setup.finished_at is not null then';
+  directory_anchor text:='''primaryRole'', employee.role,';
+begin
+  if not exists(select from pg_proc where oid=prepare_fn and prosecdef
+       and md5(replace(prosrc,chr(13),''))='47e0f85cf9f49a792ef29330ac9dad6f'
+       and cardinality(string_to_array(prosrc,prepare_anchor))=2)
+     or not exists(select from pg_proc where oid=finish_fn and prosecdef
+       and md5(replace(prosrc,chr(13),''))='6378b4dba5cffd4513a8d50ff2886189'
+       and cardinality(string_to_array(prosrc,finish_anchor))=2)
+     or not exists(select from pg_proc where oid=directory_fn and prosecdef
+       and md5(replace(prosrc,chr(13),''))='58226f440f7054bc3018aca5328effd9'
+       and cardinality(string_to_array(prosrc,directory_anchor))=2) then
+    raise exception 'Review the current Test Account setup and access directory definitions.';
+  end if;
+  execute replace(pg_get_functiondef(prepare_fn),prepare_anchor,$guard$
+    if target_role is distinct from 'guard' or cardinality(target_access_role_ids) is distinct from 0 then
+      raise insufficient_privilege using message='Test Accounts are limited to Guard without additional roles.';
+    end if;
+    $guard$||prepare_anchor);
+  execute replace(pg_get_functiondef(finish_fn),finish_anchor,$guard$
+    if not private.training_guard_eligible(setup.employee_id) then
+      raise insufficient_privilege using message='Only Guard Test Accounts can finish setup.';
+    end if;
+    $guard$||finish_anchor);
+  execute replace(pg_get_functiondef(directory_fn),directory_anchor,directory_anchor||$row$
+    'isTraining', exists(select from private.training_accounts t where t.employee_id=employee.id),$row$);
+end $setup$;
+
+-- Ordinary employee editing paths must obey the same limit as provisioning.
+-- Retain the existing independent login-link and no-contact-email triggers.
+create function private.require_guard_training_access()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+  if tg_table_name='employees' then
+    if new.role is distinct from old.role and exists(select from private.training_accounts where employee_id=old.id) then
+      raise insufficient_privilege using message='A Test Account cannot change roles.';
+    end if;
+  elsif tg_table_name='employee_access_roles' then
+    if exists(select from private.training_accounts where employee_id=new.employee_id)
+       and not exists(select from public.access_roles r where r.id=new.role_id and r.active
+         and r.system_role and r.base_app_role='guard' and r.code='system_guard') then
+      raise insufficient_privilege using message='A Test Account cannot have additional roles.';
+    end if;
+  elsif new.active and new.effect='grant' and exists(select from private.training_accounts where employee_id=new.employee_id) then
+    raise insufficient_privilege using message='Individual permission grants are not available for Test Accounts.';
+  end if;
+  return new;
+end $$;
+revoke all on function private.require_guard_training_access() from public,anon,authenticated,service_role;
+create trigger training_guard_primary before update of role on public.employees
+  for each row execute function private.require_guard_training_access();
+create trigger training_guard_assignment before insert or update of employee_id,role_id on public.employee_access_roles
+  for each row execute function private.require_guard_training_access();
+create trigger training_guard_grants before insert or update of employee_id,active,effect,permission_code on public.employee_permission_overrides
+  for each row execute function private.require_guard_training_access();
+
 -- auth.sessions.created_at is the original login instant, not the time of a
 -- token refresh. Reopening a window never reauthorizes a previous session.
 create function private.training_window_end(subject uuid, login uuid, sid uuid)
 returns timestamptz language sql stable security invoker set search_path='' as $$
   select w.ends_at from private.training_access_windows w
     join auth.sessions s on s.id=sid and s.user_id=w.auth_user_id
-    join public.employees e on e.id=w.employee_id and e.status='active' and e.role<>'admin'
+    join public.employees e on e.id=w.employee_id and e.status='active' and e.role='guard'
     join private.employee_accounts a on a.employee_id=e.id and a.auth_user_id=w.auth_user_id
     where w.employee_id=subject and w.auth_user_id=login and w.closed_at is null
+      and private.training_guard_eligible(subject)
       and w.opened_at<=s.created_at and s.created_at<=clock_timestamp()
       and w.ends_at>clock_timestamp() and (s.not_after is null or s.not_after>clock_timestamp())
       and a.disabled_at is null and a.current_emergency_revocation_id is null
@@ -110,6 +197,9 @@ create function private.open_new_training_window()
 returns trigger language plpgsql security definer set search_path='' as $$
 declare opened timestamptz; deadline timestamptz; duration integer:=coalesce(new.activation_hours,12);
 begin
+  if not private.training_guard_eligible(new.employee_id) then
+    raise insufficient_privilege using message='Only Guard Test Accounts can be activated.';
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('sygshift.training.windows',0));
   opened:=clock_timestamp();
   deadline:=opened+make_interval(hours=>duration);
@@ -124,31 +214,31 @@ create trigger start_finished_training_access after update of finished_at on pri
   for each row when (old.finished_at is null and new.finished_at is not null)
   execute function private.open_new_training_window();
 
-create function private.training_window_status(at_time timestamptz)
-returns table(employee_id uuid,login_id uuid,state text,expires_at timestamptz)
+create function private.training_window_status(at_time timestamptz,focus_employee uuid default null)
+returns table(employee_id uuid,login_id uuid,state text,expires_at timestamptz,guard_eligible boolean)
 language sql stable security invoker set search_path='' as $$
-  with data as (
+  with data as materialized (
     select t.employee_id,a.auth_user_id,w.ends_at,w.closed_at,
-      (e.status='active' and e.role<>'admin' and a.disabled_at is null and a.activated_at is not null
+      private.training_guard_eligible(t.employee_id) as guard_eligible,
+      (e.status='active' and a.disabled_at is null and a.activated_at is not null
         and a.current_emergency_revocation_id is null and a.auth_user_id is not null
         and u.deleted_at is null and u.id is not null and (u.banned_until is null or u.banned_until<=at_time)
         and (s.request_id is null or (s.finished_at is not null and s.auth_user_id=a.auth_user_id))
-        and not exists(select from private.emergency_access_authority x where x.employee_id=e.id and x.access_state<>'active')
-        and not exists(select from public.employee_access_roles er join public.access_roles r on r.id=er.role_id
-          where er.employee_id=e.id and (r.code='system_admin' or r.base_app_role='admin'))) as eligible
+        and not exists(select from private.emergency_access_authority x where x.employee_id=e.id and x.access_state<>'active')) as eligible
     from private.training_accounts t join public.employees e on e.id=t.employee_id
     left join private.employee_accounts a on a.employee_id=t.employee_id
     left join auth.users u on u.id=a.auth_user_id
     left join private.training_account_setups s on s.employee_id=t.employee_id
     left join private.training_access_windows w on w.employee_id=t.employee_id and w.auth_user_id=a.auth_user_id
+    where focus_employee is null or t.employee_id=focus_employee
   )
   select d.employee_id,d.auth_user_id,
-    case when d.eligible is not true then 'blocked' when d.ends_at is null or d.closed_at is not null then 'inactive'
+    case when not d.guard_eligible or d.eligible is not true then 'blocked' when d.ends_at is null or d.closed_at is not null then 'inactive'
       when d.ends_at<=at_time then 'expired' else 'active' end,
-    case when d.eligible and d.closed_at is null then d.ends_at end
+    case when d.eligible and d.guard_eligible and d.closed_at is null then d.ends_at end,d.guard_eligible
   from data d
 $$;
-revoke all on function private.training_window_status(timestamptz) from public,anon,authenticated,service_role;
+revoke all on function private.training_window_status(timestamptz,uuid) from public,anon,authenticated,service_role;
 
 create function public.admin_training_access(
   target_action text,target_employee_id uuid,target_hours integer,target_revision bigint,target_request_id uuid
@@ -189,8 +279,12 @@ begin
         where closed_at is null and ends_at>at_time returning employee_id)
       select coalesce(array_agg(employee_id),'{}') into affected from closed;
     else
-      select * into selected from private.training_window_status(at_time) where employee_id=target_employee_id;
-      if not found or selected.state='blocked' or (target_action='activate')=(selected.state='active') then
+      select * into selected from private.training_window_status(at_time,target_employee_id);
+      if not found or (target_action='deactivate' and not exists(
+           select from private.training_access_windows where employee_id=target_employee_id
+             and closed_at is null and ends_at>at_time))
+         or (target_action<>'deactivate' and
+           (selected.state='blocked' or (target_action='activate')=(selected.state='active'))) then
         raise sqlstate 'PT409' using message='Test Account is not eligible for that change.';
       end if;
       affected:=array[target_employee_id];
@@ -213,7 +307,7 @@ begin
     select max(e.revision) into revision from private.training_access_events e;
   end if;
   select coalesce(jsonb_agg(jsonb_build_object('employeeId',s.employee_id,'state',s.state,
-    'expiresAt',s.expires_at) order by s.employee_id),'[]'::jsonb)
+    'expiresAt',s.expires_at,'guardEligible',s.guard_eligible) order by s.employee_id),'[]'::jsonb)
     into roster from private.training_window_status(at_time) s;
   return jsonb_build_object('ok',true,'revision',revision,'serverTime',at_time,'accounts',roster);
 end $$;

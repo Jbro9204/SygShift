@@ -26,7 +26,7 @@ const hr = '20000000-0000-4000-8000-000000000002'
 const dispatcher = '20000000-0000-4000-8000-000000000003'
 const created = {
   ...employeeRoleTestUser, id: '20000000-0000-4000-8000-000000000004', employeeNumber: 'TEST-2', username: 'fixture2',
-  firstName: 'Renée', lastName: 'O’Neil', isTraining: true, role: 'dispatcher',
+  firstName: 'Renée', lastName: 'O’Neil', isTraining: true, role: 'guard',
 }
 const directory = { serverTimestamp: '2026-12-27T21:00:00Z', currentEmployeeId: actor.id, users: [actor] }
 const receipt = { ok: true, account: { employeeId: created.id, employeeNumber: created.employeeNumber, username: created.username, ready: true } }
@@ -41,7 +41,7 @@ const testUser = {
   },
 }
 const snapshot = { ok: true, revision: 5, serverTime: directory.serverTimestamp, accounts: [
-  { employeeId: created.id, state: 'active', expiresAt: '2026-12-28T09:00:00+00:00' },
+  { employeeId: created.id, state: 'active', guardEligible: true, expiresAt: '2026-12-28T09:00:00+00:00' },
 ] }
 
 beforeEach(() => {
@@ -123,8 +123,8 @@ describe('System Admin test access', () => {
     const inactive = { ...testUser, id: guard, username: 'inactive', status: 'inactive' }
     api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser, disabled, unready, inactive] } })
     api.send.mockImplementation(async () => Response.json({ ...snapshot, accounts: [
-      { employeeId: created.id, state: 'blocked', expiresAt: null },
-      ...[actor.id, hr, dispatcher, guard].map(employeeId => ({ employeeId, state: 'inactive', expiresAt: null })),
+      { employeeId: created.id, state: 'blocked', guardEligible: true, expiresAt: null },
+      ...[actor.id, hr, dispatcher, guard].map(employeeId => ({ employeeId, state: 'inactive', guardEligible: true, expiresAt: null })),
     ] }))
     renderDirectory()
     fireEvent.click(await screen.findByRole('button', manage))
@@ -136,6 +136,29 @@ describe('System Admin test access', () => {
     expect(api.send.mock.calls.every(([, options]) => JSON.parse(options.body).action === 'list')).toBe(true)
   })
 
+  it('keeps legacy non-Guard and mixed-role accounts visible without offering a new window', async () => {
+    const prior = { ...testUser, id: dispatcher, role: 'dispatcher', username: 'olddispatcher' }
+    const mixed = { ...testUser, id: hr, role: 'guard', username: 'mixed' }
+    const stale = { ...testUser, id: guard, role: 'supervisor', username: 'olddirectory' }
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser, prior, mixed, stale] } })
+    api.send.mockImplementation(async () => Response.json({ ...snapshot, accounts: [
+      ...snapshot.accounts,
+      { employeeId: prior.id, state: 'blocked', guardEligible: false, expiresAt: null },
+      { employeeId: mixed.id, state: 'blocked', guardEligible: false, expiresAt: null },
+      { employeeId: stale.id, state: 'inactive', guardEligible: true, expiresAt: null },
+    ] }))
+    renderDirectory()
+    fireEvent.click(await screen.findByRole('button', manage))
+    const dialog = within(screen.getByRole('dialog', manage))
+    for (const { username } of [prior, mixed, stale]) {
+      const row = within(await dialog.findByRole('article', { name: '@' + username }))
+      expect(row.getByText('Test access blocked · Guard only')).toBeVisible()
+      expect(row.queryByRole('button', { name: /Activate|Extend/ })).toBeNull()
+    }
+    expect(dialog.getAllByRole('button', { name: 'Extend' })).toHaveLength(1)
+    expect(api.send.mock.calls.every(([, options]) => JSON.parse(options.body).action === 'list')).toBe(true)
+  })
+
   it('does not offer access management or setup to an unverified admin', async () => {
     api.session.mockResolvedValue({ employeeId: actor.id, role: 'admin', hasMfa: false, permissions })
     api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser] } })
@@ -144,6 +167,19 @@ describe('System Admin test access', () => {
     expect(screen.queryByRole('button', manage)).toBeNull()
     expect(screen.queryByRole('button', add)).toBeNull()
     expect(api.send).not.toHaveBeenCalled()
+  })
+
+  it.each(['active', 'inactive', 'expired'])('rejects a %s snapshot without Guard eligibility', async state => {
+    api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, testUser] } })
+    api.send.mockImplementation(async () => Response.json({ ...snapshot, accounts: [{
+      employeeId: created.id, state, guardEligible: false, expiresAt: state === 'inactive' ? null : snapshot.accounts[0].expiresAt,
+    }] }))
+    renderDirectory()
+    fireEvent.click(await screen.findByRole('button', manage))
+    const dialog = within(screen.getByRole('dialog', manage))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Test access could not be loaded')
+    expect(dialog.queryByRole('button', { name: /^(Activate|Extend|Deactivate)$/ })).toBeNull()
+    expect(api.send.mock.calls.every(([, options]) => JSON.parse(options.body).action === 'list')).toBe(true)
   })
 
   it('permits deactivation but not grants without role management', async () => {
@@ -251,11 +287,18 @@ describe('User Accounts test account setup', () => {
     expect(api.send).not.toHaveBeenCalled()
   })
 
-  it('waits for a verified role list before allowing role assignment', async () => {
+  it('keeps Guard-only creation independent of the employee role catalog', async () => {
     api.roles.mockRejectedValueOnce(new Error('Unavailable'))
     renderDirectory()
-    fireEvent.click(await screen.findByRole('button', { name: 'Refresh roles' }))
-    await waitFor(() => expect(screen.getByRole('button', add)).toBeEnabled())
+    const refresh = await screen.findByRole('button', { name: 'Refresh roles' })
+    expect(refresh).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', add))
+    const dialog = within(screen.getByRole('dialog', add))
+    expect(dialog.queryByRole('button', { name: 'Manage roles' })).toBeNull()
+    expect(dialog.getByRole('button', { name: 'Create Test Account' })).toBeEnabled()
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(refresh)
+    await waitFor(() => expect(refresh).not.toBeInTheDocument())
     expect(api.send).not.toHaveBeenCalled()
   })
 
@@ -283,15 +326,15 @@ describe('User Accounts test account setup', () => {
     expect(api.send).toHaveBeenCalledOnce()
   })
 
-  it('sends only one authorized request, excludes admin roles, and refreshes the registered account', async () => {
+  it('sends only one Guard-only request, hides role assignments and refreshes the registered account', async () => {
     let finish!: (reply: Response) => void
     api.send.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const { dialog, client, submit } = await openSetup()
     expect(api.rpc).toHaveBeenCalledWith('sygilant_admin_user_directory')
-    fireEvent.click(dialog.getByRole('button', { name: 'Manage roles' }))
-    expect(dialog.queryByRole('checkbox', { name: /Admin|Protected|Inactive/ })).toBeNull()
-    fireEvent.click(dialog.getByRole('button', { name: 'Make Dispatcher the primary workforce role' }))
-    fireEvent.click(dialog.getByRole('checkbox', { name: 'Human Resources Employee' }))
+    expect(dialog.getByText(/Guard only in SygShift and Sygilant/)).toBeVisible()
+    expect(dialog.queryByRole('button', { name: 'Manage roles' })).toBeNull()
+    expect(dialog.queryByRole('checkbox')).toBeNull()
+    expect(dialog.queryByText(/Dispatcher|Human Resources Employee|Protected|Inactive/)).toBeNull()
     fireEvent.change(dialog.getByRole('combobox', { name: 'Employment' }), { target: { value: 'flex' } })
     const input = dialog.getByLabelText('Set password') as HTMLInputElement
     submit()
@@ -307,7 +350,7 @@ describe('User Accounts test account setup', () => {
     expect(request.headers.get('authorization')).toBe('Bearer synthetic-test')
     expect(JSON.parse(request.body)).toEqual({
       requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), firstName: created.firstName, lastName: created.lastName,
-      username: created.username, role: 'dispatcher', accessRoleIds: [hr], timeZone: 'America/Phoenix', employmentType: 'flex', activationHours: 12, password,
+      username: created.username, role: 'guard', accessRoleIds: [], timeZone: 'America/Phoenix', employmentType: 'flex', activationHours: 12, password,
     })
     api.rpc.mockResolvedValue({ data: { ...directory, users: [created] } })
     await act(async () => finish(Response.json(receipt)))
@@ -320,6 +363,8 @@ describe('User Accounts test account setup', () => {
     expect(JSON.stringify(client.getQueryCache().getAll().map(q => q.state))).not.toContain(password)
     fireEvent.click(screen.getByRole('button', { name: 'Manage' }))
     expect(screen.queryByRole('button', { name: 'Onboarding' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Manage roles' })).toBeNull()
+    expect(screen.getByText(/Test accounts are Guard only. Role assignments are read-only/)).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Login & Security' }))
     expect(screen.getByText(/resume it in Add Test Account/)).toBeVisible()
     expect(screen.queryByRole('button', { name: /Open onboarding|Send password reset|login instructions/ })).toBeNull()

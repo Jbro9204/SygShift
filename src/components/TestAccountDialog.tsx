@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type { AccessRoleDefinition } from '../data/accessControl'
 import { createTestAccount, testAccessHours, TestAccountSetupError, type TestAccountSetup } from '../data/adminUsers'
 import { isValidUsername, normalizeUsername, validatePassword } from '../data/auth'
-import { employeeRoleChange, employeeRoleOptions, initialEmployeeRoles } from '../lib/employeeRoleSelection'
 import { continentalUsTimeZones, isContinentalUsTimeZone } from '../lib/usTimeZones'
-import { EmployeeRolesField } from './EmployeeRolesField'
 import { ModalDialog } from './ModalDialog'
 import { TestAccessHours } from './TestAccessHours'
 
@@ -13,16 +10,10 @@ function suggestedUsername(first: string, last: string) {
   return (letters(first).slice(0, 1) + letters(last)).slice(0, 63)
 }
 
-export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }: {
-  roles: AccessRoleDefinition[]
-  canManageRoles: boolean
+export function TestAccountDialog({ onClose, onCreated }: {
   onClose: () => void
   onCreated: (account: Awaited<ReturnType<typeof createTestAccount>>) => void
 }) {
-  const eligible = roles.filter(role => role.active && role.code !== 'system_admin' && role.code !== 'admin' && role.baseAppRole !== 'admin')
-  const options = employeeRoleOptions(eligible, 'guard', [], canManageRoles).filter(role => role.active)
-  const initial = initialEmployeeRoles(options, 'guard', [])
-  const [draft, setDraft] = useState(initial)
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
   const [hours, setHours] = useState('12')
@@ -35,8 +26,6 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const locked = busy || Boolean(interrupted)
   const username = editedUsername ?? suggestedUsername(firstName, lastName)
-  const change = employeeRoleChange(initial, draft, options, canManageRoles)
-  const hasPrimary = options.some(role => role.systemRole && role.baseAppRole === draft.primaryRole && draft.ids.includes(role.id))
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -50,7 +39,6 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
     if (!isContinentalUsTimeZone(timeZone)) return setError('Select an employee time zone.')
     const activationHours = interrupted?.activationHours ?? Number(hours)
     if (!testAccessHours.safeParse(activationHours).success) return setError('Enter 1–168 whole hours for test access.')
-    if (!draft.primaryRole || !hasPrimary || draft.primaryRole === 'admin' || change.error) return setError(change.error ?? 'Choose a primary workforce role.')
     const password = String(fields.get('password') ?? '')
     const policy = validatePassword(password, name)
     if (!policy.valid) return setError(policy.failures[0])
@@ -60,7 +48,7 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
 
     const setup: TestAccountSetup = interrupted ?? {
       requestId: crypto.randomUUID(), firstName: firstName.trim(), lastName: lastName.trim(), username: name,
-      role: draft.primaryRole, accessRoleIds: (change.accessRoleIds ?? []).sort(), timeZone, activationHours,
+      role: 'guard', accessRoleIds: [], timeZone, activationHours,
       employmentType: fields.get('employmentType') as TestAccountSetup['employmentType'],
     }
     pending.current = true
@@ -81,7 +69,7 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
   }
 
   return <ModalDialog title="Add Test Account" eyebrow="System Admin" busy={busy} busyLabel="Creating test account…" onClose={onClose}
-    description="Use the selected roles in SygShift and Sygilant. Role actions can affect real records. This account is excluded from payroll. No email is sent.">
+    description="Guard only in SygShift and Sygilant. This account is excluded from payroll. No email is sent. Use designated test records only.">
     <form className="request-form user-admin-form" autoComplete="off" onSubmit={submit}>
       <div className="form-grid form-grid--three">
         <label><span>First name</span><input data-dialog-autofocus name="firstName" maxLength={80} disabled={locked} required
@@ -101,9 +89,6 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
         </select></label>
       </div>
       <TestAccessHours disabled={locked} value={hours} onChange={setHours} />
-      {canManageRoles ? <EmployeeRolesField options={options} draft={draft} canManage canManageAdminRole={false}
-        disabled={locked} unavailable={false} error={change.error} originalPrimaryRole={null} onChange={setDraft} />
-        : <p className="form-note">Role: Guard. Other roles require permission to manage roles.</p>}
       <div className="form-grid form-grid--two">
         <label><span>Set password</span><input autoComplete="new-password" name="password" type="password" disabled={busy} required /></label>
         <label><span>Confirm password</span><input autoComplete="new-password" name="confirmation" type="password" disabled={busy} required /></label>
@@ -112,7 +97,7 @@ export function TestAccountDialog({ roles, canManageRoles, onClose, onCreated }:
       {error ? <div className="inline-alert" role="alert">{error}</div> : null}
       <div className="modal-actions">
         <button className="secondary-button" disabled={busy} type="button" onClick={onClose}>{interrupted ? 'Close' : 'Cancel'}</button>
-        <button className="primary-action" disabled={busy || !hasPrimary || Boolean(change.error)} type="submit">
+        <button className="primary-action" disabled={busy} type="submit">
           {interrupted ? 'Resume setup' : 'Create Test Account'}
         </button>
       </div>

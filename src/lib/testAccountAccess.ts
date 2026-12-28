@@ -8,6 +8,7 @@ export function eligible(user: AdminUser) {
 
 export function testAccessLabel(user: AdminUser, access?: TestAccessSnapshot) {
   const entry = access?.accounts.find(account => account.employeeId === user.id)
+  if (user.role !== 'guard' || entry?.guardEligible === false) return 'Test access blocked · Guard only'
   if (!eligible(user) || entry?.state === 'blocked') return 'Test access blocked'
   if (!entry) return 'Test access unavailable'
   const end = entry.expiresAt && formatOperationalDateTime(entry.expiresAt, { includeTimeZoneName: true })

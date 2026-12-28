@@ -1,3 +1,5 @@
+import { validTrainingSession, type TrainingSessionFields } from './trainingSession'
+
 const launchPath = '/api/v1/apps/sygilant/launch'
 const introspectionPath = '/api/v1/apps/sygilant/introspect'
 const dashboardDestination = '/dashboard'
@@ -40,7 +42,7 @@ type Configuration = {
   ttlSeconds: number
 }
 
-type SessionContext = {
+type SessionContext = TrainingSessionFields & {
   accessGeneration?: number
   active?: boolean
   authSessionActive?: boolean
@@ -48,7 +50,6 @@ type SessionContext = {
   emergencyAccessEnforced?: boolean
   emergencyAccessState?: string
   has_mfa?: boolean
-  mfa_required?: boolean
   permissions?: string[]
   role?: string
   username?: string
@@ -528,6 +529,7 @@ function isActiveEmergencySessionContext(context: SessionContext | undefined): c
 } {
   return Boolean(
     context?.employee_id
+    && validTrainingSession(context)
     && context.emergencyAccessEnforced === true
     && context.emergencyAccessState === 'active'
     && context.authSessionActive === true

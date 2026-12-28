@@ -294,14 +294,16 @@ export function EmployeeForm({
   const selfRoleReadOnly = Boolean(employee?.id && actorEmployeeId && employee.id === actorEmployeeId)
   const protectedAdminRoleReadOnly = Boolean(employee?.role === 'admin' && !actorIsPrimaryAdmin)
   const separatedRoleReadOnly = employee?.status === 'separated'
-  const canManageRoles = canEditAdminRole && !selfRoleReadOnly && !protectedAdminRoleReadOnly && !separatedRoleReadOnly
-  const roleReadOnlyReason = selfRoleReadOnly
-    ? 'Your own role assignments are read-only. Another primary Admin must review and apply access changes.'
-    : protectedAdminRoleReadOnly
-      ? 'This primary Admin role is read-only. Only another primary Admin can change its assignments.'
-      : separatedRoleReadOnly
-        ? 'Separated employee role assignments are read-only and retained for audit history.'
-        : null
+  const canManageRoles = canEditAdminRole && !employee?.isTraining && !selfRoleReadOnly && !protectedAdminRoleReadOnly && !separatedRoleReadOnly
+  const roleReadOnlyReason = employee?.isTraining
+    ? 'Test accounts are Guard only. Role assignments are read-only.'
+    : selfRoleReadOnly
+      ? 'Your own role assignments are read-only. Another primary Admin must review and apply access changes.'
+      : protectedAdminRoleReadOnly
+        ? 'This primary Admin role is read-only. Only another primary Admin can change its assignments.'
+        : separatedRoleReadOnly
+          ? 'Separated employee role assignments are read-only and retained for audit history.'
+          : null
   const options = employeeRoleOptions(accessRoles, employee?.role ?? 'guard', assignedAccessRoleIds, canViewAdminRoles)
   const initialRoles = initialEmployeeRoles(options, employee?.role ?? 'guard', canViewAdminRoles ? assignedAccessRoleIds : [])
   const selectedRoles = roleDraft ?? initialRoles
@@ -342,6 +344,10 @@ export function EmployeeForm({
           }
         : null
     if (!payload) return
+    if (employee?.isTraining && (payload.role !== employee.role || payload.accessRoleIds !== undefined)) {
+      setRoleError('Test accounts are Guard only. Role assignments are read-only.')
+      return
+    }
     if (employee && roleChange.changed && employeeProfileFieldsChanged(employee, payload)) {
       setRoleError('Save profile detail changes first, then apply the workforce role change with its own audit reason.')
       return
@@ -413,11 +419,12 @@ export function EmployeeForm({
         <label><span>Personal email</span><input defaultValue={employee?.personalEmail ?? ''} disabled={!canEditProfileFields} name="personalEmail" type="email" /></label>
         <label><span>Company email</span><input defaultValue={employee?.companyEmail ?? ''} disabled={!canEditProfileFields} name="companyEmail" type="email" /></label>
       </div>
-      <EmployeeRolesField options={options} draft={selectedRoles} canManage={canManageRoles}
-        canManageAdminRole={actorIsPrimaryAdmin}
-        disabled={!canManageRoles || pending} unavailable={canViewAdminRoles && !accessRolesReady}
-        error={roleError} originalPrimaryRole={initialRoles.primaryRole}
-        onChange={(next) => { setRoleDraft(next); setRoleError(null); onDirty?.() }} readOnlyReason={roleReadOnlyReason} />
+      {employee?.isTraining ? <p className="form-note" role={roleError ? 'alert' : undefined}>{roleError ?? roleReadOnlyReason}</p>
+        : <EmployeeRolesField options={options} draft={selectedRoles} canManage={canManageRoles}
+            canManageAdminRole={actorIsPrimaryAdmin}
+            disabled={!canManageRoles || pending} unavailable={canViewAdminRoles && !accessRolesReady}
+            error={roleError} originalPrimaryRole={initialRoles.primaryRole}
+            onChange={(next) => { setRoleDraft(next); setRoleError(null); onDirty?.() }} readOnlyReason={roleReadOnlyReason} />}
       {showActions ? (
         <div className="modal-actions">
           <button className="secondary-button" onClick={onCancel} type="button">Cancel</button>
@@ -631,6 +638,7 @@ export function ManageUserModal({
     && (actorIsPrimaryAdmin || employee.role !== 'admin')
     && (canSeparate || employee.status !== 'separated')
   const canManageEmployeeRoles = canEditAdminRole
+    && !employee.isTraining
     && employee.id !== actorEmployeeId
     && employee.status !== 'separated'
     && (actorIsPrimaryAdmin || employee.role !== 'admin')
@@ -745,7 +753,7 @@ export function ManageUserModal({
                 <span className="account-control-kicker">Employee record</span>
                 <h3 id="employee-profile-title">Profile and employment</h3>
               </div>
-              <p>Update legal identity, contact information, role, and employment status.</p>
+              <p>{employee.isTraining ? 'Update test account details.' : 'Update legal identity, contact information, role, and employment status.'}</p>
             </div>
             <EmployeeForm
               accessRoles={accessRoles}
@@ -774,7 +782,7 @@ export function ManageUserModal({
             <p className="form-note">
               {canEditBasic
                 ? 'Credential updates are handled in Directory so schedulers can maintain qualification records without account-security access.'
-                : canEditAdminRole
+                : canManageEmployeeRoles
                   ? 'Profile details are read-only. You can promote, demote, and update role memberships with a required audit reason.'
                 : 'This access level can review user records, but cannot edit employee profile details.'}
             </p>
@@ -818,16 +826,21 @@ export function ManageUserModal({
             <AccountActivityPanel user={employee} />
             <div className="user-account-security-grid">
               <article className="user-account-security-card user-account-security-card--status">
-                <AccountStatusBadge user={employee} />
-                <strong>{employee.accountStatus === 'not_created' ? 'Login has not been created' : employee.accountStatus === 'disabled' ? 'Login is disabled' : 'Login is active'}</strong>
-                <p>{employee.accountStatus === 'not_created'
-                  ? employee.isTraining ? 'The System Admin who started setup can resume it in Add Test Account with the same username, details and roles.'
-                    : 'Use Onboarding to create access and send approved login instructions.'
-                  : employee.accountStatus === 'disabled'
-                    ? 'This login is disabled. Use the Sygilant Security Center to verify cross-platform status and complete a protected restoration.'
-                    : employee.account?.activatedAt
-                      ? 'The employee has completed initial account setup.'
-                      : 'The login exists and is waiting for the employee to complete initial setup.'}</p>
+                {employee.isTraining && employee.accountStatus === 'active' ? <>
+                  <strong>Test login configured</strong>
+                  <p>Only Guard test accounts with an active access window can sign in. System Admins can check or change the window under Manage test access.</p>
+                </> : <>
+                  <AccountStatusBadge user={employee} />
+                  <strong>{employee.accountStatus === 'not_created' ? 'Login has not been created' : employee.accountStatus === 'disabled' ? 'Login is disabled' : 'Login is active'}</strong>
+                  <p>{employee.accountStatus === 'not_created'
+                    ? employee.isTraining ? 'The System Admin who started a Guard setup can resume it in Add Test Account with the same username and details.'
+                      : 'Use Onboarding to create access and send approved login instructions.'
+                    : employee.accountStatus === 'disabled'
+                      ? 'This login is disabled. Use the Sygilant Security Center to verify cross-platform status and complete a protected restoration.'
+                      : employee.account?.activatedAt
+                        ? 'The employee has completed initial account setup.'
+                        : 'The login exists and is waiting for the employee to complete initial setup.'}</p>
+                </>}
               </article>
               {canManageLogin || canResetPassword ? (
                 <article className="user-account-security-card user-account-security-card--actions">
@@ -1385,7 +1398,7 @@ export function UserAdminPage() {
             MFA policy active
           </div>
           {canAddTestAccount ? (
-            <button className="secondary-button" disabled={canEditAdminRole && !accessRolesReady}
+            <button className="secondary-button"
               onClick={() => { setTestAccountNotice(null); setTestAccountActor(sessionContext.employeeId) }} type="button">
               <FlaskConical aria-hidden="true" size={18} /> Add Test Account
             </button>
@@ -1399,7 +1412,7 @@ export function UserAdminPage() {
       {testAccountNotice && testAccountNotice.actor === sessionContext?.employeeId && canManageLogin && sessionContext.role === 'admin'
         ? <div className="user-admin-success" role="status"><BadgeCheck aria-hidden="true" size={18} /><span>{testAccountNotice.text}</span></div> : null}
       {canAddTestAccount && canEditAdminRole && accessControlQuery.isError ? <div className="inline-alert" role="alert">
-        <p>Refresh the role list before adding a test account.</p>
+        <p>Refresh the role list before editing employee roles. Guard test accounts do not require a role selection.</p>
         <button className="secondary-button" disabled={accessControlQuery.isFetching} type="button" onClick={() => void accessControlQuery.refetch()}>Refresh roles</button>
       </div> : null}
       {restoreNotice ? <div className="user-admin-success" ref={restoreNoticeRef} role="status" tabIndex={-1}><BadgeCheck aria-hidden="true" size={18} /><span>{restoreNotice}</span></div> : null}
@@ -1587,7 +1600,7 @@ export function UserAdminPage() {
       ) : null}
 
       {canAddTestAccount && testAccountActor === sessionContext.employeeId ? (
-        <TestAccountDialog key={String(canEditAdminRole)} roles={accessRoles} canManageRoles={canEditAdminRole}
+        <TestAccountDialog key={sessionContext.employeeId}
           onClose={() => setTestAccountActor(null)}
           onCreated={created => {
             setTestAccountActor(null)

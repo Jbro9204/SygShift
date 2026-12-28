@@ -6,6 +6,14 @@ alter table public.employees
   add column updated_at timestamptz default now(), add column time_zone text default 'America/Denver';
 alter table public.employee_access_roles
   add primary key (employee_id,role_id), add column assigned_by uuid references public.employees(id);
+alter table public.access_roles
+  add column mfa_required boolean not null default true, add column protected boolean default false,
+  add column name text, add column description text;
+alter table public.permission_catalog
+  add column name text, add column description text, add column category text, add column risk_level text,
+  add column locked boolean default false;
+alter table public.employee_permission_overrides
+  add column id uuid default gen_random_uuid(), add column created_at timestamptz default now();
 alter table private.employee_accounts
   add unique(auth_user_id), add column invited_at timestamptz, add column last_sign_in_at timestamptz,
   add column updated_at timestamptz, add column current_emergency_revocation_id uuid,
@@ -22,14 +30,26 @@ grant usage on schema auth to authenticated,service_role;
 
 insert into public.access_roles(code,base_app_role,system_role)
   select 'system_'||r::text,r,true from unnest(enum_range(null::public.app_role)) r where r<>'admin';
+update public.access_roles set mfa_required=false where code='system_guard';
 insert into public.access_roles(code) values('shift_assistant');
 insert into public.permission_catalog(code) values
-  ('admin.users.manage'),('admin.roles.manage'),('schedule.manage'),('time.punch'),('additional.access');
+  ('admin.users.manage'),('admin.roles.manage'),('schedule.manage'),('additional.access');
+-- The two launch grants exercise the existing password-only Guard exception.
+create temporary table guard_grants(code text primary key);
+insert into guard_grants values
+  ('actions.self.view'),('announcements.view'),('apps.sygilant.access'),('apps.sygshift.access'),
+  ('availability.view'),('documents.signatures.sign_own'),('events.view'),('expenses.receipts.submit'),
+  ('operations.view'),('patrol.evidence.upload'),('patrol.hits.complete'),('patrol.hits.extra'),
+  ('patrol.self.view'),('reports.submit'),('requests.view'),('schedule.self.view'),('shift_pool.view'),
+  ('sygsphere.comms.call.receive'),('sygsphere.comms.call.start'),('sygsphere.comms.ptt.listen'),
+  ('sygsphere.comms.ptt.transmit'),('sygsphere.comms.use'),('tasks.view'),('time.punch'),('time.self.view'),('training.view');
+insert into public.permission_catalog(code,requires_mfa)
+  select code,code in ('apps.sygilant.access','apps.sygshift.access') from guard_grants;
 insert into public.access_role_permissions(role_id,permission_code)
   select r.id,p.code from public.access_roles r cross join public.permission_catalog p
   where (r.code='system_admin' and p.code like 'admin.%')
      or (r.code='system_scheduler' and p.code='schedule.manage')
-     or (r.code='system_guard' and p.code='time.punch')
+     or (r.code='system_guard' and p.code in (select code from guard_grants))
      or (r.code='shift_assistant' and p.code='additional.access');
 insert into public.employees(first_name,last_name,role,status,employment_type) values
   ('A','One','admin','active','hourly'),('B','Two','admin','active','hourly'),
@@ -42,8 +62,8 @@ insert into auth.users(id,email)
   where username in ('aone','btwo','gmanager');
 insert into auth.users(id,email) values(gen_random_uuid(),'COLLISION@accounts.sygshift.invalid');
 insert into auth.sessions(id,user_id) select gen_random_uuid(),id from auth.users;
-insert into private.employee_accounts(employee_id,auth_user_id,activated_at)
-  select e.id,u.id,now() from public.employees e join auth.users u on u.email=e.username||'@accounts.sygshift.invalid';
+insert into private.employee_accounts(employee_id,auth_user_id,activated_at,must_change_password)
+  select e.id,u.id,now(),false from public.employees e join auth.users u on u.email=e.username||'@accounts.sygshift.invalid';
 insert into public.employee_permission_overrides(employee_id,permission_code,effect)
   select e.id,p.code,'grant' from public.employees e cross join public.permission_catalog p where e.username='gmanager';
 insert into private.employee_contacts(employee_id,personal_email)
@@ -407,4 +427,46 @@ begin
     reset role;
   end loop;
 end $labels$;
+
+-- All of these identities predate the Guard-only rule. Keep the evidence
+-- intact so the new policy must handle each shape without rewriting it.
+do $legacy$
+declare
+  actor uuid:=(select id from public.employees where username='aone');
+  role_code text; grant_id uuid; employee uuid; provider uuid;
+  request uuid; setup jsonb; sequence_no integer:=0;
+begin
+  foreach role_code in array array['salesperson','human_resources_employee','human_resources','operations_manager','custom_chief'] loop
+    sequence_no:=sequence_no+1;
+    perform set_config('request.jwt.claims',pg_temp.claims('aone'),true);
+    request:=gen_random_uuid();
+    provider:=gen_random_uuid();
+    insert into public.access_roles(code) values(role_code) returning id into grant_id;
+    insert into public.access_role_permissions(role_id,permission_code) values(grant_id,'additional.access');
+    setup:=public.admin_prepare_training_account(request,'Test','Additional','testadditional'||sequence_no,
+      'guard','hourly','America/Denver',array[grant_id]);
+    employee:=(setup->>'employeeId')::uuid;
+    insert into auth.users(id,email,raw_app_meta_data) values(provider,setup->>'authEmail',
+      jsonb_build_object('training_request_id',request,'training_employee_id',employee));
+    perform set_config('request.jwt.claims','{"role":"service_role"}',true);
+    perform public.service_finish_training_account(request,employee,actor,provider);
+    assert exists(select from public.employee_access_roles where employee_id=employee and role_id=grant_id);
+    assert 'additional.access'=any(private.employee_effective_permissions(employee));
+  end loop;
+  perform set_config('request.jwt.claims',pg_temp.claims('aone'),true);
+  setup:=public.admin_prepare_training_account(gen_random_uuid(),'Test','Pending','pendingdispatch',
+    'dispatcher','hourly','America/Denver','{}');
+  insert into auth.users(id,email,raw_app_meta_data) values(gen_random_uuid(),setup->>'authEmail',
+    jsonb_build_object('training_request_id',setup->>'requestId','training_employee_id',setup->>'employeeId'));
+  insert into public.employee_permission_overrides(employee_id,permission_code,effect)
+    select id,'additional.access','grant' from public.employees where username='load6';
+  insert into auth.sessions(id,user_id)
+    select gen_random_uuid(),a.auth_user_id from private.employee_accounts a join private.training_accounts t using(employee_id);
+end $legacy$;
+create temporary table prior_test_records as
+  select e.*,s.profile,s.auth_user_id,s.finished_at from public.employees e
+    join private.training_accounts t on t.employee_id=e.id
+    left join private.training_account_setups s on s.employee_id=e.id;
+create temporary table prior_access_users as
+  select item->>'username' as username,item from jsonb_array_elements(public.get_access_control_center()->'users') item;
 select 'training_setup_passed';

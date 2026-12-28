@@ -213,8 +213,10 @@ function EmployeeAccessEditor({
   const [openCategory, setOpenCategory] = useState<string | null>(null)
   const selfReadOnly = Boolean(user && actorEmployeeId && user.id === actorEmployeeId)
   const protectedAdminReadOnly = Boolean(user?.primaryRole === 'admin' && !actorIsPrimaryAdmin)
-  const accessReadOnly = !canManageAccess || user?.status === 'separated' || selfReadOnly || protectedAdminReadOnly
-  const accessReadOnlyReason = !canManageAccess
+  const accessReadOnly = !canManageAccess || user.isTraining === true || user?.status === 'separated' || selfReadOnly || protectedAdminReadOnly
+  const accessReadOnlyReason = user.isTraining
+    ? 'Test accounts are Guard only. Role and permission assignments are read-only.'
+    : !canManageAccess
     ? 'You have view-only access. Role and employee access changes require the Manage Roles & Permissions permission and recent MFA verification.'
     : selfReadOnly
     ? 'Your own access is read-only here. Another primary Admin must review and apply changes to your account.'
@@ -411,7 +413,7 @@ function EmployeeAccessEditor({
           <div><strong>{effectiveCodes.size}</strong><span>Effective access</span></div>
         </div>
 
-        <section className="access-editor-section">
+        {!user.isTraining && <section className="access-editor-section">
           <div className="access-section-heading">
             <div><UsersRound aria-hidden="true" size={20} /><span><strong>Workforce roles</strong><small>Choose one primary workforce role. Additional role memberships add access without replacing it.</small></span></div>
             <span>{selectedRoleIds.length} additional</span>
@@ -420,7 +422,7 @@ function EmployeeAccessEditor({
             disabled={mutation.isPending || accessReadOnly} draft={roleDraft} error={roleChange.error}
             onChange={(next) => { setRoleDraft(next); setMessage(null) }} options={roleOptions}
             originalPrimaryRole={initialRoleDraft.primaryRole} readOnlyReason={accessReadOnlyReason} unavailable={false} />
-        </section>
+        </section>}
 
         <section className="access-editor-section">
           <div className="access-section-heading">

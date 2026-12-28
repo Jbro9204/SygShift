@@ -1,8 +1,8 @@
 {
   "formatVersion": 2,
-  "capturedAt": "2026-12-28T01:47:10.332Z",
+  "capturedAt": "2026-12-28T04:08:23.538Z",
   "ledgerSha256": null,
-  "purpose": "Time-limited, administrator-controlled Test Account access across both applications. Forward-only, prior history preserved.",
+  "purpose": "Time-limited, administrator-controlled Guard Test Account access across both applications. Forward-only, prior history preserved.",
   "identityAuthority": "SygShift owns the shared workforce identity boundary; Sygilant owns client identities and its application objects.",
   "checksumNote": "Exact statement-array checksums preserve NULL versus empty arrays. Whole-file source and ordered ledger statements have different envelopes. A matching name or version does not prove SQL equivalence.",
   "summary": {
@@ -15699,15 +15699,15 @@
           "filename": "20261228014015_training_account_access_windows.sql",
           "version": "20261228014015",
           "name": "training_account_access_windows",
-          "normalizedSourceSha256": "356f4aaf380d397238e7faab53375bae11bb2d1065a5f73343cfa1c02c840f03",
-          "rawSourceSha256": "356f4aaf380d397238e7faab53375bae11bb2d1065a5f73343cfa1c02c840f03",
+          "normalizedSourceSha256": "507b2b0653a90e0da7e9b1d0f2c7c5139405533e198d131b54cf234bf4bf2053",
+          "rawSourceSha256": "507b2b0653a90e0da7e9b1d0f2c7c5139405533e198d131b54cf234bf4bf2053",
           "disposition": "requires-ledger-reconciliation"
         }
       ],
-      "statementCount": 27,
+      "statementCount": 35,
       "statementArrayState": "array",
-      "statementArraySha256": "d288696dd55067ff17fd4e9cdd89e7ec9207bebd80eb2dd08f8bd5a559c80d0d",
-      "orderedStatementsSha256": "19cb49784e801501713e40f945ee2b5a5a4eaddd7412d88c2f95bea31e8f5229",
+      "statementArraySha256": "7b273bf0838ba2abb19fb8ebe907298bf19ad5c717079f3309d878f9854251b5",
+      "orderedStatementsSha256": "6ae9adb0cbacabbf9f610323b16747375130d46637c820d96bed6d3e2a575fb0",
       "recoveryStatus": "captured-exact-statement-array",
       "replayAuthorization": "none-no-bulk-push"
     },
@@ -15724,15 +15724,15 @@
           "filename": "20261228014100_training_access_session_projection.sql",
           "version": "20261228014100",
           "name": "training_access_session_projection",
-          "normalizedSourceSha256": "4246887a938960810a9ece4384c22bd6386ab6d7a41b516b31676b212bdbddf5",
-          "rawSourceSha256": "4246887a938960810a9ece4384c22bd6386ab6d7a41b516b31676b212bdbddf5",
+          "normalizedSourceSha256": "c784c76332b2ab1f80c2b1549624ab1461308153bf429a1b8ee0b52fd445fd4d",
+          "rawSourceSha256": "c784c76332b2ab1f80c2b1549624ab1461308153bf429a1b8ee0b52fd445fd4d",
           "disposition": "requires-ledger-reconciliation"
         }
       ],
       "statementCount": 7,
       "statementArrayState": "array",
-      "statementArraySha256": "7c1ee1a1f7ed6b9fdf29733f12e3450ad83533d871d11cb38ce0d7a3e697b170",
-      "orderedStatementsSha256": "1aa2486d2c39f721d8e600ee65c7276189abc87d504c764fd773e26a92dd5181",
+      "statementArraySha256": "38a19a408761c80f39c1265453b3fd7d5df4786028bb42f4e22e314360f56558",
+      "orderedStatementsSha256": "104b125acfb4bd85d99211ebf393bc14d1712eafed94d74d176e01cc0c69fda5",
       "recoveryStatus": "captured-exact-statement-array",
       "replayAuthorization": "none-no-bulk-push"
     }
@@ -20574,8 +20574,8 @@
       "filename": "20261228014015_training_account_access_windows.sql",
       "version": "20261228014015",
       "name": "training_account_access_windows",
-      "normalizedSourceSha256": "356f4aaf380d397238e7faab53375bae11bb2d1065a5f73343cfa1c02c840f03",
-      "rawSourceSha256": "356f4aaf380d397238e7faab53375bae11bb2d1065a5f73343cfa1c02c840f03",
+      "normalizedSourceSha256": "507b2b0653a90e0da7e9b1d0f2c7c5139405533e198d131b54cf234bf4bf2053",
+      "rawSourceSha256": "507b2b0653a90e0da7e9b1d0f2c7c5139405533e198d131b54cf234bf4bf2053",
       "disposition": "applied-identity-source-checksum-review-required"
     },
     {
@@ -23334,8 +23334,8 @@
       "filename": "20261228014100_training_access_session_projection.sql",
       "version": "20261228014100",
       "name": "training_access_session_projection",
-      "normalizedSourceSha256": "4246887a938960810a9ece4384c22bd6386ab6d7a41b516b31676b212bdbddf5",
-      "rawSourceSha256": "4246887a938960810a9ece4384c22bd6386ab6d7a41b516b31676b212bdbddf5",
+      "normalizedSourceSha256": "c784c76332b2ab1f80c2b1549624ab1461308153bf429a1b8ee0b52fd445fd4d",
+      "rawSourceSha256": "c784c76332b2ab1f80c2b1549624ab1461308153bf429a1b8ee0b52fd445fd4d",
       "disposition": "applied-identity-source-checksum-review-required"
     }
   ],
@@ -23350,15 +23350,15 @@
       {
         "version": "20261228014015",
         "name": "training_account_access_windows",
-        "sourceHash": "356f4aaf380d397238e7faab53375bae11bb2d1065a5f73343cfa1c02c840f03",
-        "ledgerHash": "19cb49784e801501713e40f945ee2b5a5a4eaddd7412d88c2f95bea31e8f5229",
-        "count": 27
+        "sourceHash": "507b2b0653a90e0da7e9b1d0f2c7c5139405533e198d131b54cf234bf4bf2053",
+        "ledgerHash": "6ae9adb0cbacabbf9f610323b16747375130d46637c820d96bed6d3e2a575fb0",
+        "count": 35
       },
       {
         "version": "20261228014100",
         "name": "training_access_session_projection",
-        "sourceHash": "4246887a938960810a9ece4384c22bd6386ab6d7a41b516b31676b212bdbddf5",
-        "ledgerHash": "1aa2486d2c39f721d8e600ee65c7276189abc87d504c764fd773e26a92dd5181",
+        "sourceHash": "c784c76332b2ab1f80c2b1549624ab1461308153bf429a1b8ee0b52fd445fd4d",
+        "ledgerHash": "104b125acfb4bd85d99211ebf393bc14d1712eafed94d74d176e01cc0c69fda5",
         "count": 7
       }
     ]

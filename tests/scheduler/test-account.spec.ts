@@ -22,8 +22,12 @@ async function openDirectory(page: Page, role: 'admin' | 'supervisor', existing 
     isBootstrapAdmin: false, status: 'active' }
   const actor = { ...employeeRoleTestUser, id: adminId, role, isTraining: false, account, accountStatus: 'active' }
   const created = { ...employeeRoleTestUser, id: randomUUID(), employeeNumber: 'TEST-002', username: 'aleeqatest',
-    firstName: 'Avery', lastName: 'Lee', role: 'supervisor', employmentType: 'hourly', jobTitle: null,
+    firstName: 'Avery', lastName: 'Lee', role: 'guard', employmentType: 'hourly', jobTitle: null,
     isTraining: true, accountStatus: 'active', account: { ...account, authUserId: randomUUID() } }
+  const retired = { ...created, id: randomUUID(), employeeNumber: 'TEST-003', username: 'priorqa',
+    firstName: 'Prior', lastName: 'Tester', role: 'scheduler', account: { ...account, authUserId: randomUUID() } }
+  const mixed = { ...created, id: randomUUID(), employeeNumber: 'TEST-004', username: 'mixedqa',
+    firstName: 'Mixed', lastName: 'Tester', account: { ...account, authUserId: randomUUID() } }
   const permissions = ['admin.users.manage', 'admin.roles.manage', 'admin.users.invite']
   const unexpected: string[] = []
   const submissions: Record<string, unknown>[] = []
@@ -54,7 +58,8 @@ async function openDirectory(page: Page, role: 'admin' | 'supervisor', existing 
             emergencyAccessState: 'active', has_mfa: true, mfa_required: true, mfa_enrolled_at: now,
             must_change_password: false, password_changed_at: null } })
         case '/fixture/sygilant_admin_user_directory':
-          return route.fulfill({ json: { serverTimestamp: now, currentEmployeeId: adminId, users: complete ? [actor, created] : [actor] } })
+          return route.fulfill({ json: { serverTimestamp: now, currentEmployeeId: adminId,
+            users: complete ? [actor, created, retired, mixed] : [actor] } })
         case '/fixture/get_platform_presence_directory':
           return route.fulfill({ json: { serverTimestamp: now, currentEmployeeId: adminId, people: [] } })
         case '/fixture/get_access_control_center':
@@ -87,7 +92,8 @@ async function openDirectory(page: Page, role: 'admin' | 'supervisor', existing 
         }
       }
       return route.fulfill({ json: { ok: true, revision, serverTime: now,
-        accounts: complete ? [{ employeeId: created.id, state, expiresAt: end }] : [] } })
+        accounts: complete ? [{ employeeId: created.id, state, guardEligible: true, expiresAt: end },
+          ...[retired, mixed].map(user => ({ employeeId: user.id, guardEligible: false, state: 'blocked', expiresAt: null }))] : [] } })
     }
     unexpected.push(request.method() + ' ' + url.pathname)
     return route.abort()
@@ -106,7 +112,7 @@ test('user managers without the primary Admin role cannot start test setup', asy
   expect({ submissions, unexpected }).toEqual({ submissions: [], unexpected: [] })
 })
 
-test('a System Admin creates one email-free test account with primary and additional roles', async ({ page }) => {
+test('a System Admin creates one email-free Guard test account with no role picker', async ({ page }) => {
   const { submissions, unexpected, release } = await openDirectory(page, 'admin')
   await page.getByRole('button', { name: 'Add Test Account' }).click()
   const dialog = page.getByRole('dialog', { name: 'Add Test Account' })
@@ -122,14 +128,11 @@ test('a System Admin creates one email-free test account with primary and additi
   const hours = dialog.getByRole('spinbutton', { name: 'Access hours' })
   await expect(hours).toHaveValue('12')
   await hours.fill('2')
-  await dialog.getByRole('button', { name: 'Manage roles' }).click()
-  await expect(dialog.getByRole('checkbox', { name: 'Admin' })).toHaveCount(0)
-  await expect(dialog.getByRole('checkbox', { name: 'Guard' })).toBeChecked()
-  await dialog.getByRole('button', { name: 'Make Supervisor the primary workforce role' }).click()
-  await dialog.getByRole('checkbox', { name: 'Operations Manager' }).check()
-  await expect(dialog.getByText('Primary: Supervisor')).toBeVisible()
-  await expect(dialog.getByText('1 additional role assigned.')).toBeVisible()
-  for (const selector of ['html', 'dialog', 'dialog form', '.employee-roles', '.employee-roles__list', '.modal-actions']) {
+  await expect(dialog).toContainText('Guard only in SygShift and Sygilant')
+  await expect(dialog.getByRole('button', { name: 'Manage roles' })).toHaveCount(0)
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+  await expect(dialog.locator('input[name=role],input[name=accessRoleId],select[name=role]')).toHaveCount(0)
+  for (const selector of ['html', 'dialog', 'dialog form', 'dialog .form-grid:first-child', 'dialog input[name="username"]', '.modal-actions']) {
     expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1)
   }
   const value = 'Qa4!' + randomUUID()
@@ -147,14 +150,14 @@ test('a System Admin creates one email-free test account with primary and additi
     await expect.poll(() => submissions.length).toBe(1)
     expect(submissions[0]).toEqual({
       requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), firstName: 'Avery', lastName: 'Lee', username: 'aleeqatest',
-      role: 'supervisor', accessRoleIds: [roles[3].id], employmentType: 'hourly', timeZone: 'America/Denver', activationHours: 2, hasPassword: true,
+      role: 'guard', accessRoleIds: [], employmentType: 'hourly', timeZone: 'America/Denver', activationHours: 2, hasPassword: true,
     })
   } finally { release.resolve() }
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText('Test account @aleeqatest (TEST-002) is ready to sign in. No email was sent.')).toBeVisible()
   const row = page.getByRole('row').filter({ hasText: 'Avery Lee' })
   await expect(row).toContainText('Test account')
-  await expect(row).toContainText('Supervisor')
+  await expect(row).toContainText('Guard')
   await expect(row).toContainText('Never signed in')
   await expect(row).toContainText(/Active until 12\/20\/2026.*7:00 AM.*MST/)
   expect(submissions).toHaveLength(1)
@@ -167,6 +170,11 @@ test('test access can be activated, extended, stopped, and stopped in bulk only 
   const dialog = page.getByRole('dialog', { name: 'Manage test access' })
   const user = dialog.getByRole('article', { name: '@aleeqatest' })
   await expect(user).toContainText(/Expired 12\/20\/2026/)
+  for (const name of ['@priorqa', '@mixedqa']) {
+    const blocked = dialog.getByRole('article', { name })
+    await expect(blocked).toContainText('Test access blocked · Guard only')
+    await expect(blocked.getByRole('button')).toHaveCount(0)
+  }
   const hours = dialog.getByRole('spinbutton', { name: 'Access hours' })
   await expect(hours).toHaveValue('12')
   await hours.fill('0')
@@ -178,7 +186,11 @@ test('test access can be activated, extended, stopped, and stopped in bulk only 
   await user.getByRole('button', { name: 'Extend' }).click()
   await expect(user).toContainText(/Active until 12\/20\/2026.*8:00 AM.*MST/)
   for (const selector of ['html', 'dialog', 'dialog .request-form', 'dialog article', 'dialog .modal-actions']) {
-    expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1)
+    const elements = page.locator(selector)
+    await expect(elements).toHaveCount(selector === 'dialog article' ? 3 : 1)
+    for (const element of await elements.all()) {
+      expect(await element.evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1)
+    }
   }
   await user.getByRole('button', { name: 'Deactivate', exact: true }).click()
   await expect(user).toContainText('Test access inactive')

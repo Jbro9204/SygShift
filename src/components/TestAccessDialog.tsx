@@ -55,7 +55,7 @@ export function TestAccessDialog({ actor, users, access, canManageRoles, onClose
       if (!user || user.id === actor || !eligible(user) || confirming) return
       const entry = snapshot.accounts.find(account => account.employeeId === user.id)
       if (!entry || entry.state === 'blocked' || (action === 'activate') === (entry.state === 'active')) return
-      if (action !== 'deactivate' && (!canManageRoles || !validHours)) return
+      if (action !== 'deactivate' && (!canManageRoles || !validHours || user.role !== 'guard' || !entry.guardEligible)) return
       request = action === 'deactivate'
         ? { ...base, action, employeeId: user.id, activationHours: null }
         : { ...base, action, employeeId: user.id, activationHours: Number(hours) }
@@ -65,7 +65,7 @@ export function TestAccessDialog({ actor, users, access, canManageRoles, onClose
   }
   return <ModalDialog title="Manage test access" eyebrow="System Admin" busy={busy}
     busyLabel="Updating test access…" onClose={onClose}
-    description="Only test accounts are listed. Normal sign-in and role requirements still apply.">
+    description="Only Guard test accounts without additional roles can be activated. Other test accounts are kept for history.">
     <div className="request-form user-admin-form">
       {change.isSuccess && <div className="user-admin-success" role="status">{change.data}</div>}
       {change.isError && <div role="alert" className="inline-alert">{change.error.message}</div>}
@@ -89,17 +89,18 @@ export function TestAccessDialog({ actor, users, access, canManageRoles, onClose
           {accounts.map(user => {
             const entry = snapshot.accounts.find(item => item.employeeId === user.id)
             const isActive = entry?.state === 'active'
+            const canGrant = canManageRoles && user.role === 'guard' && entry?.guardEligible
             const available = isActive && entry.expiresAt
               ? Math.floor(168 - (Date.parse(entry.expiresAt) - Date.parse(snapshot.serverTime)) / 3_600_000) : 168
             return <article key={user.id} aria-label={'@' + user.username}>
               <div>
                 <strong>@{user.username} · {workforceRoleLabels[user.role]}</strong>
                 <small>{testAccessLabel(user, snapshot)}</small>
-                {canManageRoles && isActive && available < Number(hours) && <small>{available > 0
+                {canGrant && isActive && available < Number(hours) && <small>{available > 0
                   ? `Extend by up to ${available} ${available === 1 ? 'hour' : 'hours'}.` : 'Extension limit reached.'}</small>}
               </div>
               {entry && entry.state !== 'blocked' && eligible(user) && <div className="recently-deleted-user-actions">
-                {canManageRoles && <button className="secondary-button" type="button" disabled={locked || !validHours || available < Number(hours)}
+                {canGrant && <button className="secondary-button" type="button" disabled={locked || !validHours || available < Number(hours)}
                   onClick={() => submit(isActive ? 'extend' : 'activate', user)}>{isActive ? 'Extend' : 'Activate'}</button>}
                 {isActive && <button className="secondary-button" type="button" disabled={locked}
                   onClick={() => submit('deactivate', user)}>Deactivate</button>}

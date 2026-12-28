@@ -14,6 +14,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'
 import { emailLogoId, inlineEmailLogo } from './emailLogo'
 import { deliverPushBatch, validPushHook } from './webPush'
 import { manageTrainingAccess, provisionTrainingAccount } from './trainingAccount'
+import { validTrainingSession, type TrainingSessionFields } from './trainingSession'
 import { handleSphereFiles } from './sygsphereFiles'
 import { handleSharedIdentityRequest } from './sharedIdentity'
 import { handleSygilantSharedIdentityRequest } from './sygilantSharedIdentity'
@@ -132,7 +133,7 @@ interface SygSphereResumableUploadOperation {
   uploadId?: string
 }
 
-interface SessionContext {
+interface SessionContext extends TrainingSessionFields {
   accessGeneration: number
   active: boolean
   authSessionActive: boolean
@@ -2377,6 +2378,7 @@ async function requireVerifiedOperationsSession(
 function isActiveEmergencySessionContext(context: SessionContext | undefined): context is SessionContext {
   return Boolean(
     context?.employee_id
+    && validTrainingSession(context)
     && context.emergencyAccessEnforced === true
     && context.emergencyAccessState === 'active'
     && context.authSessionActive === true
@@ -8326,7 +8328,6 @@ async function handleAdminUsersApi(request: Request, environment: Environment, r
     const { serviceRoleKey, url: endpoint } = admin.config
     const result = await provisionTrainingAccount(body, {
       actorId: admin.context.employee_id,
-      canAssignRoles: admin.context.permissions?.includes('admin.roles.manage') === true,
       validPassword: (password, username) => !validateSuppliedTemporaryPassword(password, username).length,
       prepare: fields => callRpc(admin.config, 'admin_prepare_timed_training_account', fields, admin.token,
         forwardedAssuranceHeaders(request), AbortSignal.timeout(8_000)),

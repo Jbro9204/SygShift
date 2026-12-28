@@ -131,8 +131,8 @@ describe('session context verification', () => {
     const timed = {
       accessGeneration: 3, active: true, authSessionActive: true, display_name: 'Test Officer',
       employee_id: 'a25a5f5f-45b6-4e43-87a6-79298ed9347f', emergencyAccessEnforced: true, emergencyAccessState: 'active',
-      has_mfa: false, mfa_enrolled_at: null, mfa_required: true, must_change_password: false, password_changed_at: null,
-      role: 'supervisor', username: 'testofficer', is_training: true,
+      has_mfa: false, mfa_enrolled_at: null, mfa_required: false, must_change_password: false, password_changed_at: null,
+      role: 'guard', username: 'testofficer', is_training: true, training_guard_eligible: true,
       training_access_until: '2026-12-28T05:00:00.123456+00:00', training_server_time: '2026-12-27T23:00:00+00:00',
     }
     const read = (data: unknown) => {
@@ -141,9 +141,31 @@ describe('session context verification', () => {
     }
     await expect(read(timed)).resolves.toMatchObject({
       trainingWindow: { until: timed.training_access_until, serverTime: timed.training_server_time },
-      hasMfa: false, mfaRequired: true, role: 'supervisor',
+      hasMfa: false, mfaRequired: false, role: 'guard',
     })
-    await expect(read({ ...timed, is_training: false, training_access_until: null })).resolves.not.toHaveProperty('trainingWindow')
+    await expect(read({ ...timed, mfa_required: true })).rejects.toThrow()
+    await expect(read({ ...timed, training_access_until: '2027-01-03T23:00:00Z' })).resolves.toMatchObject({ role: 'guard' })
+    await expect(read({ ...timed, training_access_until: '2027-01-03T23:00:00.001Z' })).rejects.toThrow()
+    for (const is_training of [false, undefined]) {
+      for (const remainingField of [
+        { training_server_time: timed.training_server_time },
+        { training_guard_eligible: true },
+        { training_access_until: timed.training_access_until },
+      ]) {
+        await expect(read({ ...timed, is_training, training_guard_eligible: undefined,
+          training_access_until: null, training_server_time: null, ...remainingField })).rejects.toThrow()
+      }
+    }
+    for (const role of ['dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin']) {
+      await expect(read({ ...timed, role })).rejects.toThrow()
+      const staff = await read({ ...timed, role, is_training: false, training_guard_eligible: undefined,
+        training_access_until: null, training_server_time: null, mfa_required: true })
+      expect(staff).not.toHaveProperty('trainingWindow')
+      expect(staff).toMatchObject({ role, mfaRequired: true, hasMfa: false })
+    }
+    for (const training_guard_eligible of [false, null, undefined, 1, 'true']) {
+      await expect(read({ ...timed, training_guard_eligible })).rejects.toThrow()
+    }
     await expect(read({ ...timed, training_access_until: timed.training_server_time })).rejects.toThrow()
     await expect(read({ ...timed, training_access_until: 'no end' })).rejects.toThrow()
     await expect(read({ ...timed, training_server_time: null })).rejects.toThrow()

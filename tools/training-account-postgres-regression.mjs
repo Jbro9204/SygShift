@@ -42,6 +42,12 @@ const sql = [
   auth.schema.replace("'active','inactive'", "'active','inactive','leave','onboarding','separated'")
     .replace("'hourly','salary'", "'hourly','salary','flex'"),
   auth.functions, section(foundation, 'create type public.credential_kind', 'create type public.time_event_kind'), schema,
+  // Match the effective access policy on both sides of the Guard cutover.
+  // The isolated fixture has no pending password-recovery requests.
+  'drop function private.employee_requires_mfa(uuid);',
+  rpc('20260908143000_support_notification_routing_and_session_foundation.sql', 'private.employee_requires_mfa', 'public.get_session_context'),
+  "create function private.password_change_session_requirement(uuid,uuid) returns jsonb language sql stable as $$select '{}'::jsonb$$;",
+  rpc('20261109154616_password_change_requirements_and_verified_completion.sql', 'public.get_effective_permissions'),
   section(foundation, 'create table private.employee_contacts', 'create index employee_credentials_employee_idx'),
   section(numbering, 'alter table public.employees', 'with ordered_employees as'),
   rpc(foundation, 'private.assign_username', 'private.prevent_username_change', 'public.is_admin'),
@@ -52,6 +58,7 @@ const sql = [
   rpc('20260901190000_continental_employee_time_zones.sql', 'private.admin_user_record'),
   invites.slice(readerStart),
   rpc(access, 'private.canonical_system_access_role_id', 'private.replace_employee_additional_access_roles', 'public.admin_create_employee'),
+  rpc(access, 'private.require_access_control_viewer', 'public.get_access_control_center'),
   rpc(zones, 'private.generate_username', 'public.admin_set_employee_time_zone', 'public.admin_create_employee_with_time_zone'),
   rpc('20261029225323_emergency_access_revocation_control_plane.sql', 'public.service_link_employee_auth_account'),
   rpc(numbering, 'public.service_get_employee_auth_target', 'public.service_get_employee_auth_targets'),
@@ -62,7 +69,8 @@ const sql = [
   section(training, 'create function private.require_operational_payroll_row', 'commit;'),
   seed, update.slice(6, -7),
   'create table private.emergency_access_authority(employee_id uuid primary key, auth_user_id uuid, access_state text, restored_at timestamptz);',
-  windows.slice(6, -7), checks, labels.slice(6, -7), directoryChecks,
+  // Populate real legacy shapes before installing the access restriction.
+  checks, labels.slice(6, -7), directoryChecks, windows.slice(6, -7),
   read('tests/training_access_windows.sql'),
   'rollback;',
   "select to_regclass('private.training_account_setups') is null and to_regclass('public.employees') is null;",
@@ -93,7 +101,7 @@ try {
   const result = run('psql', ['-X', '--no-password', '-h', '127.0.0.1', '-p', String(port), '-U', 'postgres', '-d', 'postgres',
     '-v', 'ON_ERROR_STOP=1', '-qAt', '-f', '-'], { input: sql })
   assert.deepEqual(result.split(/\r?\n/u).slice(-3), ['training_setup_passed', 'training_windows_passed', 't'])
-  console.log('Test Accounts: role boundaries, retries, provider binding, directory labels, payroll isolation and 128 synthetic setups passed; rolled back.')
+  console.log('Test Accounts: legacy isolation, non-Guard denials, 128 Guard setups, 26 permissions, access windows and payroll exclusion passed; rolled back.')
 } catch (error) {
   priorError = error
   throw error

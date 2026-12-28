@@ -393,6 +393,15 @@ function WorkspaceSelectionHarness({ onDirtyChange, permissions = workspacePermi
 }
 
 describe('employee permissions workspace role contract', () => {
+  it('keeps test role and permission grants read-only even for primary Admins', () => {
+    renderAccessWorkspace({ ...workspaceUser, isTraining: true })
+    expect(screen.getByText('Test accounts are Guard only. Role and permission assignments are read-only.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Manage roles' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Operations.*available/ }))
+    expect(screen.getByRole('checkbox', { name: 'Add View team' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Save employee permissions' })).toBeNull()
+  })
+
   it('switches employees with isolated editor state while preserving the directory search', async () => {
     const guardEmployee: AccessControlUser = {
       ...workspaceUser,

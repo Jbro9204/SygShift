@@ -40,6 +40,7 @@ export const userOverrideSchema = z.object({
 
 export const accessControlUserSchema = z.object({
   id: z.string().uuid(),
+  isTraining: z.boolean().optional(),
   displayName: z.string(),
   username: z.string().nullable(),
   primaryRole: appRoleSchema,

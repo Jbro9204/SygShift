@@ -341,8 +341,8 @@ export interface TestAccountSetup {
   firstName: string
   lastName: string
   username: string
-  role: Exclude<AppRole, 'admin'>
-  accessRoleIds: string[]
+  role: 'guard'
+  accessRoleIds: []
   employmentType: EmploymentType
   timeZone: EmployeeTimeZone
   activationHours: number
@@ -355,13 +355,18 @@ const testAccessSnapshot = z.object({
   serverTime: z.iso.datetime({ offset: true }),
   accounts: z.array(z.object({
     employeeId: z.string().uuid(),
+    guardEligible: z.boolean(),
     state: z.enum(['active', 'inactive', 'expired', 'blocked']),
     expiresAt: z.iso.datetime({ offset: true }).nullable(),
   })),
 }).refine(({ accounts, serverTime }) =>
   new Set(accounts.map(account => account.employeeId)).size === accounts.length
-  && accounts.every(account => account.state !== 'active'
-    || (account.expiresAt !== null && Date.parse(account.expiresAt) > Date.parse(serverTime))))
+  && accounts.every(account => {
+    if (!account.guardEligible && account.state !== 'blocked') return false
+    if (account.state === 'active') return account.expiresAt !== null && Date.parse(account.expiresAt) > Date.parse(serverTime)
+    if (account.state === 'expired') return account.expiresAt !== null
+    return account.expiresAt === null
+  }))
 
 export type TestAccessSnapshot = z.infer<typeof testAccessSnapshot>
 export type TestAccessChange = {
@@ -434,7 +439,7 @@ export async function createTestAccount(setup: TestAccountSetup, password: strin
   if (!response.ok) {
     const code = z.object({ error: z.string() }).safeParse(body).data?.error
     if (code === 'training_account_conflict') throw new TestAccountSetupError('This username or setup is already in use. Check the directory before trying again.')
-    if (code === 'invalid_training_account') throw new TestAccountSetupError('Review the name, username, time zone, access hours and role selections.')
+    if (code === 'invalid_training_account') throw new TestAccountSetupError('Review the name, username, time zone and access hours. Test accounts are Guard only.')
     if (code === 'invalid_training_password' || code === 'training_password_rejected') {
       throw new TestAccountSetupError('Choose a different password that meets the password requirements.', code === 'training_password_rejected')
     }

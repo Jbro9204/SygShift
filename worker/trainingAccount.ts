@@ -3,7 +3,6 @@
 type Fields = Record<string, unknown>
 type Provisioner = {
   actorId: string
-  canAssignRoles: boolean
   validPassword: (password: string, username: string) => boolean
   prepare: (fields: Fields) => Promise<unknown>
   finish: (fields: Fields) => Promise<unknown>
@@ -19,7 +18,6 @@ type Receipt = {
 }
 
 const keys = new Set(['requestId', 'firstName', 'lastName', 'username', 'role', 'employmentType', 'accessRoleIds', 'timeZone', 'password', 'activationHours'])
-const roles = new Set(['guard', 'supervisor', 'scheduler', 'dispatcher', 'recruiting_licensing'])
 const zones = new Set(['America/Denver', 'America/New_York', 'America/Los_Angeles', 'America/Chicago', 'America/Phoenix'])
 const validId = (x: unknown): x is string =>
   typeof x === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(x)
@@ -48,12 +46,10 @@ export async function provisionTrainingAccount(body: Fields, services: Provision
   const first = name(body.firstName)
   const last = name(body.lastName)
   if (Object.keys(body).some(k => !keys.has(k)) || !validId(requestId) || !first || !last
-    || !/^[a-z][a-z0-9]{1,62}$/.test(username) || typeof role !== 'string' || !roles.has(role)
+    || !/^[a-z][a-z0-9]{1,62}$/.test(username) || role !== 'guard'
     || typeof timeZone !== 'string' || !zones.has(timeZone)
     || typeof employmentType !== 'string' || !['hourly', 'salary', 'flex'].includes(employmentType)
-    || !Array.isArray(accessRoleIds) || accessRoleIds.length > 30 || !accessRoleIds.every(validId)
-    || new Set(accessRoleIds).size !== accessRoleIds.length) return failure(400, 'invalid_training_account')
-  if ((role !== 'guard' || accessRoleIds.length) && !services.canAssignRoles) return failure(403, 'training_admin_required')
+    || !Array.isArray(accessRoleIds) || accessRoleIds.length !== 0) return failure(400, 'invalid_training_account')
   if (typeof password !== 'string' || password.includes('\0') || new TextEncoder().encode(password).length > 72
     || !services.validPassword(password, username)) return failure(422, 'invalid_training_password')
 
@@ -126,12 +122,12 @@ export async function manageTrainingAccess(body: Fields, rpc: (payload: Fields) 
       || typeof receipt.revision !== 'number' || !Number.isSafeInteger(receipt.revision) || receipt.revision < 0
       || (!listing && receipt.revision <= Number(revision))) throw new Error('Invalid snapshot')
     const seen = new Set<string>()
-    const accounts = receipt.accounts.map(({ employeeId, state, expiresAt }: Fields) => {
-      if (!validId(employeeId) || seen.has(employeeId)
+    const accounts = receipt.accounts.map(({ employeeId, state, expiresAt, guardEligible }: Fields) => {
+      if (!validId(employeeId) || seen.has(employeeId) || typeof guardEligible !== 'boolean' || (!guardEligible && state !== 'blocked')
         || (state === 'active' || state === 'expired' ? !instant(expiresAt)
           : (state !== 'inactive' && state !== 'blocked') || expiresAt !== null)) throw new Error('Invalid account state')
       seen.add(employeeId)
-      return { employeeId, state, expiresAt }
+      return { employeeId, state, expiresAt, guardEligible }
     })
     return { status: 200, body: { ok: true, revision: receipt.revision, serverTime: receipt.serverTime, accounts } }
   } catch (error) {

@@ -882,7 +882,8 @@ describe('Cloudflare Worker boundary', () => {
         '/auth/v1/admin/users', '/rest/v1/rpc/service_finish_training_account',
       ])
       expect(calls[3].body).toMatchObject({ password: payload.password, email_confirm: true, email: receipt.authEmail,
-        app_metadata: { training_request_id: requestId, training_employee_id: employeeId } })
+        app_metadata: { training_request_id: requestId, training_employee_id: employeeId, role: 'guard' } })
+      expect(calls[1].body).toMatchObject({ target_role: 'guard', target_access_role_ids: [] })
       expect(calls[4].body).toEqual({ target_actor_id: actor, target_auth_user_id: authId, target_employee_id: employeeId, target_request_id: requestId })
       expect(JSON.stringify(calls.filter(call => call.path.includes('/rpc/')))).not.toContain(payload.password)
     })
@@ -894,7 +895,14 @@ describe('Cloudflare Worker boundary', () => {
       expect(attempt.status).toBe(403)
       expect(attempt.calls).toHaveLength(1)
     })
+    it('rejects an inconsistent timed account claiming an admin role before enrollment', async () => {
+      const attempt = await invoke({ ...admin, is_training: true, training_guard_eligible: true })
+      expect(attempt.status).toBe(401)
+      expect(attempt.calls).toHaveLength(1)
+    })
     it.each([
+      [{ role: 'supervisor' }, 400], [{ role: 'dispatcher' }, 400], [{ role: 'scheduler' }, 400],
+      [{ role: 'recruiting_licensing' }, 400], [{ accessRoleIds: [authId] }, 400],
       [{ role: 'admin' }, 400], [{ role: 'system_admin' }, 400], [{ password: 'bad' }, 422],
       [{ password: 'Ttesterington!444' }, 422], [{ password: 'LongerThan!2' + 'ü'.repeat(40) }, 422],
       [{ employeeId }, 400], [{ email: 'ignore@example.invalid' }, 400], [{ accessRoleIds: [actor, actor] }, 400],

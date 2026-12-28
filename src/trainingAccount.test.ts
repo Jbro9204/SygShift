@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { manageTrainingAccess, provisionTrainingAccount } from '../worker/trainingAccount'
+import { validTrainingSession } from '../worker/trainingSession'
 
 const fields = {
   requestId: '10000000-0000-4000-8000-000000000001', role: 'guard', firstName: 'Test', lastName: 'McTester',
@@ -16,8 +17,30 @@ function setup() {
   const prepare = vi.fn(async (_data: Record<string, unknown>) => ({ ...receipt }))
   const finish = vi.fn(async (data: Record<string, unknown>) => ({ ...receipt, ready: data.target_auth_user_id === loginId }))
   const create = vi.fn(async (_data: Record<string, unknown>) => ({ id: loginId, email: receipt.authEmail }))
-  return { actorId, canAssignRoles: true, validPassword: () => true, prepare, finish, create }
+  return { actorId, validPassword: () => true, prepare, finish, create }
 }
+
+describe('Worker test session admission', () => {
+  it('requires an unexpired Guard window at both the database and Worker clocks, capped at 168 hours', () => {
+    const now = Date.now()
+    const time = (ms: number) => new Date(now + ms).toISOString()
+    const max = 168 * 3_600_000
+    const valid = { is_training: true, role: 'guard', training_guard_eligible: true, mfa_required: false,
+      training_server_time: time(0), training_access_until: time(max) }
+    expect(validTrainingSession(valid)).toBe(true)
+    for (const [start, end] of [[0, 0], [0, max + 1], [-60000, -1], [3600000, max + 3600000]]) {
+      expect(validTrainingSession({ ...valid, training_server_time: time(start), training_access_until: time(end) })).toBe(false)
+    }
+    for (const is_training of [false, undefined]) {
+      expect(validTrainingSession({ role: 'supervisor', is_training, mfa_required: true })).toBe(true)
+      for (const remainingField of [
+        { training_server_time: time(0) }, { training_guard_eligible: false }, { training_access_until: time(max) },
+      ]) {
+        expect(validTrainingSession({ role: 'guard', is_training, ...remainingField })).toBe(false)
+      }
+    }
+  })
+})
 
 describe('test registration and login continuity', () => {
   it('binds the default and custom windows to setup, never to the password provider', async () => {
@@ -36,7 +59,7 @@ describe('test registration and login continuity', () => {
   it('uses a server-owned fleet revision, denies malformed edits, and returns only public fields', async () => {
     const request = { action: 'activate', employeeId, activationHours: 12, revision: 2, requestId: fields.requestId }
     const serverTime = new Date().toISOString()
-    const account = { employeeId, state: 'active', expiresAt: new Date(Date.now() + 43200000).toISOString() }
+    const account = { employeeId, guardEligible: true, state: 'active', expiresAt: new Date(Date.now() + 43200000).toISOString() }
     const run = vi.fn(async () => ({ ok: true, revision: 3, serverTime, accounts: [{ ...account, loginId }] }))
     for (const bad of [{ action: 'deactivate_all' }, { employeeId: null }, { revision: -1 }, { admin: true },
       { activationHours: null }, { activationHours: 169 }, { action: 'list' }, { requestId: 'x' }]) {
@@ -44,34 +67,55 @@ describe('test registration and login continuity', () => {
     }
     expect(run).not.toHaveBeenCalled()
     expect((await manageTrainingAccess(request, run)).body).toEqual({ ok: true, revision: 3, serverTime, accounts: [account] })
+    const legacy = { employeeId, state: 'blocked', expiresAt: null, guardEligible: false }
+    const list = async (entry: unknown) => manageTrainingAccess({ action: 'list' },
+      async () => ({ ok: true, serverTime, revision: 3, accounts: [entry] }))
+    expect((await list(legacy)).body).toMatchObject({ accounts: [legacy] })
+    for (const state of ['active', 'inactive', 'expired']) {
+      expect((await list({ ...legacy, state, expiresAt: state === 'inactive' ? null : account.expiresAt })).status).toBe(503)
+    }
+    for (const guardEligible of [undefined, null, 1, 'true']) {
+      expect((await list({ ...account, guardEligible })).status).toBe(503)
+    }
     expect((await manageTrainingAccess({ ...request, revision: 3 }, run)).status).toBe(503)
     for (const [code, status] of [['PT409', 409], ['42501', 403], ['23514', 400], ['57014', 503]]) {
       expect((await manageTrainingAccess(request, async () => { throw { code } })).status).toBe(status)
     }
   })
-  it('keeps every supported role, employment type, time zone and additional role unchanged', async () => {
+  it('supports every employment type and time zone for Guards without extra roles', async () => {
     const service = setup()
-    for (const role of ['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor']) {
-      for (const employmentType of ['hourly', 'salary', 'flex']) {
-        for (const timeZone of ['America/Denver', 'America/New_York', 'America/Chicago', 'America/Phoenix', 'America/Los_Angeles']) {
-          const accessRoleIds = [crypto.randomUUID()]
-          const result = await provisionTrainingAccount({ ...fields, role, employmentType, timeZone, accessRoleIds }, service)
-          expect(result.status).toBe(200)
-          expect(service.prepare).toHaveBeenLastCalledWith(expect.objectContaining({
-            target_role: role, target_employment_type: employmentType, target_time_zone: timeZone,
-            target_access_role_ids: accessRoleIds,
-          }))
-        }
+    for (const employmentType of ['hourly', 'salary', 'flex']) {
+      for (const timeZone of ['America/Denver', 'America/New_York', 'America/Chicago', 'America/Phoenix', 'America/Los_Angeles']) {
+        const result = await provisionTrainingAccount({ ...fields, employmentType, timeZone }, service)
+        expect(result.status).toBe(200)
+        expect(service.prepare).toHaveBeenLastCalledWith(expect.objectContaining({
+          target_role: 'guard', target_employment_type: employmentType, target_time_zone: timeZone,
+          target_access_role_ids: [],
+        }))
+        expect(service.create).toHaveBeenLastCalledWith(expect.objectContaining({ app_metadata: expect.objectContaining({ role: 'guard' }) }))
       }
     }
-    expect(service.prepare).toHaveBeenCalledTimes(75)
+    expect(service.prepare).toHaveBeenCalledTimes(15)
     expect(JSON.stringify([service.prepare.mock.calls, service.finish.mock.calls])).not.toContain(fields.password)
   })
 
-  it.each(['guard','supervisor'])('does not let a basic account operator assign extra roles to %s', async role => {
-    const service = { ...setup(), canAssignRoles: false }
-    expect((await provisionTrainingAccount({ ...fields, role, accessRoleIds: [employeeId] }, service)).status).toBe(403)
+  it.each(['dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin', 'custom_chief',
+    'human_resources', 'human_resources_employee', 'salesperson', 'operations_manager', 'Guard', null, undefined])(
+    'rejects non-Guard role %s even without any additional role', async role => {
+      const service = setup()
+      expect((await provisionTrainingAccount({ ...fields, role }, service)).status).toBe(400)
+      expect(service.prepare).not.toHaveBeenCalled()
+      expect(service.create).not.toHaveBeenCalled()
+    })
+
+  it('never prepares or resumes a Guard with any extra role or missing role list', async () => {
+    const service = setup()
+    for (const accessRoleIds of [[employeeId], [actorId, employeeId], ['salesperson'], null, undefined, '']) {
+      expect((await provisionTrainingAccount({ ...fields, accessRoleIds }, service)).status).toBe(400)
+    }
     expect(service.prepare).not.toHaveBeenCalled()
+    expect(service.create).not.toHaveBeenCalled()
+    expect(service.finish).not.toHaveBeenCalled()
   })
 
   it('can retry after an interrupted setup without modifying the password or adding another employee', async () => {

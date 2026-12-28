@@ -30,6 +30,7 @@ const sessionContextSchema = z.object({
   mfa_required: z.boolean(),
   has_mfa: z.boolean(),
   is_training: z.boolean().optional(),
+  training_guard_eligible: z.boolean().optional(),
   training_access_until: z.iso.datetime({ offset: true }).nullish(),
   training_server_time: z.iso.datetime({ offset: true }).nullish(),
   time_zone: z.string().default('America/Denver'),
@@ -253,7 +254,10 @@ async function requestSessionContext(signal?: AbortSignal): Promise<SessionConte
   const parsed = parsedResult.data
   const until = parsed.training_access_until
   const serverTime = parsed.training_server_time
-  if (parsed.is_training && (!until || !serverTime || Date.parse(until) <= Date.parse(serverTime))) {
+  const hasTrainingFields = parsed.is_training || parsed.training_guard_eligible != null || until != null || serverTime != null
+  if (hasTrainingFields && (!parsed.is_training || parsed.role !== 'guard' || parsed.training_guard_eligible !== true
+    || parsed.mfa_required || !until || !serverTime || Date.parse(until) <= Date.parse(serverTime)
+    || Date.parse(until) - Date.parse(serverTime) > 168 * 3_600_000)) {
     throw new SessionContextError(false, false, true)
   }
 

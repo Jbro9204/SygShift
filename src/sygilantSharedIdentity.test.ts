@@ -266,6 +266,39 @@ describe('SygShift to Sygilant protected platform launch', () => {
     expect(upstream).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { patch: {}, expected: 201 },
+    { patch: { training_guard_eligible: false }, expected: 401 },
+    { patch: { training_guard_eligible: undefined }, expected: 401 },
+    { patch: { is_training: false }, expected: 401 },
+    { patch: { is_training: undefined }, expected: 401 },
+    { patch: { training_server_time: null }, expected: 401 },
+    { patch: { role: 'supervisor', has_mfa: true }, expected: 401 },
+    { patch: { mfa_required: true }, expected: 401 },
+    { patch: { mfa_required: undefined }, expected: 401 },
+  ])('launches only an eligible, active timed Guard without changing verification policy %#', async ({ patch, expected }) => {
+    const issue = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async (input, init = {}) => {
+      const url = String(input)
+      if (url.endsWith('/rest/v1/rpc/get_session_context_emergency')) return json({
+        employee_id: employeeId, has_mfa: false, mfa_required: false, role: 'guard', username: 'testguard',
+        permissions: ['apps.sygilant.access'], is_training: true, training_guard_eligible: true,
+        training_server_time: new Date().toISOString(), training_access_until: new Date(Date.now() + 43_200_000).toISOString(), ...patch,
+      })
+      if (url.endsWith('/auth/v1/user')) return json({ id: authUserId })
+      if (url.endsWith('/rest/v1/rpc/service_issue_sygilant_shared_launch')) {
+        const payload = JSON.parse(String(init.body)).target_payload
+        issue(payload)
+        return json({ requestId: payload.requestId })
+      }
+      throw new Error('Unexpected request')
+    }))
+    const response = await handleSygilantSharedIdentityRequest(launchRequest('https://app.sygilant.us', 'aal1'), environment, apiRequestId)
+    expect(response?.status).toBe(expected)
+    if (expected === 201) expect(issue).toHaveBeenCalledWith(expect.objectContaining({ assuranceLevel: 'aal1', roleId: 'guard' }))
+    else expect(issue).not.toHaveBeenCalled()
+  })
+
   it.each(approvedLaunchRoles)(
     'issues an authorized assertion for $accessRole with the approved MFA policy',
     async ({ mfaRequired, roleId }) => {
