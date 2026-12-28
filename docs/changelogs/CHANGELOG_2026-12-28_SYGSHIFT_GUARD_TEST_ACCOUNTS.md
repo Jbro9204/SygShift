@@ -1,6 +1,6 @@
 # SygShift | December 28, 2026 | Guard-only Test Accounts
 
-**Release candidate; not deployed.** This replaces the broader role proposal in the December 27 timed-access notes. The earlier rehearsal covered different SQL. The two revised migrations require a new rollback-only rehearsal and approval before activation.
+**Guard-only database changes verified.** This replaces the broader role proposal in the December 27 timed-access notes. The Guard-only production rehearsal rolled back cleanly and the approved installation preserved all 626 prior entries. The shared ledger now contains 628 entries, two inactive Guard-only identities and three blocked historical Test Accounts. Application promotion and live verification are recorded separately.
 
 ## User Accounts
 
@@ -14,4 +14,4 @@ The shared identity check reevaluates eligibility when resolving an employee and
 
 Required checks cover account creation, authorization, blocked roles, expiration, and desktop and mobile access. Disposable database testing included 128 new Guards, 26 expected Guard permissions, closed and mixed-role legacy records, expired and reopened sessions, and exclusion from payroll. The shared session check ran against both pending sources. Production sign-in and deployment are not claimed.
 
-Only the two pending versions 20261228014015 and 20261228014100 changed. The read-only baseline retained 626 historical migrations. No employee reclassification or operational data changes are part of this installation. Use designated test records only.
+The sign-in regression checks that completion tracking and the access timer use the same authenticated session ID. Only versions 20261228014015 and 20261228014100 were installed. No employee reclassification or operational data changes are part of this installation. Use designated test records only.

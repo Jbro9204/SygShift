@@ -7,7 +7,7 @@ const migration = readFileSync(
   join(root, 'supabase', 'migrations', '20260910030000_completed_sign_in_activity.sql'),
   'utf8',
 )
-const shell = readFileSync(join(root, 'src', 'components', 'AppShell.tsx'), 'utf8')
+const shell = readFileSync(join(root, 'src', 'components', 'AppShell.tsx'), 'utf8').replaceAll('\r\n', '\n')
 
 describe('completed sign-in activity guardrails', () => {
   it('requires password proof and every application security checkpoint', () => {
@@ -36,7 +36,12 @@ describe('completed sign-in activity guardrails', () => {
     expect(shell).toContain('recordCompletedSignInWithRetry(')
     expect(shell).toContain("new URLSearchParams(location.search).get('mode') === 'password-recovery'")
     expect(shell).toContain('signal: abortController.signal')
-    expect(shell).toContain('setAuthSessionId(data.session ? authSessionIdFromAccessToken(data.session.access_token) : null)')
+    expect(shell).toContain([
+      'const loadedSessionId = data.session ? authSessionIdFromAccessToken(data.session.access_token) : null',
+      '      setAuthSessionId(loadedSessionId)',
+    ].join('\n'))
+    expect(shell).toContain('if (testWindow && testWindow.sessionId !== loadedSessionId)')
+    expect(shell).toContain('monitorTestWindow(context, loadedSessionId, generation, started)')
     expect(shell).toContain('[authSessionId, completedSignInKind, sessionContext?.employeeId]')
   })
 
