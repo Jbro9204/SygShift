@@ -51,8 +51,8 @@ export const elliotSteps = Object.freeze([
     '736841564c03b5caf691e4fe72aa0735f81e15fd1a6710b6841a6805f1eb8ae5', 'afed2d96f6208c745c12a3b58b39ecda15ecb7f6a52fb5e8291306c43b5cb528', 12,
     '217e874912e2123005986397b28e2e1ffd62cc7e9031df697aea9a3b98869ecf'],
   ['20261228235855', 'Sygilant', 'operations_manager_internal_certification',
-    '662087a29c73ff4aa0d7c0e957c331f04ac642a02ac430cd153e8682df6603d6', 'a27603a3979b9c8d229ea990f95771f426a0269d7abf2c16ac6c75b09828090d', 23,
-    '079c363df8e2748df84f7d4a408a00d96f529953bc9016eb4fed084154c80860'],
+    'c8a19bd7fe3a23ebc4a50bba098f8bb52d76ab3da8c4b7cdb793373bc1bcd412', 'a0390e45388882536a268dcedd9dfc629164ab492a00f884602b02cfc96f70ce', 27,
+    '0f882a7353e30a041af9573a5d806d041c8ee7831c5b8cb4976b066a341f5cd1'],
 ].map(([version, owner, name, sourceHash, orderedStatementsSha256, statementCount, statementArraySha256]) =>
   Object.freeze({version, owner, name, sourceHash, orderedStatementsSha256, statementCount, statementArraySha256})))
 
