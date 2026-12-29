@@ -56,10 +56,30 @@ export const elliotSteps = Object.freeze([
 ].map(([version, owner, name, sourceHash, orderedStatementsSha256, statementCount, statementArraySha256]) =>
   Object.freeze({version, owner, name, sourceHash, orderedStatementsSha256, statementCount, statementArraySha256})))
 
-export function reviewElliotManifest(current, appliedCount) {
-  assert.ok(Number.isSafeInteger(appliedCount) && appliedCount >= 0 && appliedCount <= elliotSteps.length, 'Expected a specific step from 0 to 14')
-  const entries = elliotSteps.slice(0, appliedCount).map(({sourceHash: _source, ...entry}) => entry)
-  const sources = elliotSteps.map(({version, name, owner, sourceHash}) =>
+// The existing 14-file rehearsal is a different inventory. Never infer the scope
+// from a supplied manifest or allow arbitrary subsets of the pending sources.
+export const elliotSteps16 = Object.freeze([
+  ...elliotSteps,
+  Object.freeze({
+    version: '20261229010307', owner: 'Sygilant', name: 'patrol_visit_independent_credit',
+    sourceHash: '4bb4a0b179504ab86532c78924d4e7c66b7cc75f02c10fd8e9c606a15d62cb38',
+    orderedStatementsSha256: '902fd1ac97d0f06af585087c596e4359e876e87b859c058941005633b7b1c49f', statementCount: 28,
+    statementArraySha256: '8dc01750746fffbc06dbd54b847e53d34cb30f54fdf2ad7e118a5901661c956e',
+  }),
+  Object.freeze({
+    version: '20261229010336', owner: 'Sygilant', name: 'patrol_urgent_inbox',
+    sourceHash: '203884713ead91b677840a8ca5504fc24a40c2bfe87d6663bfa4ab52aee01899',
+    orderedStatementsSha256: '61aa69c3ca9e8db87300c91282cf37c8c50ae29e8ccd4bf807b1d39a0da54608', statementCount: 24,
+    statementArraySha256: 'e4e540410aed85a7fd3ec29e17b6852ab5f95a7f90ff18983072a2350c5c0bcf',
+  }),
+])
+
+export function reviewElliotManifest(current, appliedCount, scope = 14) {
+  assert.ok(scope === 14 || scope === 16, 'Expected the original 14 or expanded 16 source set')
+  const steps = scope === 16 ? elliotSteps16 : elliotSteps
+  assert.ok(Number.isSafeInteger(appliedCount) && appliedCount >= 0 && appliedCount <= steps.length, 'Expected a specific step from 0 to ' + steps.length)
+  const entries = steps.slice(0, appliedCount).map(({sourceHash: _source, ...entry}) => entry)
+  const sources = steps.map(({version, name, owner, sourceHash}) =>
     ({version, name, owner, filename: version + '_' + name + '.sql', normalizedSourceSha256: sourceHash}))
   const expected = {...prior, entries: [...prior.entries, ...entries], localSources: [...prior.localSources, ...sources]}
   assert.ok(verifyOwnershipBaseline(current, expected).accepted, 'Unexpected historical, ledger or owning-source change')
@@ -84,6 +104,9 @@ export function reviewElliotManifest(current, appliedCount) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  assert.ok(process.argv.length === 4 && /^(?:[0-9]|1[0-4])$/.test(process.argv[3]), 'Expected a captured manifest path and an explicit step (0-14)')
-  console.log(JSON.stringify(reviewElliotManifest(JSON.parse(readFileSync(process.argv[2], 'utf8')), Number(process.argv[3]))))
+  const scope = process.argv.length === 4 ? 14 : 16
+  assert.ok((scope === 14 || (process.argv.length === 5 && process.argv[4] === '--scope=16'))
+    && /^(?:[0-9]|1[0-6])$/.test(process.argv[3]) && Number(process.argv[3]) <= scope,
+  'Expected a captured manifest path and an explicit step (0-14, or 0-16 with --scope=16)')
+  console.log(JSON.stringify(reviewElliotManifest(JSON.parse(readFileSync(process.argv[2], 'utf8')), Number(process.argv[3]), scope)))
 }
