@@ -1,6 +1,8 @@
 # SygShift | 12/29/2026 | Elliot follow-up to database 645
 
-Candidate only. Do not use this record as a deployment receipt.
+Four approved migrations installed on 12/29/2026. The production ledger advanced 645 → 649 in four separately checked steps. All ordered SQL arrays, source identities and postflight projections matched. Each transaction inserted only its migration receipt and verified zero business writes. The 44 historical reconciliation exceptions remain unchanged. The reviewed manifests are in docs/reliability/migration-ownership-2026-12-29-elliot-645.json through -649.json. This is the database receipt, not an application deployment receipt.
+
+Local release: SygShift 3,529 passed, one skipped, 90 scheduler and 124 Time Clock browser cases passed. Sygilant c7838f09 passed isolated clean verification (11,094 tests). SygShift must ship first. Both application releases still require their exact candidate gates, hosted results and production readbacks. Scheduling remains in SygShift. No new live storage, alert timer, site or GPS settings.
 
 - #94: distinguish an existing active self-submission from other save errors. Keep the employee's note in the form, refresh the list, and keep pending decisions separate from on-behalf preferences. The corresponding migration protects exact concurrent matches (including unrestricted times) and uses Denver's current date in the existing submit RPC. No historical deduplication.
 - #99: deliberate restoration of an archived board by an authorized user. Recheck access, archive time and version, retain the request key, and refresh. Serialization protects the last available slot across both new boards and restorations. No new notification, role, membership or repeat processing.
