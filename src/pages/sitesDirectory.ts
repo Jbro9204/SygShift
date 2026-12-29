@@ -19,7 +19,7 @@ export function siteCoverageLabel(site: Site): string {
   if (armed && unarmed) return `${armed} armed · ${unarmed} unarmed`
   if (armed) return `${armed} armed ${armed === 1 ? 'post' : 'posts'}`
   if (unarmed) return `${unarmed} unarmed ${unarmed === 1 ? 'post' : 'posts'}`
-  return 'No active coverage'
+  return 'No active posts'
 }
 
 export function postCountLabel(count: number, expanded = false): string {
@@ -45,6 +45,8 @@ export function filterSites(
   status: SiteStatusFilter,
 ): Site[] {
   const term = search.trim().toLocaleLowerCase()
+  const compact = (value: string) => value.toLocaleLowerCase().replace(/[\s+_-]+/gu, '')
+  const siteKey = compact(term)
   return sites.filter((site) => {
     if (status === 'active' && !site.active) return false
     if (status === 'inactive' && site.active) return false
@@ -61,6 +63,7 @@ export function filterSites(
       .filter(Boolean)
       .join(' ')
       .toLocaleLowerCase()
-    return !term || searchable.includes(term)
+    return !term || searchable.includes(term) ||
+      (siteKey.length > 0 && [site.code, site.name].some(value => value && compact(value) === siteKey))
   })
 }

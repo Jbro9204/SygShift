@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/29/2026 - Elliot client location follow-up
+
+- Sites & Posts: permission-checked client setup link, compact code search and active post guidance. [Validation and release boundaries](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_SITE_READINESS.md). Scheduling stays in SygShift.
+
 ## 12/29/2026 - Elliot reporting and patrol release candidate
 
 - Track the 16 reviewed changes across both systems, one version at a time, from 628 to 644. Database status: 644 confirmed and fresh release checks passed after each step. See [scope and release checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_RELEASE.md).

@@ -138,6 +138,34 @@ beforeEach(() => {
 })
 
 describe('Sites & Posts directory', () => {
+  it.each(['co9', 'CO 9', 'CO-9', 'Co+9'])('finds a punctuation variant %s without joining two fields', term => {
+    const target = { ...sites[0], code: 'CO-9', name: 'Co+9' }
+    const other = { ...sites[1], name: 'CO', code: '9' }
+    expect(filterSites([target, other], term, 'active')).toEqual([target])
+    expect(filterSites([target], term, 'inactive')).toEqual([])
+    expect(filterSites([other], 'co9', 'all')).toEqual([])
+  })
+
+  it.each([false, true])('explains scheduling for a site with inactive posts, including none (retired: %s)', async retired => {
+    workforceMocks.getSites.mockResolvedValue([{
+      ...sites[0], posts: retired ? [{ ...sites[0].posts[0], active: false }] : [],
+    }])
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand Main Campus posts' }))
+    expect(screen.getByText(/needs an active post to appear in Scheduler/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add post' })).toBeVisible()
+    expect(screen.queryByText('Inactive post') !== null).toBe(retired)
+    expect(workforceMocks.upsertPost).not.toHaveBeenCalled()
+  })
+
+  it('does not recommend adding another post when the site itself is inactive', async () => {
+    workforceMocks.getSites.mockResolvedValue([{ ...sites[0], active: false }])
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Expand Main Campus posts' }))
+    expect(screen.getByText(/Inactive sites do not appear in Scheduler/)).toBeVisible()
+    expect(screen.queryByText(/needs an active post/)).not.toBeInTheDocument()
+  })
+
   it('formats directory summaries without losing coverage information', () => {
     expect(siteAddress(sites[0])).toBe('100 Main Street Denver, CO 80202')
     expect(siteCoverageLabel(sites[0])).toBe('1 armed · 1 unarmed')

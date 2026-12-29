@@ -23,6 +23,7 @@ const destinations = [
   ['inbox', '/notifications', ['actions.self.view']],
   ['clients', '/clients', ['clients.view']],
   ['clients', '/clients', ['clients.manage']],
+  ['siteSetup', '/clients', ['clients.manage', 'sites.manage']],
 ] as const
 
 describe('related work between SygShift and Sygilant', () => {

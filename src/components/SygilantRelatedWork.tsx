@@ -21,6 +21,12 @@ const destinations = {
   internal: { href: myActions, label: 'Internal discussions in Sygilant', hint: 'Choose Internal client discussions. Not client messages.', all: ['apps.sygshift.access','clients.view','clients.communications.view','sygsphere.comms.use'] },
   inbox: { href: 'https://sygilant.us/notifications', label: 'My Sygilant inbox', all: ['actions.self.view'] },
   clients: { href: 'https://sygilant.us/clients', label: 'Clients in Sygilant', any: ['clients.view', 'clients.manage'] },
+  siteSetup: {
+    href: 'https://sygilant.us/clients',
+    label: 'Client locations in Sygilant',
+    hint: 'Select the client, then Locations to set up a site and its posts. Schedule shifts here in SygShift.',
+    all: ['clients.manage', 'sites.manage'],
+  },
 } satisfies Record<string, Destination>
 
 export function SygilantRelatedWork({ workflow }: { workflow: keyof typeof destinations }) {

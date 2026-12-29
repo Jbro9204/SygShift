@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { DataStatePanel } from '../components/DataStatePanel'
+import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { ModalDialog } from '../components/ModalDialog'
 import { getSessionContext } from '../data/auth'
 import {
@@ -570,21 +571,14 @@ function ExpandedSite({
             {site.posts.length} {site.posts.length === 1 ? 'post' : 'posts'}
           </span>
         </div>
-        {site.posts.length === 0 ? (
+        {(!site.active || !site.posts.some(post => post.active)) && (
           <div className="site-posts__empty">
-            <p>No posts have been added to this site.</p>
-            {canManage ? (
-              <button
-                className="secondary-button"
-                onClick={onAddPost}
-                type="button"
-              >
-                <Plus aria-hidden="true" size={16} />
-                Add post
-              </button>
-            ) : null}
+            <p>{!site.active
+              ? 'Inactive sites do not appear in Scheduler, even if a post is active.'
+              : 'This site needs an active post to appear in Scheduler. Confirm the coverage requirement with Operations first.'}</p>
           </div>
-        ) : (
+        )}
+        {site.posts.length > 0 && (
           <div className="site-post-directory">
             {site.posts.map((post) => (
               <article className="site-post-row" key={post.id}>
@@ -670,6 +664,7 @@ export function SitesPage() {
     queryKey: ['sites-with-posts'],
     queryFn: getSites,
     enabled: isSupabaseConfigured,
+    refetchOnWindowFocus: 'always',
   })
   const canManageSites = Boolean(
     sessionQuery.data?.permissions.includes('sites.manage'),
@@ -770,6 +765,7 @@ export function SitesPage() {
             Manage operating locations, coverage posts, armed requirements, and
             normal coverage times from one organized directory.
           </p>
+          {canManageSites && <SygilantRelatedWork workflow="siteSetup" />}
         </div>
         {canManageSites ? (
           <button
