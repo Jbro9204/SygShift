@@ -4,6 +4,7 @@
 
 - Correct report filters and exports, recover checkpoint evidence across retries, preserve the original observation, generate route codes and limit urgent notice windows. [Candidate checks and remaining proof](docs/changelogs/CHANGELOG_2026-12-28_SYGSHIFT_PATROL_EVIDENCE.md).
 - Keep HR bookmarks without loading retired pages; link protected staff records without forwarding personal context.
+- Verify checkpoint retry when reconnecting in the background. Refresh the offline inventory for the still-pending team-only Fire Watch revision. No changes to scheduling, payroll or live grants.
 
 ## 12/27/2026 - Upload cleanup compatibility
 

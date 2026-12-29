@@ -42,6 +42,10 @@ New and changed checkpoint visits now start without an outcome. A restored answe
 
 Retired the dormant HR route imports. All 18 bookmarks keep the permission-aware Sygilant handoff. My Documents, required actions and security remain independent. Added fixed, permission-checked My Actions links for directory, coaching and internal client conversations, without employee, client or record context. The focused route, lifecycle, client and handoff checks passed (169 tests). Deployment still requires clean checks, paired independent acceptance and database review. No scheduling or delivery changes.
 
+## Paired recovery and coverage follow-up
+
+Checkpoint retries must handle a hidden page regaining signal, then returning to the foreground. Keep the pending attempt bound to the current officer and stop; do not treat a wake event as credit. The paired offline verifier now expects the restricted Fire Watch destination selector in Sygilant's pending 20261228203439; the original 13-file rehearsal is not evidence for this revision. No applied migration changed.
+
 ## #106 · Operations Manager reporting
 
 - SygShift remains the source for active Operations Manager membership. No role, permission, schedule, time or payroll change. Sygilant owns internal certification and the separate safety inbox. The paired offline verifier pins Sygilant migration 20261228235855 in addition to the prior 13. This does not grant release authority or replace independent review. No deployment.

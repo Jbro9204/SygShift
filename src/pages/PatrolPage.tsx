@@ -129,18 +129,48 @@ function HitDialog({ assignment, obligation, onClose }: {
   const uncertainSubmit = useRef(false)
   const [draftHitId, setDraftHitId] = useState<string | null>(existingDraft?.id ?? null)
   const [pendingFile, setPendingFile] = useState('')
-  const resume = useRef(false)
+  const resume = useRef<'waiting-for-network' | 'reconnected' | null>(null)
+  const revision = useRef(0)
   const form = useRef<HTMLFormElement>(null)
+  const abandonRetry = () => {
+    resume.current = null
+    revision.current++
+  }
+  const close = () => {
+    abandonRetry()
+    onClose()
+  }
   useEffect(() => {
+    // A phone can reconnect while the officer is in another app. A tab
+    // switch alone must never retry a failed transfer or submit an edit.
+    const foreground = () => {
+      if (resume.current !== 'reconnected' || writing.current || !form.current?.isConnected
+        || document.visibilityState !== 'visible' || navigator.onLine === false) return
+      resume.current = null
+      form.current.requestSubmit()
+    }
     const reconnect = () => {
-      if (resume.current && !writing.current && document.visibilityState === 'visible') form.current?.requestSubmit()
+      if (resume.current === 'waiting-for-network') resume.current = 'reconnected'
+      foreground()
     }
     window.addEventListener('online', reconnect)
-    return () => window.removeEventListener('online', reconnect)
+    document.addEventListener('visibilitychange', foreground)
+    window.addEventListener('pagehide', abandonRetry)
+    return () => {
+      window.removeEventListener('online', reconnect)
+      document.removeEventListener('visibilitychange', foreground)
+      window.removeEventListener('pagehide', abandonRetry)
+    }
   }, [])
 
   const mutation = useMutation({
-    mutationFn: async ({ skipPending, choice }: { skipPending: boolean; choice: Outcome }) => {
+    mutationFn: async ({ skipPending, choice, version }: { skipPending: boolean; choice: Outcome; version: number }) => {
+      const requireOpenVisit = () => {
+        if (revision.current !== version || !form.current?.isConnected || document.visibilityState !== 'visible') {
+          throw new Error('The checkpoint was interrupted. Review the visit and retry to submit it.')
+        }
+      }
+      requireOpenVisit()
       if (uncertainSubmit.current && draftHitId) {
         const fresh = await getPatrolWorkspace()
         const hit = fresh.assignments.find((item) => item.id === assignment.id)?.hits.find((item) => item.id === draftHitId)
@@ -159,6 +189,7 @@ function HitDialog({ assignment, obligation, onClose }: {
         gps.reset()
         throw new Error('GPS or duty changed. Check your location again or decline GPS.')
       }
+      requireOpenVisit()
       requestId.current ??= crypto.randomUUID()
       observation.current ??= {
         accuracyMeters: location?.accuracy ?? null,
@@ -193,14 +224,18 @@ function HitDialog({ assignment, obligation, onClose }: {
       setDraftHitId(draftId)
       for (const [index, file] of files.entries()) {
         if (skipPending || progress[index] === 100) continue
+        requireOpenVisit()
         try {
           await uploadPatrolEvidence(draftId, file, (value) => setProgress((current) => ({ ...current, [index]: value })))
         } catch (error) {
           setPendingFile(file.name)
-          resume.current = error instanceof Error && /network|offline|failed to fetch|transfer was interrupted/i.test(error.message)
+          if (revision.current === version && error instanceof Error && /network|offline|failed to fetch|transfer was interrupted/i.test(error.message)) {
+            resume.current = 'waiting-for-network'
+          }
           throw error
         }
       }
+      requireOpenVisit()
       setPendingFile('')
       uncertainSubmit.current = true
       const saved = await savePatrolHit({ ...input, hitId: draftId, submit: true })
@@ -208,7 +243,7 @@ function HitDialog({ assignment, obligation, onClose }: {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
-      onClose()
+      if (form.current?.isConnected) onClose()
     },
     onSettled: () => { writing.current = false },
   })
@@ -235,15 +270,15 @@ function HitDialog({ assignment, obligation, onClose }: {
       if (issue) return fail('proof', file.name + ': ' + issue)
     }
     setValidation('')
-    resume.current = false
+    resume.current = null
     writing.current = true
     setPendingFile('')
-    mutation.mutate({ skipPending, choice: outcome })
+    mutation.mutate({ skipPending, choice: outcome, version: revision.current })
   }
 
   const switchStop = (next: string) => {
     if (requestId.current || draftHitId || writing.current) return
-    resume.current = false
+    abandonRetry()
     gps.reset()
     observation.current = null
     setStopId(next)
@@ -262,8 +297,8 @@ function HitDialog({ assignment, obligation, onClose }: {
   const allowedVideos = selectedObligation?.allowVideos ?? true
   const accept = [allowedPhotos ? 'image/jpeg,image/png,image/webp' : '', allowedVideos ? 'video/mp4,video/webm,video/quicktime' : ''].filter(Boolean).join(',')
 
-  return <ModalDialog busy={mutation.isPending} busyLabel="Submitting patrol hit and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={onClose} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
-    <form className="patrol-form" ref={form} noValidate onChange={() => { resume.current = false; setValidation('') }} onSubmit={(event) => { event.preventDefault(); submit(false) }}>
+  return <ModalDialog busy={mutation.isPending} busyLabel="Submitting patrol hit and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
+    <form className="patrol-form" ref={form} noValidate onChange={() => { abandonRetry(); setValidation('') }} onSubmit={(event) => { event.preventDefault(); submit(false) }}>
       {existingDraft ? <div className="patrol-form--wide" role="status">Draft restored. {verified.length} verified attachments. Keep the original file for any pending uploads.</div> : null}
       {isExtra && <label><span>Patrol stop</span><select disabled={!!draftHitId || mutation.isPending || !!requestId.current || !!switchTo}
         onChange={(event) => {
@@ -318,7 +353,7 @@ function HitDialog({ assignment, obligation, onClose }: {
       <div className="modal-actions">
         <button className="primary-action" disabled={mutation.isPending || !!switchTo || !stopId} type="submit"><ClipboardCheck aria-hidden="true" size={18} />{pendingFile ? 'Retry upload' : mutation.isError ? 'Check and retry' : 'Submit patrol hit'}</button>
         {pendingFile && !selectedObligation?.requireEvidence ? <button className="secondary-button" disabled={mutation.isPending} type="button" onClick={() => { if (form.current?.reportValidity()) submit(true) }}>Complete without pending files</button> : null}
-        <button className="secondary-button" disabled={mutation.isPending} onClick={onClose} type="button">Cancel</button>
+        <button className="secondary-button" disabled={mutation.isPending} onClick={close} type="button">Cancel</button>
       </div>
     </form>
   </ModalDialog>

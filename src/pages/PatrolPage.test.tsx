@@ -520,13 +520,13 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     active.obligations[0].requireEvidence = required
     active.obligations[0].locationConfigured = false
     dataMocks.getPatrolWorkspace.mockResolvedValue(fixture)
-    renderOperations('/patrol/my-patrol', fixture)
+    const view = renderOperations('/patrol/my-patrol', fixture)
     await user.click(await screen.findByRole('button', { name: 'Complete hit' }))
     await user.selectOptions(screen.getByLabelText('Outcome'), 'secure')
     fireEvent.change(screen.getByRole('textbox'), { target: { value: note } })
     await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, files)
     await user.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
-    return { user, active }
+    return { user, active, view }
   }
 
   const photo = (value: string) => new File([value], '603.jpg', { type: 'image/jpeg' })
@@ -540,7 +540,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     dataMocks.duty.mockReset().mockResolvedValue(duty)
     return {fixture,active,duty}
   }
-  afterEach(() => { vi.unstubAllGlobals() })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
   it.each([
     ['Complete hit', 'required', 'incident'],
     ['Complete makeup', 'makeup', 'unable_to_access'],
@@ -725,6 +725,86 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(new Set(calls.map(input => input.idempotencyKey)).size).toBe(1)
     expect(new Set(calls.map(input => input.clientRecordedAt)).size).toBe(1)
     expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(3)
+  })
+
+  function visibility(state: DocumentVisibilityState) {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+    fireEvent(document, new Event('visibilitychange'))
+  }
+
+  it('defers a hidden reconnect until the first online foreground and submits just one unchanged visit', async () => {
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)
+    await open(true, [photo('original')])
+    await screen.findByText(/Draft saved. 603.jpg pending/)
+    visibility('hidden')
+    visibility('visible')
+    visibility('hidden')
+    fireEvent(window, new Event('online'))
+    fireEvent(window, new Event('online'))
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    visibility('visible')
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    visibility('hidden')
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    fireEvent(window, new Event('online'))
+    visibility('visible')
+    visibility('visible')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    const writes = dataMocks.savePatrolHit.mock.calls.map(([input]) => input)
+    expect(writes.map(input => input.submit)).toEqual([false, false, true])
+    expect(writes[2]).toMatchObject({ ...writes[0], submit: true, hitId })
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
+    expect(dataMocks.uploadPatrolEvidence.mock.calls[1][1]).toBe(dataMocks.uploadPatrolEvidence.mock.calls[0][1])
+  })
+
+  it.each(['edit', 'replace photo', 'cancel', 'leave', 'pagehide'])('discards an interrupted retry on %s before foregrounding', async action => {
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { view } = await open(true, [photo('original')])
+    await screen.findByText(/Draft saved. 603.jpg pending/)
+    visibility('hidden')
+    fireEvent(window, new Event('online'))
+    if (action === 'edit') fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Revised patrol entry after interruption.' } })
+    if (action === 'replace photo') fireEvent.change(document.querySelector<HTMLInputElement>('input[name=proof]')!, { target: { files: [photo('replacement')] } })
+    if (action === 'cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    if (action === 'leave') view.unmount()
+    if (action === 'pagehide') fireEvent(window, new Event('pagehide'))
+    await act(async () => {
+      visibility('visible')
+      fireEvent(window, new Event('online'))
+    })
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(1)
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not resume on a tab change alone and checks for a closed stop after reconnection', async () => {
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { active } = await open(true, [photo('original')])
+    await screen.findByText(/Draft saved. 603.jpg pending/)
+    await act(async () => {
+      visibility('hidden')
+      visibility('visible')
+    })
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    visibility('hidden')
+    fireEvent(window, new Event('online'))
+    active.obligations[0].completedHitId = crypto.randomUUID()
+    visibility('visible')
+    expect(await screen.findByText(/assigned stop changed or is no longer available/i)).toBeVisible()
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(1)
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not automatically credit a hit after the officer leaves during the resumed upload', async () => {
+    let finish!: () => void
+    const transfer = new Promise<void>(resolve => { finish = resolve })
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockReturnValueOnce(transfer)
+    const { view } = await open(true, [photo('original')])
+    await screen.findByText(/Draft saved. 603.jpg pending/)
+    fireEvent(window, new Event('online'))
+    await waitFor(() => expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2))
+    view.unmount()
+    await act(async () => { finish(); await transfer })
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => input.submit)).toEqual([false, false])
   })
 
   it('does not automatically retry a policy rejection and permits an explicit optional skip', async () => {

@@ -9,7 +9,7 @@ const predecessor = readFileSync(new URL('../docs/reliability/migration-ownershi
 assert.equal(createHash('sha256').update(predecessor).digest('hex'), '449671de26cca630713b214770c953ede56d80feee5628b909d2a5d332ca130b')
 const prior = JSON.parse(predecessor)
 
-// Original thirteen rehearsal pins plus #106 from isolated manager filing tests. No combined activation is implied.
+// #63 uses the revised, still-pending Fire Watch source. Prior 13-file evidence is superseded.
 export const elliotSteps = Object.freeze([
   ['20261228193000', 'SygShift', 'patrol_checkpoint_evidence_recovery',
     '02e8fbc48f2381b3461dd303d66834935b2a65fa4e32b51d4f4367321f7d1939', '85b5bf2913633ff7415fb2580338c15a2a4b61608027cbd5b14d548ebfbde4b1', 6,
@@ -48,8 +48,8 @@ export const elliotSteps = Object.freeze([
     'ddeb1f7ec9734f309c3191149c83723355680f52f34e97a1879941dba8c3d2b0', '7a144b6ef4abaf01955342d49e5f25b5390908c23787ea432d1a6deab8c6306f', 10,
     '898f2ddcf48cfeb6156747541bf4513ee8d90cdd91e7e67803b74cfa63934d36'],
   ['20261228203439', 'Sygilant', 'assigned_supervisor_fire_watch_scope',
-    '736841564c03b5caf691e4fe72aa0735f81e15fd1a6710b6841a6805f1eb8ae5', 'afed2d96f6208c745c12a3b58b39ecda15ecb7f6a52fb5e8291306c43b5cb528', 12,
-    '217e874912e2123005986397b28e2e1ffd62cc7e9031df697aea9a3b98869ecf'],
+    'f56284ae8b9e18af79d1f8f0e84adebc98ad8be4ea86c943cba04c81c9a880ce', '6768dbefdd3a809e5378c5b3e350a2e99c48e32affae1266bf49c2884dc1fc96', 12,
+    'c9211df19c7d347234832c98d93ab50268ed93c2b9f8cbadf14af543dc28f175'],
   ['20261228235855', 'Sygilant', 'operations_manager_internal_certification',
     'c8a19bd7fe3a23ebc4a50bba098f8bb52d76ab3da8c4b7cdb793373bc1bcd412', 'a0390e45388882536a268dcedd9dfc629164ab492a00f884602b02cfc96f70ce', 27,
     '0f882a7353e30a041af9573a5d806d041c8ee7831c5b8cb4976b066a341f5cd1'],
