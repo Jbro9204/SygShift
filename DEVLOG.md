@@ -1,5 +1,10 @@
 # SygShift Development Log
 
+## 12/29/2026 - Elliot reporting and patrol release candidate
+
+- Track the 16 reviewed changes across both systems, one version at a time, from 628 to 644. Database status: 644 confirmed and fresh release checks passed after each step. See [scope and release checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_RELEASE.md).
+- Brittany's team will test the live workflows after deployment. Scheduling remains on hold.
+
 ## 12/29/2026 - Elliot source inventory (pre-activation)
 
 - Verified the 628-entry production ledger against the previous inventory and matched all 16 owner-approved pending sources to the rollback rehearsal. [Scope and verification](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_INVENTORY.md). No deployment or live data write in this step.
