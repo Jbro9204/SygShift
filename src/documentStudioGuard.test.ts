@@ -45,7 +45,7 @@ describe('enterprise Document Studio safeguards', () => {
   })
 
   it('preserves recorded signature evidence when PDF finalization must retry', () => {
-    expect(worker).toContain('if (appearance && !actionRecorded)')
+    expect(worker).toContain('if (appearance && !appearanceMayBeReferenced)')
     expect(worker).toContain('processSignatureFinalizationJobs')
     expect(migration).toContain('service_list_signature_finalization_jobs')
     expect(migration).toContain("job_record.status='processing' and job_record.leased_at>clock_timestamp()-interval '10 minutes'")

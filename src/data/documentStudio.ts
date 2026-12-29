@@ -154,7 +154,7 @@ const mySignatureWorkspaceSchema = z.object({
   requestId: z.string().optional(),
 })
 
-const accessGrantSchema = z.object({ accessPath: z.string(), expiresAt: z.string(), requestId: z.string() })
+const accessGrantSchema = z.object({ accessPath: z.string().startsWith('/api/v1/hr/documents/access/'), expiresAt: z.string(), requestId: z.string() })
 
 export type DocumentStudioWorkspace = z.infer<typeof documentStudioSchema>
 export type DocumentStudioTemplate = z.infer<typeof studioTemplateSchema>
@@ -218,7 +218,23 @@ export async function getSignatureDocumentBlob(recipientId: string, action: 'pre
   return { blob: await response.blob(), filename: encodedFilename ? decodeURIComponent(encodedFilename) : 'SygShift-document.pdf' }
 }
 
-export const completeSignatureAction = (recipientId: string, body: Record<string, unknown>) => jsonMutation(`/api/v1/hr/documents/signatures/${recipientId}/actions`, body)
+export async function completeSignatureAction(recipientId: string, envelopeId: string, body: Record<string, unknown>) {
+  const result = await jsonMutation(`/api/v1/hr/documents/signatures/${recipientId}/actions`, body)
+  const expectedStatus = body.action === 'decline' ? 'declined'
+    : body.action === 'request_correction' ? 'correction_requested' : null
+  const final = result?.finalization
+  const confirmed = result?.recipientId === recipientId && result.envelopeId === envelopeId
+    && (result.idempotent === true ? !expectedStatus && result.eventId === undefined : z.uuid().safeParse(result.eventId).success)
+    && (expectedStatus ? result.status === expectedStatus
+      : result.status === 'waiting' || result.status === 'finalizing' || (result.idempotent === true && result.status === 'completed'))
+    && (result.status === 'finalizing'
+      ? result.finalizationRequired === true && z.object({
+        status: z.literal('completed'), finalVersionId: z.uuid(),
+        id: z.literal(envelopeId).optional(), envelopeId: z.literal(envelopeId).optional(),
+      }).refine(value => !!(value.id || value.envelopeId)).safeParse(final).success
+      : result.finalizationRequired === false && final === null)
+  if (!confirmed) throw new Error('The document receipt could not be confirmed.')
+}
 
 export async function downloadSignatureCertificate(envelopeId: string, reason: string): Promise<Blob> {
   const response = await documentApiRequest(`/api/v1/hr/documents/signatures/${envelopeId}/certificate`, { body: JSON.stringify({ reason }), method: 'POST' })

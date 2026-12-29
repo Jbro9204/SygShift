@@ -353,7 +353,10 @@ export async function publishAnnouncementWorkItem(workItemId: string) {
     target_work_item_id: workItemId,
   })
   if (error) throw new Error(error.message || 'The announcement could not be published.')
-  return z.object({ id: z.string().uuid(), recipientCount: z.number().int().nonnegative() }).passthrough().parse(data)
+  return z.union([
+    z.object({ id: z.uuid(), alreadyPublished: z.literal(true) }),
+    z.object({ id: z.uuid(), recipientCount: z.number().int().positive() }).passthrough(),
+  ]).parse(data)
 }
 
 export async function cancelAnnouncementWorkItem(workItemId: string) {

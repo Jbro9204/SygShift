@@ -401,6 +401,7 @@ interface DocumentStudioWorkspacePayload {
 interface SignatureActionResult {
   envelopeId: string
   eventId?: string
+  idempotent?: boolean
   finalizationRequired?: boolean
   recipientId: string
   status: string
@@ -5615,7 +5616,7 @@ async function handleMySignatureAction(request: Request, environment: Environmen
   const needsAppearance = ['initial','sign','countersign','witness'].includes(action)
   const config = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
   let appearance: { bucket: string, objectKey: string, checksum: string } | null = null
-  let actionRecorded = false
+  let appearanceMayBeReferenced = false
   if (needsAppearance) {
     const parsed = signatureAppearanceBytes(body.appearanceDataUrl)
     const objectKey = `${session.context.employee_id}/${crypto.randomUUID()}`
@@ -5624,7 +5625,7 @@ async function handleMySignatureAction(request: Request, environment: Environmen
   }
   try {
     const claims = accessTokenClaims(session.token)
-    const result = await callRpc<SignatureActionResult>(config, 'service_record_signature_action', {
+    const args = {
       target_action: action,
       target_actor_id: session.context.employee_id,
       target_appearance_bucket: appearance?.bucket ?? null,
@@ -5643,13 +5644,27 @@ async function handleMySignatureAction(request: Request, environment: Environmen
       target_session_reference_hash: claims?.session_id ? await sha256Hex(claims.session_id) : null,
       target_signature_method: needsAppearance ? requiredText(body.signatureMethod, 'Signature method', 20) : null,
       target_signature_style: needsAppearance ? optionalText(body.signatureStyle, 'Signature style', 40) : null,
-    }, session.config.serviceRoleKey)
-    actionRecorded = true
+    }
+    // A lost RPC response can follow a successful commit. Only a definite
+    // rejection or a matching already-completed receipt proves this upload unused.
+    appearanceMayBeReferenced = true
+    const result = await callRpc<SignatureActionResult>(config, 'service_record_signature_action', args, session.config.serviceRoleKey)
+      .catch((error: unknown) => {
+        if (error instanceof SupabaseRequestError && error.status < 500 &&
+          ['23514', '42501', 'P0002', '22023'].includes(error.code ?? '')) appearanceMayBeReferenced = false
+        throw error
+      })
+    if (result?.recipientId !== recipientId || !validUuid(result.envelopeId)
+      || typeof result.finalizationRequired !== 'boolean'
+      || (result.idempotent === true ? result.eventId !== undefined : !validUuid(result.eventId ?? ''))
+      || result.finalizationRequired !== (result.status === 'finalizing')) {
+      throw new ApiError('signature_receipt_unconfirmed', 502, 'Check your assigned documents before trying again.')
+    }
+    if (result.idempotent === true) appearanceMayBeReferenced = false
     const finalization = result.finalizationRequired ? await finalizeSignatureEnvelope(config, result.envelopeId, requestId) : null
     return json({ ...result, finalization, requestId })
-  } catch (error) {
-    if (appearance && !actionRecorded) await deletePrivateStorageObject(config, appearance.bucket, appearance.objectKey).catch(() => undefined)
-    throw error
+  } finally {
+    if (appearance && !appearanceMayBeReferenced) await deletePrivateStorageObject(config, appearance.bucket, appearance.objectKey).catch(() => undefined)
   }
 }
 
@@ -5671,8 +5686,12 @@ async function handleSignatureAuditCertificate(request: Request, environment: En
   }, session.config.serviceRoleKey)
   const stored = await fetchPrivateStorageObject(config, target.bucket, target.objectKey)
   if (!stored.ok || !stored.body) throw new ApiError('signature_certificate_unavailable', 502, 'The signature audit certificate could not be loaded.')
+  const bytes = new Uint8Array(await stored.arrayBuffer())
+  if (!bytes.byteLength || await sha256BytesHex(bytes) !== target.checksum) {
+    throw new ApiError('signature_certificate_integrity_failed', 502, 'The signature audit certificate could not be verified.')
+  }
   const headers = new Headers({ 'cache-control':'private, no-store, max-age=0', 'content-disposition':`attachment; filename="${sanitizeHrDocumentFilename(target.filename).replaceAll('"','_')}"`, 'content-type':'application/pdf', pragma:'no-cache' })
-  return new Response(stored.body,{ headers,status:200 })
+  return new Response(bytes,{ headers,status:200 })
 }
 
 async function handleDocumentStudioMutation(request: Request, environment: Environment, requestId: string, operation: string, resourceId?: string): Promise<Response> {

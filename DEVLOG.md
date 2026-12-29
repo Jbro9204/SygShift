@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/29/2026 - Employee receipts and recovery
+
+Protect uncertain signing results and isolate independent notice responses. [Scope and release checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_EMPLOYEE_RECEIPTS.md).
+
 ## 12/29/2026 - Elliot follow-up to database 645
 
 Four approved forward changes are installed at 649. Every step matched its own rollout projection with no application data writes. Scheduling remains here. Application promotion requires separate verification.

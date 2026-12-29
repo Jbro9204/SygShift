@@ -1,5 +1,5 @@
 import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BellRing, CalendarClock, CircleStop, DatabaseZap, Eye, Megaphone, Plus, Search, Send, ShieldAlert, Trash2, XCircle } from 'lucide-react'
 import { DataStatePanel } from '../components/DataStatePanel'
@@ -84,6 +84,9 @@ export function ComposerModal({ workspace, item, onClose }: { workspace: Communi
   const [acknowledgmentDueAt, setAcknowledgmentDueAt] = useState(toLocalInput(item?.acknowledgmentDueAt))
   const [postSearch, setPostSearch] = useState('')
   const [preview, setPreview] = useState<AnnouncementPreview | null>(null)
+  const draftId = useRef(item?.id)
+  const publishing = useRef(false)
+  const pendingPreview = useRef<AnnouncementPreview | null>(null)
   const visiblePosts = workspace.posts.filter((post) => post.label.toLowerCase().includes(postSearch.toLowerCase())).slice(0, 5)
   const refresh = async () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ['communications-workspace'] }),
@@ -93,7 +96,7 @@ export function ComposerModal({ workspace, item, onClose }: { workspace: Communi
   ])
   const payload = (status: 'draft' | 'scheduled'): AnnouncementWorkItemInput => ({
     acknowledgmentDueAt: toIso(acknowledgmentDueAt), acknowledgmentRequired, audienceMode, audiencePostIds, audienceRoles,
-    deliveryChannels: channels, expiresAt: toIso(expiresAt), fields, id: item?.id, scheduledFor: toIso(scheduledFor), status, templateKey,
+    deliveryChannels: channels, expiresAt: toIso(expiresAt), fields, id: draftId.current, scheduledFor: toIso(scheduledFor), status, templateKey,
   })
   const [checkedAt, setCheckedAt] = useState(Date.now)
   const visibilityAt = (now: number) => announcementVisibilityError(toIso(expiresAt),
@@ -101,7 +104,27 @@ export function ComposerModal({ workspace, item, onClose }: { workspace: Communi
   const visibilityError = visibilityAt(checkedAt)
   const previewMutation = useMutation({ mutationFn: () => previewAnnouncementWorkItem(payload('draft')), onSuccess: (result) => { setPreview(result); setStep(4) } })
   const saveMutation = useMutation({ mutationFn: (status: 'draft' | 'scheduled') => saveAnnouncementWorkItem(payload(status)), onSuccess: async () => { await refresh(); onClose() } })
-  const publishMutation = useMutation({ mutationFn: async () => { const saved = await saveAnnouncementWorkItem(payload('draft')); return publishAnnouncementWorkItem(saved.id) }, onSuccess: async () => { await refresh(); onClose() } })
+  const publishMutation = useMutation({
+    retry: false,
+    networkMode: 'always',
+    mutationFn: async () => {
+      // A published draft has a locked, idempotent server identity. Never
+      // create a second one to recover a lost publish response.
+      if (!draftId.current || pendingPreview.current !== preview) {
+        const saved = await saveAnnouncementWorkItem(payload('draft'))
+        draftId.current = saved.id
+        pendingPreview.current = preview
+      }
+      return publishAnnouncementWorkItem(draftId.current)
+    },
+    onSuccess: async () => { await refresh(); onClose() },
+    onError: async () => { await refresh(); publishing.current = false },
+  })
+  function publish() {
+    if (!preview || publishing.current) return
+    publishing.current = true
+    publishMutation.mutate()
+  }
   const busy = previewMutation.isPending || saveMutation.isPending || publishMutation.isPending
   const error = previewMutation.error ?? saveMutation.error ?? publishMutation.error
   function navigate(target: number) {
@@ -132,9 +155,9 @@ export function ComposerModal({ workspace, item, onClose }: { workspace: Communi
       {step === 3 ? <section><p className="eyebrow">Employee visibility and delivery</p><h3>Send only to the right people</h3><div className="communications-form-grid"><label><span>Audience</span><select onChange={(event) => setAudienceMode(event.target.value as AnnouncementAudienceMode)} value={audienceMode}><option value="everyone">Everyone</option><option value="roles">Selected roles</option><option value="sites">Selected sites/posts</option><option value="qualified">Qualified employees</option><option value="shift_eligible">Shift-eligible employees</option></select></label><fieldset className="communications-choice-panel"><legend>Delivery channels</legend>{([['email', 'Email'], ['employee_home', 'Employee Home'], ['workspace_alert', 'Workspace alert']] as const).map(([value, label]) => <label className="communications-check" key={value}><input checked={channels.includes(value)} onChange={() => toggleChannel(value)} type="checkbox" />{label}</label>)}</fieldset>{audienceMode === 'roles' ? <fieldset className="communications-choice-panel span-2"><legend>Roles</legend><div className="communications-inline-choices">{ANNOUNCEMENT_BANNER_ROLE_OPTIONS.map(({ role, label }) => <label className="communications-check" key={role}><input checked={audienceRoles.includes(role)} onChange={() => toggleRole(role)} type="checkbox" />{label}</label>)}</div></fieldset> : null}{audienceMode === 'sites' || audienceMode === 'shift_eligible' ? <fieldset className="communications-choice-panel span-2"><legend>Sites/posts</legend><input onChange={(event) => setPostSearch(event.target.value)} placeholder="Search site or post" value={postSearch} /><div className="communications-choice-list">{visiblePosts.map((post) => <label className="communications-check" key={post.id}><input checked={audiencePostIds.includes(post.id)} onChange={() => togglePost(post.id)} type="checkbox" />{post.label}</label>)}</div><small>Showing up to five matches. Refine the search to find another post.</small></fieldset> : null}</div></section> : null}
       {step === 4 ? <section><p className="eyebrow">Final review</p><h3>Preview before publishing</h3>{preview ? <article className="communications-preview"><strong>{preview.title}</strong><p>{preview.body}</p><span>{preview.recipientCount} recipients · {channels.map(titleCase).join(', ')}</span></article> : <DataStatePanel icon={Eye} title="Generate the final preview"><p>Preview calculates the exact audience before anything is sent.</p></DataStatePanel>}</section> : null}
       {visibilityError ? <div className="inline-alert" role="alert">{visibilityError}</div> : null}
-      {error ? <div className="inline-alert" role="alert">{error.message}</div> : null}
+      {error ? <div className="inline-alert" role="alert">{publishMutation.isError && pendingPreview.current ? 'Publication was not confirmed. Check history or retry this same announcement.' : error.message}</div> : null}
     </div>
-    <div className="communications-modal__actions"><button className="secondary-button" disabled={busy || step === 1} onClick={() => navigate(step - 1)} type="button">Back</button><span className="communications-modal__spacer" />{step < 4 ? <button className="primary-action" disabled={busy || (step > 1 && Boolean(visibilityError))} onClick={() => navigate(step + 1)} type="button">{step === 3 ? 'Preview audience' : 'Continue'}</button> : <><button className="secondary-button" disabled={busy || Boolean(visibilityError)} onClick={() => saveMutation.mutate('draft')} type="button">Save draft</button>{scheduledFor ? <button className="secondary-button" disabled={busy || Boolean(visibilityError)} onClick={() => saveMutation.mutate('scheduled')} type="button"><CalendarClock size={18} />Schedule</button> : null}<button className="primary-action" disabled={busy || !preview || Boolean(visibilityError)} onClick={() => publishMutation.mutate()} type="button"><Send size={18} />Publish now</button></>}</div>
+    <div className="communications-modal__actions"><button className="secondary-button" disabled={busy || step === 1} onClick={() => navigate(step - 1)} type="button">Back</button><span className="communications-modal__spacer" />{step < 4 ? <button className="primary-action" disabled={busy || (step > 1 && Boolean(visibilityError))} onClick={() => navigate(step + 1)} type="button">{step === 3 ? 'Preview audience' : 'Continue'}</button> : <><button className="secondary-button" disabled={busy || Boolean(visibilityError)} onClick={() => saveMutation.mutate('draft')} type="button">Save draft</button>{scheduledFor ? <button className="secondary-button" disabled={busy || Boolean(visibilityError)} onClick={() => saveMutation.mutate('scheduled')} type="button"><CalendarClock size={18} />Schedule</button> : null}<button className="primary-action" disabled={busy || !preview || Boolean(visibilityError)} onClick={publish} type="button"><Send size={18} />Publish now</button></>}</div>
   </ModalDialog>
 }
 

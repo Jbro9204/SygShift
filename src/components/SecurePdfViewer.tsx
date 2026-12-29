@@ -13,6 +13,7 @@ type SecurePdfViewerProps = SecurePdfViewerSource & {
   title: string
   page?: number
   onPageChange?: (page: number) => void
+  onPreviewReady?: (ready: boolean) => void
 }
 
 function stablePdfBytes(value: Uint8Array): Uint8Array {
@@ -21,7 +22,7 @@ function stablePdfBytes(value: Uint8Array): Uint8Array {
   return copy
 }
 
-export function SecurePdfViewer({ bytes, title, url, page: controlledPage, onPageChange }: SecurePdfViewerProps) {
+export function SecurePdfViewer({ bytes, title, url, page: controlledPage, onPageChange, onPreviewReady }: SecurePdfViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const initialPageRef = useRef(controlledPage)
@@ -38,6 +39,10 @@ export function SecurePdfViewer({ bytes, title, url, page: controlledPage, onPag
   const [renderedPage, setRenderedPage] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [sourceAttempt, setSourceAttempt] = useState(0)
+
+  useEffect(() => {
+    onPreviewReady?.(renderedPage === page && !rendering && !error)
+  }, [error, onPreviewReady, page, renderedPage, rendering])
 
   useEffect(() => {
     let cancelled = false
@@ -200,9 +205,11 @@ export function SecurePdfViewer({ bytes, title, url, page: controlledPage, onPag
           <button aria-label="Zoom in" onClick={() => { setFitWidth(false); setZoom((value) => Math.min(2.5, value + .15)) }} title="Zoom in" type="button"><ZoomIn size={17} /></button>
           <button aria-label="Rotate clockwise" onClick={() => setRotation((value) => (value + 90) % 360)} title="Rotate clockwise" type="button"><RotateCw size={17} /></button>
         </div>
-        <form className="secure-pdf-viewer__search" onSubmit={(event) => { event.preventDefault(); void searchPdf() }}>
-          <Search size={16} /><input aria-label="Search this PDF" onChange={(event) => setSearch(event.target.value)} placeholder="Search document" value={search} /><button type="submit">Find</button>
-        </form>
+        <div role="search" className="secure-pdf-viewer__search">
+          <Search size={16} /><input aria-label="Search this PDF" onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void searchPdf() } }}
+            placeholder="Search document" value={search} /><button type="button" onClick={() => void searchPdf()}>Find</button>
+        </div>
       </div>
       {matches.length ? <div className="secure-pdf-viewer__matches"><span>{matches.length} matching pages</span>{matches.slice(0, 10).map((match) => <button className={match === page ? 'active' : ''} key={match} onClick={() => goToPage(match)} type="button">{match}</button>)}</div> : null}
       {error ? <div className="secure-pdf-viewer__error" role="alert"><p className="form-error">{error}</p><button className="secondary-button secondary-button--small" onClick={() => setSourceAttempt((attempt) => attempt + 1)} type="button"><RotateCw aria-hidden="true" size={16} />Try preview again</button></div> : null}

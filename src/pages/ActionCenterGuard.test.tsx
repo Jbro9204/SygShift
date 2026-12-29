@@ -69,6 +69,26 @@ describe('McTester guard Action Center', () => {
     expect(submissions()).toHaveLength(2)
   })
 
+  it('does not resurrect another employee notice when concurrent acknowledgments resolve out of order', async () => {
+    mock.fetch.mockResolvedValue(Response.json({ enabled: true, total: 0, tasks: [] }))
+    const second = { ...notice, id: notice.announcementId, title: 'Second notice' }
+    let reply!: (value: unknown) => void
+    const firstReply = new Promise(resolve => { reply = resolve })
+    mock.rpc.mockImplementation(async (name: string, body?: { target_action_id: string }) => {
+      if (name === 'get_my_guided_corrective_actions') return { data: { serverTimestamp: timestamp, items: [] } }
+      if (name === 'get_employee_action_center') return { data: { ...actions(true).data, announcements: [notice, second] } }
+      if (name === 'complete_employee_action') return body?.target_action_id === notice.id ? firstReply : actions(false)
+      throw new Error('Unexpected call ' + name)
+    })
+    mount()
+    const [a, b] = await screen.findAllByRole('button', { name: /I acknowledge/ })
+    await act(async () => { for (let i = 0; i < 25; i++) { a.click(); b.click() } })
+    await waitFor(() => expect(screen.queryByText(second.title)).toBeNull())
+    await act(async () => reply({ data: { ...actions(true).data, announcements: [second] } }))
+    expect(await screen.findByText('Nothing needs your attention')).toBeVisible()
+    expect(mock.rpc.mock.calls.filter(([name]) => name === 'complete_employee_action')).toHaveLength(2)
+  })
+
   it('shows the employee and recorded shift time before acknowledging a schedule', async () => {
     mock.fetch.mockResolvedValue(Response.json({ enabled: true, total: 0, tasks: [] }))
     mock.rpc.mockImplementation(async (name: string) => {

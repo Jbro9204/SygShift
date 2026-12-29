@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getActiveAnnouncementBanners, isCurrentBanner, saveAnnouncementBanner } from './announcements'
+import { getActiveAnnouncementBanners, isCurrentBanner, publishAnnouncementWorkItem, saveAnnouncementBanner } from './announcements'
 
 const supabase = vi.hoisted(() => ({ rpc: vi.fn() }))
 
@@ -10,6 +10,15 @@ vi.mock('../lib/supabase', () => ({
 describe('employee-facing announcement banner payload', () => {
   beforeEach(() => {
     supabase.rpc.mockReset()
+  })
+
+  it('recognizes the locked already-published receipt without fabricating delivery counts', async () => {
+    const receipt = { id: '10000000-0000-4000-8000-000000000001', alreadyPublished: true }
+    supabase.rpc.mockResolvedValueOnce({ data: receipt })
+    await expect(publishAnnouncementWorkItem('draft')).resolves.toEqual(receipt)
+    expect(supabase.rpc).toHaveBeenCalledExactlyOnceWith('publish_announcement_work_item', { target_work_item_id: 'draft' })
+    supabase.rpc.mockResolvedValueOnce({ data: { ...receipt, alreadyPublished: false } })
+    await expect(publishAnnouncementWorkItem('draft')).rejects.toThrow()
   })
 
   it('retires both July banner windows while keeping current notices with the same title and all history intact', async () => {

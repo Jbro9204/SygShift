@@ -55,6 +55,88 @@ function installTransport(
 }
 afterEach(() => vi.unstubAllGlobals())
 
+describe('employee signature receipts', () => {
+  const recipientId = '20000000-0000-4000-8000-000000000001'
+  const envelopeId = '20000000-0000-4000-8000-000000000002'
+  const eventId = '20000000-0000-4000-8000-000000000003'
+  const receipt = { recipientId, envelopeId, eventId, status: 'waiting', finalizationRequired: false }
+  const appearanceDataUrl = 'data:image/png;base64,' + btoa('\x89PNG' + 'a'.repeat(50))
+  const post = (path: string, body: object) => worker.fetch(new Request(request('signatures/' + path, null, true), {
+    method: 'POST', body: JSON.stringify(body),
+  }), env)
+  const sign = () => post(recipientId + '/actions', { action: 'sign', signatureMethod: 'typed', appearanceDataUrl })
+
+  function transport(reply: () => Response, certificate?: Uint8Array<ArrayBuffer>, blocked = false) {
+    const upstream = installTransport(() => Response.json(null), false)
+    const calls = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(url)
+      if (path.endsWith('/service_has_required_action_checkpoint')) return Response.json(blocked)
+      if (path.endsWith('/service_record_signature_action')) return reply()
+      if (path.endsWith('/service_get_signature_audit_certificate_access')) return reply()
+      if (path.includes('/storage/v1/object/')) return new Response(certificate ?? null)
+      return upstream(url, init)
+    })
+    vi.stubGlobal('fetch', calls)
+    return (method: string) => calls.mock.calls
+      .filter(([url, init]) => String(url).includes('/storage/v1/object/') && init?.method === method)
+      .map(([url]) => String(url))
+  }
+
+  it.each(['lost response', 'gateway error', 'invalid receipt', 'finalization failed'])('preserves the appearance after %s', async failure => {
+    const uploads = transport(() => {
+      if (failure === 'lost response') throw new TypeError('disconnected')
+      if (failure === 'gateway error') return Response.json({}, { status: 503 })
+      if (failure === 'invalid receipt') return Response.json({ ...receipt, recipientId: actorId })
+      return Response.json({ ...receipt, status: 'finalizing', finalizationRequired: true })
+    })
+    expect((await sign()).ok).toBe(false)
+    expect(uploads('POST')).toHaveLength(1)
+    expect(uploads('DELETE')).toEqual([])
+  })
+
+  it('removes only the newly uploaded copies on concurrent already-recorded receipts', async () => {
+    let first = true
+    const uploads = transport(() => {
+      if (!first) return Response.json({ recipientId, envelopeId, idempotent: true, status: 'waiting', finalizationRequired: false })
+      first = false
+      return Response.json(receipt)
+    })
+    const results = await Promise.all(Array.from({ length: 20 }, sign))
+    expect(results.map(result => result.status)).toEqual(Array(20).fill(200))
+    expect(uploads('POST')).toHaveLength(20)
+    expect(new Set(uploads('DELETE')).size).toBe(19)
+    expect(uploads('POST').filter(url => !uploads('DELETE').includes(url))).toHaveLength(1)
+  })
+
+  it('removes the unreferenced appearance after a definitive database refusal', async () => {
+    const uploads = transport(() => Response.json({ code: '42501', message: 'Denied' }, { status: 403 }))
+    expect((await sign()).ok).toBe(false)
+    expect(uploads('DELETE')).toHaveLength(1)
+    expect(uploads('DELETE')).toEqual(uploads('POST'))
+  })
+
+  it('keeps certificates gated until the mandatory checkpoint clears', async () => {
+    const reply = vi.fn()
+    transport(reply, undefined, true)
+    const result = await post(envelopeId + '/certificate', { reason: 'Employee review' })
+    expect(await result.json()).toMatchObject({ error: 'required_actions_checkpoint' })
+    expect(reply).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('returns only the authorized certificate with a matching digest (%s)', async valid => {
+    const bytes = new TextEncoder().encode('%PDF-1.7 synthetic certificate')
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    const checksum = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    transport(() => Response.json({ bucket: 'test', objectKey: 'test', filename: 'test.pdf', checksum }), valid ? bytes : bytes.slice(1))
+    const response = await post(envelopeId + '/certificate', { reason: 'Employee review' })
+    expect(response.status).toBe(valid ? 200 : 502)
+    if (valid) {
+      expect(response.headers.get('cache-control')).toContain('no-store')
+      expect(await response.text()).toBe('%PDF-1.7 synthetic certificate')
+    } else expect(await response.text()).not.toContain('synthetic certificate')
+  })
+})
+
 describe.each(['studio', 'workspace'])('Document %s verification boundary', (endpoint) => {
   it('turns a stale FIDO denial into the existing verification popup trigger, without reading documents', async () => {
     const fetchMock = installTransport(() => Response.json(null))

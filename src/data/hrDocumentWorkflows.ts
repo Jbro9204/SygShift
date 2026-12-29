@@ -64,7 +64,13 @@ export const createHrDocumentRequest = (body: Record<string, unknown>) => mutate
 export const reviewHrDocumentRequest = (id: string, body: Record<string, unknown>) => mutate(`/api/v1/hr/documents/requests/${id}/review`, body)
 export const createHrDocumentAssignment = (body: Record<string, unknown>) => mutate('/api/v1/hr/documents/assignments', body)
 export const cancelHrDocumentAssignment = (id: string, reason: string) => mutate(`/api/v1/hr/documents/assignments/${id}/cancel`, { reason })
-export const completeMyHrDocumentAssignment = (id: string, body: Record<string, unknown>) => mutate(`/api/v1/hr/documents/assignments/${id}/complete`, body)
+export async function completeMyHrDocumentAssignment(id: string, body: Record<string, unknown>) {
+  const receipt = await mutate(`/api/v1/hr/documents/assignments/${id}/complete`, body)
+  if (receipt.id !== id || receipt.status !== 'completed' || !z.uuid().safeParse(receipt.evidenceId).success
+    || !z.iso.datetime({ offset: true }).safeParse(receipt.completedAt).success) {
+    throw new Error('The document receipt could not be confirmed.')
+  }
+}
 
 export async function getMyAssignedDocumentBlob(assignmentId: string, action: 'preview' | 'download', reason: string) {
   const grantResponse = await api(`/api/v1/hr/documents/assignments/${assignmentId}/access`, { body: JSON.stringify({ action, reason }), method: 'POST' })

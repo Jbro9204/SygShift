@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CommunicationWorkspace } from '../data/announcements'
 import { AnnouncementsPage, ComposerModal } from './AnnouncementsPage'
@@ -46,6 +46,29 @@ describe('announcement composer timing', () => {
       <ComposerModal workspace={workspace} onClose={vi.fn()} />
     </QueryClientProvider>)
     fireEvent.click(screen.getByRole('button', { name: /Test notice/ }))
+  })
+
+  it('recovers one publication after a lost receipt without creating a second draft or selecting email', async () => {
+    calls.preview.mockResolvedValue({ title: 'Isolated preview', body: 'Fixture', recipientCount: 1 })
+    calls.save.mockResolvedValue({ id: 'synthetic-draft' })
+    const receipts = new Set<string>()
+    calls.publish.mockImplementation(async (draftId: string) => {
+      if (receipts.has(draftId)) return { id: 'synthetic-announcement', alreadyPublished: true }
+      receipts.add(draftId)
+      throw new Error('offline after commit')
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByLabelText('Email'))
+    fireEvent.click(screen.getByRole('button', { name: 'Preview audience' }))
+    const publish = await screen.findByRole('button', { name: 'Publish now' })
+    await act(async () => { for (let i = 0; i < 30; i++) publish.click() })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Publication was not confirmed')
+    expect(calls.publish).toHaveBeenCalledTimes(1)
+    fireEvent.click(publish)
+    await waitFor(() => expect(calls.publish).toHaveBeenCalledTimes(2))
+    expect(calls.save).toHaveBeenCalledTimes(1)
+    expect(calls.save).toHaveBeenCalledWith(expect.objectContaining({ deliveryChannels: ['employee_home'] }))
+    expect(receipts.size).toBe(1)
   })
 
   it('blocks Continue and direct navigation for stale or equal expiry, but accepts an open-ended notice', async () => {
