@@ -2,7 +2,7 @@
 
 ## 12/29/2026 - Elliot follow-up to database 645
 
-Availability, board restoration, acknowledgment, HR handoff and overnight regression checks. [Scope, rollback and release limits](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_645_FOLLOWUP.md).
+Availability, board restoration, acknowledgment, HR handoff and overnight regression checks, including Central midnight on the previous Mountain workday. [Scope, rollback and release limits](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_645_FOLLOWUP.md).
 
 ## 12/29/2026 - Required patrol windows (#13)
 

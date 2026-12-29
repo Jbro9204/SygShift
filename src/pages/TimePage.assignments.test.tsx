@@ -138,12 +138,17 @@ describe('Assigned timecard repairs', () => {
     expect(state.save).not.toHaveBeenCalled()
   })
 
-  it('checks a completed, focused slot absent from both location and Operations lists by exact ID', async () => {
+  it.each([
+    { start: second.startsAt, end: second.endsAt, expected: /Scheduled.*12\/19\/2026.*23:00.*12\/20\/2026.*07:00.*CST/ },
+    { start: '2026-12-20T06:30:00.000Z', end: '2026-12-20T14:30:00.000Z', expected: /Scheduled.*12\/20\/2026.*00:30.*08:30.*CST/ },
+  ])('recovers an omitted Chicago slot by exact ID on the Denver workday at $start', async ({ start, end, expected }) => {
     state.completed = true
-    state.snapshot.timeZone = 'America/Chicago'
+    Object.assign(state.snapshot, { startsAt: start, endsAt: end, timeZone: 'America/Chicago' })
     mount()
     const dialog = await open()
-    expect(dialog.getByText(/Scheduled.*23:00.*07:00.*CST/)).toBeVisible()
+    expect(dialog.getByText(expected)).toBeVisible()
+    expect(dialog.getByText(/Workday 12\/19\/2026/)).toBeVisible()
+    expect(dialog.getByText(/Enter actual punches.*Mountain/)).toBeVisible()
     expect(state.rpc).toHaveBeenCalledWith('get_shift_time_editor', {
       target_employee_id: employeeId, target_operational_date: day, target_shift_id: second.shiftId,
     })

@@ -7,6 +7,7 @@ Candidate only. Do not use this record as a deployment receipt.
 - #100: prevent simultaneous acknowledgment submissions and require a verified response before showing success.
 - #91: block retired HR page modules in the compiled output, including indirect and lazy imports. The existing 18 bookmark handoffs and employee documents remain. Scheduling stays here (#90).
 - #107: harden synthetic editor checks for assignment identity, adjoining assignments, overlap, permission changes, anomalous DST intervals and locks. No new time or payroll writer.
+- #107: cover a completed assignment absent from both lists at 00:30 Central on the next calendar day. Check the site window and employee entry zone against the preceding Mountain workday and exact assignment ID.
 - #67: a separate rollback-ended proposal holds the five SygShift patrol bindings for local tests with Sygilant. It is not part of the deployment. No storage, site, geofence or on-duty settings changed.
 
 ## Review and verification
