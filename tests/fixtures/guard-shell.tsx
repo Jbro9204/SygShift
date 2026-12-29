@@ -24,13 +24,14 @@ document.documentElement.dataset.theme = params.get('theme') || 'light'
 document.documentElement.style.colorScheme = document.documentElement.dataset.theme
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
 const employeeId = '10000000-0000-4000-8000-000000000001'
+const accessGeneration = 1
 client.setQueryData(['session-context'], {
-  employeeId, role: 'guard', displayName: 'Test McTester', timeZone: 'America/New_York',
+  employeeId, accessGeneration, role: 'guard', displayName: 'Test McTester', timeZone: 'America/New_York',
   permissions: ['time.self.view', 'time.punch', 'actions.self.view', 'schedule.self.view', ...(path === '/time/team' ? ['time.view', 'time.manage', 'accountability.view'] : [])],
 })
 client.setQueryData(['my-notifications', 'badge'], { unread: 115 })
 client.setQueryData(['sygsphere', employeeId, 'inbox'], { conversations: Array(103).fill({ unread: 1 }) })
-client.setQueryData(['active-announcement-banners', 'home', employeeId, undefined], [{
+client.setQueryData(['active-announcement-banners', 'home', employeeId, accessGeneration], [{
   id: 'intro', title: 'Welcome to SygShift', message: 'Visit https://app.sygilant.us/schedule?view=week#today.',
   tone: 'info', active: true, lifecycleStatus: 'active', startsAt: '2026-01-01T00:00:00Z', expiresAt: '2026-12-31T00:00:00Z',
 }])
@@ -47,7 +48,7 @@ client.setQueryData(['open-opportunities'], {
 client.setQueryData(['my-document-action-count'], 0)
 client.setQueryData(['my-guided-corrective-actions', employeeId], { items: [] })
 client.setQueryData(['hr-automation-actions', employeeId], { tasks: [] })
-client.setQueryData(['employee-action-center'], {
+client.setQueryData(['employee-action-center', 'self', employeeId, accessGeneration], {
   summary: { announcementCount: 0, trainingCount: 0, scheduleCount: 1 },
   announcements: [], training: [],
   schedules: [{ id: 'week', status: 'pending', scheduleRevision: 1, weekStartsOn: '2026-12-20', publishedAt: '2026-12-19T20:00:00Z', shifts: [] }],
