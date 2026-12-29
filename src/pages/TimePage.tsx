@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Archive,
   BadgeCheck,
@@ -80,7 +80,7 @@ import {
   type WorkType,
 } from '../data/timekeeping'
 import { getSessionContext } from '../data/auth'
-import { zonedLocalDateTimeToUtc } from '../data/timeOperations'
+import { getTimekeepingOperationsWorkspace, zonedLocalDateTimeToUtc } from '../data/timeOperations'
 import { isSupabaseConfigured } from '../lib/supabase'
 import { formatDualTime, formatOperationalDateTime, formatReviewPunch, OPERATIONAL_TIME_ZONE, operationalToday } from '../lib/time'
 import { personalDisplayTimeZone } from '../lib/usTimeZones'
@@ -92,10 +92,13 @@ import { currentPayrollWeek, formatUsDateKey } from '../time/timeRules'
 import { shouldRetryTimekeepingReview, timekeepingReviewErrorMessage, validTimeReviewPeriod } from '../time/timekeepingReviewRetry'
 import { adjacentOperationalDate, recommendedManualPunchTimestamp } from '../time/manualPunchWorkday'
 import { TimecardChangePreview, TimecardTimeline } from '../time/TimecardTimeline'
+import { ScheduledTimecards } from '../time/ScheduledTimecards'
+import { useWorkdayAssignments } from '../time/assignmentRepair'
 import { PunchEditHistory } from '../time/PunchEditHistory'
 import { missingEndpoint, previewTimecard, resolveDraftInstant, timecardGroups, timecardShiftId } from '../time/timecardPreview'
 import { exactExceptionPunch, exceptionPunchCandidates, needsExceptionPunchPicker, punchSourceLabel, reviewPunchEvidence } from '../time/exceptionPunchFocus'
 import {
+  canCreateManualTimeEntry,
   canExportPayroll as sessionCanExportPayroll,
   canManageTime as sessionCanManageTime,
   canUseOwnTimeClock,
@@ -261,6 +264,7 @@ function MaintenanceEventStatus({ event }: { event: TimeMaintenanceEvent }) {
 export interface TimeMaintenanceFocusRequest {
   employeeId: string
   shiftId?: string | null
+  locationName?: string
   fromDate: string
   throughDate: string
   requestId: number
@@ -453,6 +457,7 @@ export function TimeMaintenanceWorkbench({
     queryKey: ['session-context'],
   })
   const canOpenReviewQueue = canAccessRoute('/time/review', sessionQuery.data)
+  const [params] = useSearchParams()
   const workbenchRef = useRef<HTMLElement | null>(null)
   const defaultMaintenancePeriod = useMemo(() => defaultPeriod ?? currentPayrollWeek(), [defaultPeriod])
   const [fromDate, setFromDate] = useState(defaultMaintenancePeriod.fromDate)
@@ -544,6 +549,19 @@ export function TimeMaintenanceWorkbench({
       throughDate: addOperationalDate,
     }),
   })
+  const manager = sessionQuery.data
+  const reviewAssignments = Boolean(isSupabaseConfigured && validPeriod && employeeId && !conflictDay
+    && addOperationalDate && !params.has('scope') && manager?.hasMfa && sessionCanManageTime(manager))
+  // Site-local dates can differ from the Mountain workday by one day.
+  const firstSiteDate = adjacentOperationalDate(addOperationalDate, -1)
+  const lastSiteDate = adjacentOperationalDate(addOperationalDate, 1)
+  const operations = useQuery({
+    enabled: reviewAssignments,
+    queryKey: ['time-operations-workspace', firstSiteDate, lastSiteDate, 'team', manager?.employeeId],
+    queryFn: () => getTimekeepingOperationsWorkspace(firstSiteDate, lastSiteDate),
+    refetchInterval: 30_000,
+    retry: false,
+  })
   const shiftOptionsQuery = useQuery({
     enabled: validPeriod && selectedEvent !== null && Boolean(targetDay),
     queryKey: ['time-maintenance-shift-options', targetDay, shiftOptionsEmployeeId],
@@ -566,6 +584,7 @@ export function TimeMaintenanceWorkbench({
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-review-summary'] }),
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-shift-options'] }),
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-add-shift-options'] }),
+      queryClient.invalidateQueries({ queryKey: ['time-shift-repair'] }),
       queryClient.invalidateQueries({ queryKey: ['time-maintenance-location-options'] }),
       queryClient.invalidateQueries({ queryKey: ['time-payroll-review'] }),
       queryClient.invalidateQueries({ queryKey: ['timekeeping-review'] }),
@@ -773,6 +792,12 @@ export function TimeMaintenanceWorkbench({
   const pickedCandidate = punchCandidates.find((event) => event.id === pickedCandidateId) ?? null
   const focusedShiftId = focusRequest?.shiftId ?? (pickedCandidate ? timecardShiftId(pickedCandidate) : null)
   const dayGroups = workdayGroups.filter((group) => !focusedShiftId || timecardShiftId(group[0]) === focusedShiftId)
+  const workspace = reviewAssignments && operations.isSuccess && operations.data.canViewOperations ? operations.data : null
+  const employee = workspace?.employees.find(person => person.id === employeeId)
+  const { assignments, checking, unavailable } = useWorkdayAssignments(targetReady ? workspace : null, employeeId,
+    addOperationalDate, addShiftOptionsQuery.data ?? [], manager?.employeeId, workdayGroups,
+    focusRequest?.employeeId === employeeId ? focusRequest : undefined)
+  const separateGroups = dayGroups.filter(group => !assignments.some(shift => shift.shiftId === timecardShiftId(group[0])))
   const overviewEventCount = overviewRows.reduce((total, row) => total + row.eventCount, 0)
   const overviewPendingCount = overviewRows.reduce((total, row) => total + row.pendingCorrectionCount, 0)
   const overviewExceptionCount = overviewRows.reduce((total, row) => total + row.exceptionCount, 0)
@@ -793,7 +818,16 @@ export function TimeMaintenanceWorkbench({
   const addTarget = addShift || addLocation || (addUsesManualLocation && addManualLocation.trim())
   const addInstant = useMemo(() => !addTime ? { instant: null, error: null } : resolveDraftInstant(addDate, addTime, addOriginalInstant, addOccurrence),
     [addDate, addTime, addOriginalInstant, addOccurrence])
-  const addError = addShiftId && !addShift && !addShiftOptionsQuery.isPending
+  const assignedCard = assignments.find(shift => shift.shiftId === addShiftId)
+  const scheduledEnd = assignedCard?.endsAt ?? (addShift?.selectedEmployeeAssigned ? addShift.endsAt : null)
+  const emptyAssignment = reviewAssignments && scheduledEnd && maintenance
+    && Date.parse(scheduledEnd) <= Date.parse(maintenance.serverTimestamp)
+    && !groups.some(group => timecardShiftId(group[0]) === addShiftId)
+  const addError = emptyAssignment
+    ? 'Both punches are missing. Use Add missing shift under Scheduled assignments after verifying the times.'
+    : assignedCard && !addShift
+    ? 'This assignment has its own timecard under Scheduled assignments. Check the recorded punches there.'
+    : addShiftId && !addShift && !addShiftOptionsQuery.isPending
     ? 'The selected shift is no longer available for this workday. Review the current timecard and choose the correct shift.'
     : addTarget ? addInstant.error : null
   const addPreview = addTarget && addInstant.instant ? previewTimecard(loadedEvents, {
@@ -1146,8 +1180,23 @@ export function TimeMaintenanceWorkbench({
               ))}
             </section>
           ) : null}
-          {!conflictDay ? <TimecardTimeline
-            groups={dayGroups}
+          {reviewAssignments && operations.isPending ? <p role="status">Loading scheduled assignments…</p> : null}
+          {reviewAssignments && !operations.isPending && !workspace ? <p>Assignments could not be verified. Reload before adding a missing shift.</p> : null}
+          {checking ? <p role="status">Checking assignments…</p> : unavailable
+            ? <p role="alert">Cannot verify all assignments. Check the current schedule and original punches.</p> : null}
+          {workspace && manager && !checking ? <ScheduledTimecards key={employeeId + ':' + addOperationalDate}
+            assignments={assignments} day={addOperationalDate} groups={groups}
+            focus={focusRequest ? { ...focusRequest, shiftId: focusedShiftId } : undefined}
+            ambiguous={focusRequest?.shiftId === null && !focusedShiftId}
+            managerId={manager.employeeId} employeeName={employee?.name ?? 'Employee'} zone={employee?.timeZone}
+            canCreate={workspace.canCreateManualEntry && canCreateManualTimeEntry(manager)}
+            busy={addMutation.isPending || correctionMutation.isPending}
+            onCorrect={event => beginCorrection(event, 'adjust')}
+            refresh={refreshTimeQueries}
+            onSaved={message => { chooseAddWorkday(addOperationalDate); setCorrectionResult(message); onSaved?.(message) }}
+          /> : null}
+          {!conflictDay && !(reviewAssignments && operations.isPending) ? <TimecardTimeline
+            groups={separateGroups}
             busy={addMutation.isPending || correctionMutation.isPending}
             onCorrect={(event) => beginCorrection(event, 'adjust')}
             onFill={prefillRelatedPunch}

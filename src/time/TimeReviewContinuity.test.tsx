@@ -268,6 +268,19 @@ describe('Time review continuity', () => {
     expect(screen.getByRole('link', { name: /Correction Requests/ })).toHaveAttribute('href', `/time/review?show=pending_correction&${scope}`)
   })
 
+  it('anchors an after-midnight Central assignment to the preceding Mountain workday for correction', async () => {
+    const startsAt = '2026-11-14T06:30:00Z'
+    const endsAt = '2026-11-14T12:30:00Z'
+    api.daily.mockResolvedValue({ rows: [{ ...shift, timeZone: 'America/Chicago', startsAt, endsAt }] })
+    mount('/time/daily-review')
+    fireEvent.click(await screen.findByRole('button', { name: 'Review shift' }))
+    fireEvent.click(screen.getByRole('button', { name: /Add or correct Test Worker/ }))
+    expect(api.focus).toHaveBeenLastCalledWith(expect.objectContaining({
+      shiftId: shift.shiftId, fromDate: '2026-11-13', throughDate: '2026-11-13',
+      scheduledStartsAt: startsAt, scheduledEndsAt: endsAt,
+    }))
+  })
+
   it('drops an obsolete decision on refresh instead of applying it to a new fingerprint', async () => {
     const detail = { code: 'unscheduled', status: 'unresolved', policy: 'reviewable', fingerprint: 'previous' }
     const row = { ...blocker, exceptionCodes: ['unscheduled'], exceptionDetails: [detail], workedSegments: [] }

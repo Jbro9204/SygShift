@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { TimeMaintenanceWorkbench } from '../../src/pages/TimePage'
+import { ScheduledTimecards } from '../../src/time/ScheduledTimecards'
 import '../../src/index.css'
 import '../../src/App.css'
 import '../../src/theme.css'
@@ -44,18 +45,29 @@ for (const key of ['time-maintenance-add-shift-options', 'time-maintenance-shift
   client.setQueryData([key, day, employeeId], [shift, { ...shift, shiftId: 'south', postName: 'South' }])
 }
 
+const repair = new URLSearchParams(location.search).has('missing-pair')
+const assignment = { ...shift, employeeId, location: 'Depot · North', postId: null }
+if (repair) {
+  client.setQueryData(['time-shift-repair', 'manager', employeeId, day, shift.shiftId], {
+    ...assignment, assignedShiftId: shift.shiftId, blocked: null, events: [], version: 'synthetic',
+  })
+}
+
 document.documentElement.dataset.theme = 'light'
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={client}>
     <MemoryRouter>
-      <TimeMaintenanceWorkbench
+      {repair ? <ScheduledTimecards assignments={[assignment]} groups={[]} day={day}
+        managerId="manager" employeeName="Test McTester" zone={shift.timeZone}
+        canCreate busy={false} refresh={async () => {}} onCorrect={() => {}} onSaved={() => {}} />
+        : <TimeMaintenanceWorkbench
         defaultDate={day}
         defaultPeriod={period}
         initialEmployeeId={employeeId}
         lockEmployeeFilter
         onSaved={() => undefined}
         focusRequest={{ ...period, employeeId, requestId: 1, shiftId: shift.shiftId }}
-      />
+      />}
     </MemoryRouter>
   </QueryClientProvider>,
 )

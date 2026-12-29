@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/29/2026 - Elliot #107: consecutive assignments
+
+Separate assignments at the same post and repair verified missing punches in the existing versioned editor. [Scope and checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ASSIGNMENT_REPAIR.md).
+
 ## 12/29/2026 - Elliot client location follow-up
 
 - Sites & Posts: permission-checked client setup link, compact code search and active post guidance. [Validation and release boundaries](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_SITE_READINESS.md). Scheduling stays in SygShift.

@@ -22,7 +22,7 @@ import {
   type AttendanceReconciliationRow,
 } from '../data/timekeeping'
 import { isSupabaseConfigured } from '../lib/supabase'
-import { formatOperationalDateTime } from '../lib/time'
+import { dateKeyInTimeZone, formatOperationalDateTime } from '../lib/time'
 import { TimeMaintenanceWorkbench, type TimeMaintenanceFocusRequest } from '../pages/TimePage'
 import {
   attendanceActionCopy,
@@ -146,7 +146,9 @@ export function DailyAttendanceReviewPage() {
 
   function startCorrection(employeeId: string) {
     if (!selectedRow || !correctAllowed) return
-    setCorrection({ employeeId, fromDate: selectedRow.operationalDate, throughDate: selectedRow.operationalDate,
+    const workday = dateKeyInTimeZone(new Date(selectedRow.startsAt))
+    setCorrection({ employeeId, fromDate: workday, throughDate: workday, locationName: locationLabel(selectedRow),
+      scheduledStartsAt: selectedRow.startsAt, scheduledEndsAt: selectedRow.endsAt,
       shiftId: selectedRow.shiftId, requestId: Date.now() })
   }
 
@@ -281,8 +283,8 @@ export function DailyAttendanceReviewPage() {
           {correction && correctAllowed ? (
             <div className="time-maintenance-modal-body">
               <TimeMaintenanceWorkbench
-                defaultDate={selectedRow.operationalDate}
-                defaultPeriod={{ fromDate: selectedRow.operationalDate, throughDate: selectedRow.operationalDate }}
+                defaultDate={correction.fromDate}
+                defaultPeriod={{ fromDate: correction.fromDate, throughDate: correction.throughDate }}
                 focusRequest={correction}
                 headingEyebrow="Attendance reconciliation"
                 headingSummary="Check the existing punches before adding a missing one. A corrected shift may still need a separate attendance decision."

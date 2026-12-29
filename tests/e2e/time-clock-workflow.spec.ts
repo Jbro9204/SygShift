@@ -39,6 +39,32 @@ test('supervisor timecard: overnight date, elapsed time, mobile actions and canc
   await expect(time).toHaveValue('06:00')
 })
 
+test('manager missing pair: real elapsed time on a fall-back night and no save without confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto(new URL('supervisor-timecard.html?missing-pair', fixture).href)
+  await page.getByRole('button', { name: 'Add missing shift' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add missing shift' })
+  const save = dialog.getByRole('button', { name: 'Save missing shift' })
+  await dialog.getByLabel('Actual clock-in').fill('2026-10-31T22:00')
+  await dialog.getByLabel('Actual clock-out').fill('2026-11-01T06:00')
+  await dialog.getByLabel(/Verified reason/).fill('Verified synthetic work interval.')
+  await expect(dialog).toContainText('Worked time: 9h 0m')
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('checkbox').check()
+  await expect(save).toBeEnabled()
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 700 })
+    await expect.poll(() => dialog.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    await save.scrollIntoViewIfNeeded()
+    await expect(save).toBeInViewport({ ratio: 0.99 })
+  }
+  await dialog.getByLabel('Actual clock-out').fill('2026-11-01T05:45')
+  await expect(dialog).toContainText('Worked time: 8h 45m')
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+})
+
 for (const surface of ['home', 'workspace']) {
   for (const scenario of ['early', 'empty']) {
     test(`${surface}: ${scenario} clock-in opens real forced acknowledgment without a punch`, async ({ page }) => {

@@ -141,3 +141,65 @@ begin
     raise exception 'Locked period accepted';
   exception when check_violation then assert sqlerrm like 'Payroll has locked%'; end;
 end $editor$;
+
+-- #107. A Saturday double at one post is two assignments, even at an exact
+-- handoff. Verify the editor shared by both apps, not just the preview math.
+do $double$
+declare
+  worker uuid := gen_random_uuid();
+  plan uuid := gen_random_uuid();
+  post uuid := gen_random_uuid();
+  early uuid := gen_random_uuid();
+  late uuid := gen_random_uuid();
+  day date := '2025-12-13';
+  boundary timestamptz := '2025-12-13 22:00 America/Denver';
+  finish timestamptz := boundary + interval '8 hours';
+  reason text := 'Synthetic double confirmed by Dispatch.';
+  first_events jsonb;
+  version_before text;
+  pair jsonb;
+  notices_before integer;
+begin
+  if current_database() <> 'sygshift_timecard_write_fixture' or inet_server_addr() is distinct from inet '127.0.0.1'
+    or current_setting('sygshift.test_fixture',true) is distinct from 'time_correction_permission_isolated' then
+    raise exception 'Isolated double shift fixture required.';
+  end if;
+  insert into public.employees(id,username,first_name,last_name,role,employment_type,status)
+    values(worker,'editor-double','Test','McTester','guard','hourly','active');
+  insert into public.schedules(id,week_starts_on,status,revision) values(plan,day-6,'published',7);
+  insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at) values
+    (early,plan,post,boundary-interval '4 hours',boundary),(late,plan,post,boundary,finish);
+  insert into public.shift_assignments(employee_id,shift_id,status) values(worker,early,'assigned'),(worker,late,'assigned');
+  insert into public.time_events(id,employee_id,shift_id,kind,recorded_at,source,idempotency_key) values
+    (gen_random_uuid(),worker,early,'clock_in',boundary-interval '4 hours','supervisor',gen_random_uuid()::text),
+    (gen_random_uuid(),worker,early,'clock_out',boundary,'system',gen_random_uuid()::text);
+  insert into public.timekeeping_operational_exceptions(employee_id,shift_id,exception_code,scheduled_start_at,scheduled_end_at)
+    values(worker,late,'missing_clock_in',boundary,finish);
+  select count(*) into notices_before from private.notification_outbox;
+  first_events := public.get_shift_time_editor(worker,day,early)->'events';
+  assert jsonb_array_length(first_events)=2;
+  version_before := public.get_shift_time_editor(worker,day,late)->>'version';
+  assert version_before is not null;
+  pair := jsonb_build_array(
+    jsonb_build_object('kind','clock_in','effectiveAt',boundary,'voided',false),
+    jsonb_build_object('kind','clock_out','effectiveAt',finish,'voided',false));
+  begin
+    perform public.save_shift_time_edits(worker,day,late,version_before,
+      jsonb_set(pair,'{0,effectiveAt}',to_jsonb(boundary-interval '1 second')),reason,true);
+    raise exception 'One second of overlap accepted';
+  exception when check_violation then assert sqlerrm like '%overlap%',sqlerrm; end;
+  assert not exists(select from public.time_events where employee_id=worker and shift_id=late);
+  perform public.save_shift_time_edits(worker,day,late,version_before,pair,reason,true);
+  begin
+    perform public.save_shift_time_edits(worker,day,late,version_before,pair,reason,true);
+    raise exception 'Stale double shift save accepted';
+  exception when check_violation then assert sqlerrm like 'These punches changed%'; end;
+  assert public.get_shift_time_editor(worker,day,early)->'events'=first_events;
+  assert (select count(*)=1 and bool_and(shift_id=late and work_date=day and clock_in_at=boundary and clock_out_at=finish)
+    from public.manual_time_entries where employee_id=worker);
+  assert (select count(*)=4 and sum(case when effective_kind='clock_in' then -1 else 1 end
+    * extract(epoch from effective_at))=12*3600 from private.timekeeping_effective_event_projection
+    where employee_id=worker and not voided);
+  assert (select status='resolved' from public.timekeeping_operational_exceptions where employee_id=worker and shift_id=late);
+  assert (select count(*) from private.notification_outbox)=notices_before;
+end $double$;

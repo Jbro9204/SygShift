@@ -1,6 +1,7 @@
 import type { TimeEventKind, TimeMaintenanceEvent } from '../data/timekeeping'
 import { formatOperationalDateTime } from '../lib/time'
 import { formatUsDateKey } from './timeRules'
+import { duration } from './assignmentRepair'
 import { missingEndpoint, summarizeTimecard, type CardPunch, type previewTimecard } from './timecardPreview'
 import './TimecardTimeline.css'
 
@@ -12,8 +13,12 @@ function stamp(punch: CardPunch) {
   return labels[punch.kind] + ' · ' + formatOperationalDateTime(punch.effectiveAt, { includeTimeZoneName: true })
 }
 
-function duration(minutes: number | null) {
-  return minutes === null ? 'Check sequence' : Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm'
+export function PunchButton({ event, busy, onCorrect }: {
+  event: TimeMaintenanceEvent; busy: boolean; onCorrect: (event: TimeMaintenanceEvent) => void
+}) {
+  return <button disabled={busy} type="button" className="secondary-button secondary-button--small" onClick={() => onCorrect(event)}>
+    {stamp(event)}{event.latestAction === 'automatic_clock_out' ? ' · Automatic' : ''}
+  </button>
 }
 
 export function TimecardTimeline({ groups, busy, onCorrect, onFill }: {
@@ -37,11 +42,7 @@ export function TimecardTimeline({ groups, busy, onCorrect, onFill }: {
           </span>
         </div>
         <div className="timecard-timeline__actions">
-          {group.map((event) => (
-            <button key={event.id} disabled={busy} type="button" className="secondary-button secondary-button--small" onClick={() => onCorrect(event)}>
-              {stamp(event)}{event.latestAction === 'automatic_clock_out' ? ' · Automatic' : ''}
-            </button>
-          ))}
+          {group.map(event => <PunchButton key={event.id} event={event} busy={busy} onCorrect={onCorrect} />)}
           {missing ? <button type="button" className="secondary-button secondary-button--small" disabled={busy} onClick={() => onFill(first, missing)}>
             Add missing {labels[missing].toLowerCase()}
           </button> : null}

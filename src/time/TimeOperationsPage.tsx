@@ -947,7 +947,9 @@ function ExceptionReviewDialog({ canCorrect, canResolve, exception, onClose, onS
         </div>
         <p>If you already corrected the time, verify the saved punches. Do not add another clock-in or a manual pair to clear this alert.</p>
         {canCorrect ? <div className="time-workflow-form__actions">
-          <TimeButton onClick={() => setFocus({ ...period, employeeId: exception.employeeId, shiftId: exception.shiftId, requestId: Date.now() })}>Check or correct punches</TimeButton>
+          <TimeButton onClick={() => setFocus({ ...period, employeeId: exception.employeeId, shiftId: exception.shiftId,
+            locationName: exception.location, scheduledStartsAt: exception.scheduledStartAt,
+            scheduledEndsAt: exception.scheduledEndAt, requestId: Date.now() })}>Check or correct punches</TimeButton>
           <Link className="time-button time-button--secondary" to={reviewPath('/time/review', period, exception.employeeId)}>Check payroll blockers</Link>
         </div> : null}
         {canResolve ? <>

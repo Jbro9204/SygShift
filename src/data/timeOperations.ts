@@ -281,6 +281,55 @@ export async function getTimekeepingOperationsWorkspace(fromDate: string, throug
   return rpc('get_timekeeping_operations_workspace', { target_from_date: fromDate, target_through_date: throughDate }, workspaceSchema)
 }
 
+// The shift editor resolves equivalent revisions, parallel positions and payroll
+// locks on the server. Never use a display shift as the assigned slot by default.
+const shiftRepairSchema = z.object({
+  employeeId: z.string().uuid(),
+  operationalDate: z.string(),
+  shiftId: z.string().uuid(),
+  assignedShiftId: z.string().uuid().nullable(),
+  startsAt: z.iso.datetime({ offset: true }),
+  endsAt: z.iso.datetime({ offset: true }),
+  timeZone: z.string(),
+  version: z.string().min(1),
+  blocked: z.string().nullable(),
+  events: z.array(z.object({
+    id: z.string().uuid(),
+    shiftId: z.string().uuid().nullable(),
+    displayShiftId: z.string().uuid().nullable(),
+    kind: z.enum(['clock_in', 'clock_out', 'break_start', 'break_end']),
+    effectiveAt: z.iso.datetime({ offset: true }),
+    voided: z.boolean(),
+  })),
+})
+
+export type ShiftRepair = z.infer<typeof shiftRepairSchema>
+export type MissingPunch = { kind: 'clock_in' | 'clock_out'; effectiveAt: string }
+
+function shiftTarget({ employeeId, operationalDate, shiftId }: Pick<ShiftRepair, 'employeeId' | 'operationalDate' | 'shiftId'>) {
+  return { target_employee_id: employeeId, target_operational_date: operationalDate, target_shift_id: shiftId }
+}
+
+export function getShiftRepair(employeeId: string, operationalDate: string, shiftId: string) {
+  return rpc('get_shift_time_editor', shiftTarget({ employeeId, operationalDate, shiftId }), shiftRepairSchema)
+}
+
+export function saveMissingPunches(input: {
+  shift: ShiftRepair; punches: MissingPunch[]; reason: string; confirmed: boolean
+}) {
+  const { shift, punches, reason, confirmed } = input
+  if (!confirmed || shift.blocked || shift.shiftId !== shift.assignedShiftId) {
+    throw new Error('Verify the assignment and confirm the missing time before saving.')
+  }
+  return rpc('save_shift_time_edits', {
+    ...shiftTarget(shift),
+    target_version: shift.version,
+    target_edits: punches.map(({ kind, effectiveAt }) => ({ kind, effectiveAt, voided: false })),
+    target_reason: reason,
+    target_confirmed: confirmed,
+  }, z.object({ saved: z.literal(true), changed: z.literal(punches.length) }))
+}
+
 export async function getMissingTimeRequestWorkspace(fromDate: string, throughDate: string, scope: 'team' | 'training' | 'self' = 'team'): Promise<MissingTimeRequestWorkspace> {
   if (scope === 'training') return rpc('get_training_missing_time_request_workspace', {
     target_from_date: fromDate, target_through_date: throughDate,

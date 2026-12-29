@@ -356,6 +356,7 @@ function ScopedExceptions({ training }: { training: boolean }) {
       employeeId: row.employeeId,
       fromDate: row.operationalDate,
       shiftId: row.shiftId,
+      locationName: rowLocation(row),
       requestId: Date.now(),
       throughDate: row.operationalDate,
       ...reviewPunchEvidence(row),
