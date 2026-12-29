@@ -40,10 +40,10 @@ try {
     if (scenario === 'guard-review') {
       await page.getByText('Patrol schedule changes need review', { exact: true }).waitFor()
       await page.getByText('Retained completed property', { exact: true }).waitFor()
-      await page.getByRole('button', { name: 'Record extra hit', exact: true }).click()
-      await page.getByText(/The schedule changed. Operations must review this patrol connection/).waitFor()
-      assert.equal(await page.getByRole('dialog').count(), 0)
-      await page.getByRole('button', { name: 'Complete hit', exact: true }).click()
+      // A schedule hold blocks entry to both new visits and existing drafts.
+      await page.getByText(/Operations must confirm these changed connections before new hits are recorded/).waitFor()
+      await page.getByText('Property awaiting review', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('button', { name: /^(Record extra hit|Complete hit|Record observation|Review draft|Record repeat visit)$/ }).count(), 0)
       assert.equal(await page.getByRole('dialog').count(), 0)
       assert.equal(await page.getByText('Retained completed property', { exact: true }).count(), 1)
       assert.equal(await page.getByRole('button', { name: 'Review connection', exact: true }).count(), 0)
