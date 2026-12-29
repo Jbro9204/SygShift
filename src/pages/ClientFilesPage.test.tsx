@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ClientFilesPage } from './ClientFilesPage'
 
 const authData = vi.hoisted(() => ({ getSessionContext: vi.fn() }))
-const clientData = vi.hoisted(() => ({ getClientFile: vi.fn(), getClientsWorkspace: vi.fn() }))
+const clientData = vi.hoisted(() => ({ getClientFile: vi.fn(), getClientsWorkspace: vi.fn(), upload: vi.fn() }))
 const communicationsData = vi.hoisted(() => ({ render: vi.fn() }))
 
 vi.mock('../data/auth', () => ({ getSessionContext: authData.getSessionContext }))
@@ -32,7 +32,7 @@ vi.mock('../data/clients', () => ({
   saveClientContact: vi.fn(),
   saveClientServiceRecord: vi.fn(),
   updateClientSiteLocation: vi.fn(),
-  uploadClientDocument: vi.fn(),
+  uploadClientDocument: clientData.upload,
 }))
 
 function workspace(displayName: string) {
@@ -150,6 +150,51 @@ describe('Client Directory search', () => {
     clientData.getClientFile.mockReset()
     clientData.getClientsWorkspace.mockReset()
     communicationsData.render.mockReset()
+  })
+
+  it('keeps one client upload request on double tap and interruption but separates changed details', async ({ onTestFinished }) => {
+    const dialog = HTMLDialogElement.prototype
+    if (!dialog.showModal) {
+      dialog.showModal = function () { this.open = true }
+      dialog.close = function () { this.open = false }
+      onTestFinished(() => {
+        Reflect.deleteProperty(dialog, 'showModal')
+        Reflect.deleteProperty(dialog, 'close')
+      })
+    }
+    const user = userEvent.setup()
+    const data = clientFile()
+    data.actor.canManageDocuments = true
+    clientData.getClientFile.mockResolvedValue(data)
+    clientData.getClientsWorkspace.mockResolvedValue(workspace('T.Client'))
+    let interrupt!: () => void
+    clientData.upload.mockReset().mockRejectedValue(new Error('Check Client Files'))
+      .mockImplementationOnce(() => new Promise((_, reject) => { interrupt = () => reject(new Error('Upload interrupted')) }))
+    renderPage(['/clients/' + data.client.id])
+    await user.click(await screen.findByText('Documents (0)'))
+    await user.click(await screen.findByRole('button', { name: 'Upload document' }))
+    const title = screen.getByLabelText('Title')
+    const form = title.closest('form')!
+    await user.upload(form.querySelector<HTMLInputElement>('input[type=file]')!, new File(['fixture'], 'test.pdf', { type: 'application/pdf' }))
+    await user.type(title, 'Test file')
+    act(() => { fireEvent.submit(form); fireEvent.submit(form) })
+    await waitFor(() => expect(clientData.upload).toHaveBeenCalledTimes(1))
+    interrupt()
+    await screen.findByText('Upload interrupted')
+    // jsdom flags the synthetic FileList as missing even after user.upload.
+    // Verify the selected file and retry button, then dispatch the same submit event.
+    expect(form.querySelector<HTMLInputElement>('input[type=file]')!.files?.[0]?.name).toBe('test.pdf')
+    expect(screen.getByRole('button', { name: 'Upload securely' })).toBeEnabled()
+    fireEvent.submit(form)
+    await screen.findByText('Check Client Files')
+    expect(clientData.upload.mock.calls[1][0]).toBe(clientData.upload.mock.calls[0][0])
+    await user.type(title, ' changed')
+    expect(screen.getByRole('button', { name: 'Upload securely' })).toBeEnabled()
+    fireEvent.submit(form)
+    await waitFor(() => expect(clientData.upload).toHaveBeenCalledTimes(3))
+    expect(clientData.upload.mock.calls[2][0].idempotencyKey).not.toBe(clientData.upload.mock.calls[0][0].idempotencyKey)
+    expect(clientData.upload.mock.calls[2][0].portalState).toBe('internal_only')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
   })
 
   it('keeps one focused search input mounted while delayed results update', async () => {

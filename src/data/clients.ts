@@ -155,17 +155,35 @@ export function isClientIdentityVerificationRequired(error: unknown): boolean { 
 
 export async function uploadClientDocument(input: { clientId: string; file: File; idempotencyKey: string; category: ClientDocument['category']; title: string; description: string; accessClassification: ClientDocument['accessClassification']; portalState: ClientDocument['portalState']; effectiveOn: string | null; expiresOn: string | null }, onProgress: (percent: number) => void): Promise<void> {
   const mime = documentMimeType(input.file); const headers = await apiHeaders(mime)
-  headers.set('x-sygshift-client-document-metadata', encodeMetadata({ ...input, file: undefined, declaredMimeType: mime, originalFilename: input.file.name }))
+  headers.set('x-sygshift-client-document-metadata', encodeMetadata({ ...input, receiptVersion: 2, file: undefined, declaredMimeType: mime, originalFilename: input.file.name }))
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest(); request.open('PUT', `/api/v1/clients/${encodeURIComponent(input.clientId)}/documents`)
     headers.forEach((value, key) => request.setRequestHeader(key, value))
-    request.upload.addEventListener('progress', (event) => { if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100)) })
+    request.timeout = 120_000
+    const uncertain = () => reject(new ClientDocumentApiError(
+      'The upload could not be confirmed. Check Client Files or retry this same selection without changing the details.',
+      'client_document_unconfirmed',
+    ))
+    request.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress(Math.min(99, Math.round(event.loaded / event.total * 100)))
+    })
     request.addEventListener('load', () => {
-      let payload: { detail?: string; error?: string } | null = null; try { payload = JSON.parse(request.responseText) } catch { /* response handled below */ }
-      if (request.status >= 200 && request.status < 300) { onProgress(100); resolve(); return }
+      let payload: { detail?: string; error?: string; state?: string; clientId?: string; documentId?: string; uploadRequestId?: string } | null = null
+      try { payload = JSON.parse(request.responseText) } catch { /* response handled below */ }
+      if (request.status >= 200 && request.status < 300) {
+        if (payload?.state === 'stored' && payload.clientId === input.clientId
+          && payload.uploadRequestId === input.idempotencyKey && z.uuid().safeParse(payload.documentId).success) {
+          onProgress(100)
+          resolve()
+        } else uncertain()
+        return
+      }
+      if (!request.status || request.status >= 500) { uncertain(); return }
       reject(new ClientDocumentApiError(payload?.detail || 'The client document could not be uploaded.', payload?.error ?? null))
     })
-    request.addEventListener('error', () => reject(new Error('The upload connection was interrupted. You can retry safely.')))
+    request.addEventListener('error', uncertain)
+    request.addEventListener('abort', uncertain)
+    request.addEventListener('timeout', uncertain)
     request.send(input.file)
   })
 }

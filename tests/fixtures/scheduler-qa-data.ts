@@ -213,9 +213,18 @@ function lookup(name: string, args: Record<string,any> = {}) {
   }
 }
 const channel = {on:()=>channel,subscribe:()=>channel}
+// Only the isolated client upload page supplies an XHR session and a client read.
+const uploadPage = location.pathname === '/tests/fixtures/client-upload.html'
 export const getSupabaseClient = () => ({
+  ...(uploadPage ? { auth: { getSession: async () => ({ data: { session: { access_token: 'synthetic-upload' } }, error: null }) } } : {}),
   rpc: (name:string, args:Record<string,any>) => {
     const call = Promise.resolve().then(()=>{
+      if (uploadPage && name === 'get_client_file') {
+        const file = Reflect.get(window, 'uploadFixtureFile')
+        if (!file || args.target_client_id !== file.client.id) throw new Error('Unexpected client file')
+        history.push(name)
+        return { data: structuredClone(file), error: null, status: 200 }
+      }
       if (name === 'publish_employee_schedule_slice_v2' && sessionStorage.getItem('publication-timeout')) {
         history.push(name)
         return {data:null,error:{code:'57014',message:'canceling statement due to statement timeout'},status:500}

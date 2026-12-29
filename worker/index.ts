@@ -319,7 +319,7 @@ interface LicensingSubmissionDocumentUploadMetadata {
   submissionId: string
 }
 
-interface LicensingDocumentUploadOperation {
+interface PrivateDocumentUploadOperation {
   bucket: string
   documentId: string
   objectKey: string
@@ -345,14 +345,8 @@ interface ClientDocumentUploadMetadata {
   idempotencyKey: string
   originalFilename: string
   portalState: 'internal_only' | 'eligible_to_share' | 'awaiting_approval' | 'published_to_client' | 'withdrawn'
+  receiptVersion?: 2
   title: string
-}
-
-interface ClientDocumentUploadOperation {
-  bucket: string
-  documentId: string
-  objectKey: string
-  state: 'pending' | 'stored' | 'failed'
 }
 
 interface ClientDocumentAccessObject {
@@ -3381,34 +3375,84 @@ function parseLicensingSubmissionDocumentMetadata(request: Request): LicensingSu
   }
 }
 
-async function storeLicensingDocument(
-  config: { serviceRoleKey: string, url: string },
-  operation: LicensingDocumentUploadOperation,
+async function finishPrivateDocumentUpload(
+  config: { serviceRoleKey: string; url: string },
+  requestId: string,
+  actorId: string,
+  target: { submissionId: string } | { credentialId: string } | ClientDocumentUploadMetadata,
+  prepare: () => Promise<PrivateDocumentUploadOperation>,
   bytes: Uint8Array,
-  mimeType: string,
+  file: ReturnType<typeof validateHrDocumentFile>,
   checksum: string,
-): Promise<void> {
-  const uploadBody = bytes.buffer instanceof ArrayBuffer
-    ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-    : new Uint8Array(bytes).buffer
-  const uploaded = await fetch(privateStorageObjectUrl(config, operation.bucket, operation.objectKey), {
-    body: uploadBody,
-    headers: {
-      apikey: config.serviceRoleKey,
-      authorization: `Bearer ${config.serviceRoleKey}`,
-      'content-type': mimeType,
-      'x-upsert': 'false',
-    },
-    method: 'POST',
+): Promise<Response> {
+  const client = 'clientId' in target
+  const unconfirmed = () => new ApiError(client ? 'client_document_storage_failed' : 'licensing_document_upload_unconfirmed', 502,
+    'The upload could not be confirmed. Check the document list before retrying the same file.')
+  // Client and credential prepare select before inserting the unique request
+  // ID. A concurrent insert can win that race. Recheck once with identical
+  // inputs; a persistent conflict (different licensing metadata) stays closed.
+  const operation = await prepare().catch((error: unknown) => {
+    if (error instanceof SupabaseRequestError && error.code === '23505') return prepare()
+    throw error
   })
-  if (uploaded.ok) return
-
-  const existing = await fetchPrivateStorageObject(config, operation.bucket, operation.objectKey)
-  if (!existing.ok) throw new Error(`Protected credential storage rejected the upload (${uploaded.status}).`)
-  const existingBytes = new Uint8Array(await existing.arrayBuffer())
-  if (existingBytes.byteLength !== bytes.byteLength || await sha256BytesHex(existingBytes) !== checksum) {
-    throw new Error('The upload request is already associated with different content.')
+  if (operation?.state === 'failed') {
+    if (client) throw new ApiError('client_document_upload_unavailable', 409, 'This upload request cannot be retried.')
+    throw new ApiError('licensing_document_upload_unavailable', 409, 'This licensing document upload cannot be retried.')
   }
+  const bucket = client ? 'client-documents' : 'credential-documents'
+  if (!operation || !validUuid(operation.documentId) || operation.bucket !== bucket
+    || typeof operation.objectKey !== 'string' || !['pending', 'stored'].includes(operation.state)) throw unconfirmed()
+
+  // Validate the exact path layout issued by each prepare RPC before any
+  // storage request, including a replay of an already stored document.
+  const owner = operation.objectKey.split('/')[0]
+  const folder = client ? target.clientId.toLowerCase() : 'submissionId' in target
+    ? actorId + '/submissions/' + target.submissionId.toLowerCase()
+    : owner + '/' + target.credentialId.toLowerCase()
+  if (!validUuid(owner) || operation.objectKey !== folder + '/' + operation.documentId + '.' + file.extension) throw unconfirmed()
+
+  const verify = () => verifyPrivateStorageObjectChecksum(
+    config, operation.bucket, operation.objectKey, bytes.byteLength, checksum,
+  ).catch(() => { throw unconfirmed() })
+  const timeField = client ? 'storedAt' : 'uploadedAt'
+  const stored = (timestamp?: string) => {
+    const result = { documentId: operation.documentId, state: 'stored' }
+    return json(client && target.receiptVersion === 2
+      ? { ...result, uploadRequestId: target.idempotencyKey, clientId: target.clientId }
+      : { ...result, requestId, [timeField]: timestamp }, timestamp ? 201 : 200)
+  }
+  if (operation.state === 'stored') {
+    await verify()
+    return stored()
+  }
+
+  // A non-overwriting POST may have succeeded before the reply was lost, or
+  // another request with the same key may already own this exact object.
+  await storePrivateStorageObject(config, operation.bucket, operation.objectKey, bytes, file.detectedMimeType)
+    .catch(() => undefined)
+  await verify()
+
+  // Never delete or fail the shared object on a timeout: another request
+  // may have committed it. A client duplicate can also get "pending document
+  // not found" after the winner commits. Recheck access and the same key.
+  const receipt = await callRpc<Record<string, unknown>>(
+    config, client ? 'service_complete_client_document_upload' : 'service_complete_licensing_document_upload',
+    { target_actor_id: actorId, target_document_id: operation.documentId, target_request_id: requestId },
+    config.serviceRoleKey,
+  ).catch((error: unknown) => {
+    if (error instanceof SupabaseRequestError && [401, 403].includes(error.status)) throw unconfirmed()
+    return null
+  })
+  const timestamp = receipt?.[timeField]
+  if (receipt?.documentId === operation.documentId && receipt.state === 'stored'
+    && typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp))) {
+    return stored(timestamp)
+  }
+  const current = await prepare().catch(() => { throw unconfirmed() })
+  if (current?.state !== 'stored' || current.documentId !== operation.documentId
+    || current.objectKey !== operation.objectKey || current.bucket !== operation.bucket) throw unconfirmed()
+  await verify()
+  return stored()
 }
 
 async function handleLicensingDocumentUpload(
@@ -3441,7 +3485,7 @@ async function handleLicensingDocumentUpload(
   }
   const checksum = await sha256BytesHex(bytes)
   const serviceConfig = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
-  const operation = await callRpc<LicensingDocumentUploadOperation>(
+  const prepare = () => callRpc<PrivateDocumentUploadOperation>(
     serviceConfig,
     'service_prepare_licensing_document_upload',
     {
@@ -3458,41 +3502,7 @@ async function handleLicensingDocumentUpload(
     },
     session.config.serviceRoleKey,
   )
-
-  if (operation.state === 'stored') {
-    return json({ documentId: operation.documentId, requestId, state: 'stored' })
-  }
-  if (operation.state !== 'pending') {
-    throw new ApiError('licensing_document_upload_unavailable', 409, 'This licensing document upload cannot be retried.')
-  }
-
-  try {
-    await storeLicensingDocument(serviceConfig, operation, bytes, validated.detectedMimeType, checksum)
-    const completed = await callRpc<Record<string, unknown>>(
-      serviceConfig,
-      'service_complete_licensing_document_upload',
-      {
-        target_actor_id: session.context.employee_id,
-        target_document_id: operation.documentId,
-        target_request_id: requestId,
-      },
-      session.config.serviceRoleKey,
-    )
-    return json({ ...completed, requestId }, 201)
-  } catch (error) {
-    await deletePrivateStorageObject(serviceConfig, operation.bucket, operation.objectKey).catch(() => undefined)
-    await callRpc(
-      serviceConfig,
-      'service_fail_licensing_document_upload',
-      {
-        target_actor_id: session.context.employee_id,
-        target_document_id: operation.documentId,
-        target_failure_detail: error instanceof Error ? error.message.slice(0, 1000) : 'Protected upload failed.',
-      },
-      session.config.serviceRoleKey,
-    ).catch(() => undefined)
-    throw new ApiError('licensing_document_storage_failed', 502, 'The licensing document could not be stored. No incomplete document was released.')
-  }
+  return finishPrivateDocumentUpload(serviceConfig, requestId, session.context.employee_id, { credentialId }, prepare, bytes, validated, checksum)
 }
 
 async function handleLicensingSubmissionDocumentUpload(
@@ -3523,7 +3533,7 @@ async function handleLicensingSubmissionDocumentUpload(
   }
   const checksum = await sha256BytesHex(bytes)
   const serviceConfig = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
-  const operation = await callRpc<LicensingDocumentUploadOperation>(
+  const prepare = () => callRpc<PrivateDocumentUploadOperation>(
     serviceConfig,
     'service_prepare_licensing_submission_document_upload',
     {
@@ -3538,39 +3548,7 @@ async function handleLicensingSubmissionDocumentUpload(
     },
     session.config.serviceRoleKey,
   )
-
-  if (operation.state === 'stored') return json({ documentId: operation.documentId, requestId, state: 'stored' })
-  if (operation.state !== 'pending') {
-    throw new ApiError('licensing_document_upload_unavailable', 409, 'This licensing document upload cannot be retried.')
-  }
-
-  try {
-    await storeLicensingDocument(serviceConfig, operation, bytes, validated.detectedMimeType, checksum)
-    const completed = await callRpc<Record<string, unknown>>(
-      serviceConfig,
-      'service_complete_licensing_document_upload',
-      {
-        target_actor_id: session.context.employee_id,
-        target_document_id: operation.documentId,
-        target_request_id: requestId,
-      },
-      session.config.serviceRoleKey,
-    )
-    return json({ ...completed, requestId }, 201)
-  } catch (error) {
-    await deletePrivateStorageObject(serviceConfig, operation.bucket, operation.objectKey).catch(() => undefined)
-    await callRpc(
-      serviceConfig,
-      'service_fail_licensing_document_upload',
-      {
-        target_actor_id: session.context.employee_id,
-        target_document_id: operation.documentId,
-        target_failure_detail: error instanceof Error ? error.message.slice(0, 1000) : 'Protected upload failed.',
-      },
-      session.config.serviceRoleKey,
-    ).catch(() => undefined)
-    throw new ApiError('licensing_document_storage_failed', 502, 'The licensing document could not be stored. No incomplete document was released.')
-  }
+  return finishPrivateDocumentUpload(serviceConfig, requestId, session.context.employee_id, { submissionId }, prepare, bytes, validated, checksum)
 }
 
 async function handleLicensingSubmissionDocumentRemoval(
@@ -3741,6 +3719,9 @@ function parseClientDocumentMetadata(request: Request): ClientDocumentUploadMeta
   const clientId = requiredText(data.clientId, 'Client', 36)
   const idempotencyKey = requiredText(data.idempotencyKey, 'Upload request ID', 36)
   if (!validUuid(clientId) || !validUuid(idempotencyKey)) throw new ApiError('invalid_client_document_metadata', 422, 'Client or upload request identifiers are invalid.')
+  if (data.receiptVersion !== undefined && data.receiptVersion !== 2) {
+    throw new ApiError('invalid_client_document_metadata', 422, 'The upload receipt version is not supported.')
+  }
   const category = requiredText(data.category, 'Category', 40)
   if (!['proposal', 'contract', 'amendment', 'pricing', 'post_order', 'insurance', 'correspondence', 'report', 'photo', 'video', 'other'].includes(category)) throw new ApiError('invalid_client_document_metadata', 422, 'Choose a valid client document category.')
   const accessClassification = requiredText(data.accessClassification, 'Access classification', 30)
@@ -3763,8 +3744,28 @@ function parseClientDocumentMetadata(request: Request): ClientDocumentUploadMeta
     idempotencyKey,
     originalFilename: requiredText(data.originalFilename, 'File name', 255),
     portalState: portalState as ClientDocumentUploadMetadata['portalState'],
+    receiptVersion: data.receiptVersion,
     title: requiredText(data.title, 'Title', 200),
   }
+}
+
+async function clientDocumentUploadKey(
+  metadata: ClientDocumentUploadMetadata,
+  actorId: string,
+  file: ReturnType<typeof validateHrDocumentFile>,
+  size: number,
+  checksum: string,
+): Promise<string> {
+  // The client prepare RPC looks up retries by UUID alone. Keep in-flight
+  // legacy keys, but bind v2 to the normalized SQL inputs, excluding the
+  // refreshable MFA proof. Browser keys cannot use the UUIDv8 namespace.
+  if (metadata.receiptVersion !== 2) return metadata.idempotencyKey
+  const hex = await sha256Hex(JSON.stringify([
+    'client-document-v2', metadata.idempotencyKey.toLowerCase(), actorId.toLowerCase(), metadata.clientId.toLowerCase(),
+    metadata.category, metadata.title, metadata.description || null, metadata.accessClassification, metadata.portalState,
+    metadata.effectiveOn, metadata.expiresOn, file.sanitizedFilename, file.detectedMimeType, file.extension, size, checksum,
+  ]))
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 async function handleClientDocumentUpload(request: Request, environment: Environment, requestId: string, clientId: string): Promise<Response> {
@@ -3784,7 +3785,8 @@ async function handleClientDocumentUpload(request: Request, environment: Environ
   if (!allowed.includes(validated.detectedMimeType)) throw new ApiError('client_document_type_not_allowed', 400, 'Upload a PDF, PNG, JPEG, WebP, text, Word, or Excel document.')
   const checksum = await sha256BytesHex(bytes)
   const serviceConfig = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
-  const operation = await callRpc<ClientDocumentUploadOperation>(serviceConfig, 'service_prepare_client_document_upload', {
+  const uploadKey = await clientDocumentUploadKey(metadata, session.context.employee_id, validated, bytes.byteLength, checksum)
+  const prepare = () => callRpc<PrivateDocumentUploadOperation>(serviceConfig, 'service_prepare_client_document_upload', {
     target_access_classification: metadata.accessClassification,
     target_actor_id: session.context.employee_id,
     target_byte_size: bytes.byteLength,
@@ -3801,19 +3803,9 @@ async function handleClientDocumentUpload(request: Request, environment: Environ
     target_portal_state: metadata.portalState,
     target_sha256_checksum: checksum,
     target_title: metadata.title,
-    target_upload_request_id: metadata.idempotencyKey,
+    target_upload_request_id: uploadKey,
   }, session.config.serviceRoleKey)
-  if (operation.state === 'stored') return json({ documentId: operation.documentId, requestId, state: 'stored' })
-  if (operation.state !== 'pending') throw new ApiError('client_document_upload_unavailable', 409, 'This upload request cannot be retried.')
-  try {
-    await storeLicensingDocument(serviceConfig, operation, bytes, validated.detectedMimeType, checksum)
-    const completed = await callRpc<Record<string, unknown>>(serviceConfig, 'service_complete_client_document_upload', { target_actor_id: session.context.employee_id, target_document_id: operation.documentId, target_request_id: requestId }, session.config.serviceRoleKey)
-    return json({ ...completed, requestId }, 201)
-  } catch (error) {
-    await deletePrivateStorageObject(serviceConfig, operation.bucket, operation.objectKey).catch(() => undefined)
-    await callRpc(serviceConfig, 'service_fail_client_document_upload', { target_actor_id: session.context.employee_id, target_document_id: operation.documentId, target_failure_detail: error instanceof Error ? error.message.slice(0, 1000) : 'Protected upload failed.' }, session.config.serviceRoleKey).catch(() => undefined)
-    throw new ApiError('client_document_storage_failed', 502, 'The client document could not be stored. No incomplete document was released.')
-  }
+  return finishPrivateDocumentUpload(serviceConfig, requestId, session.context.employee_id, metadata, prepare, bytes, validated, checksum)
 }
 
 async function handleClientDocumentAccess(request: Request, environment: Environment, requestId: string, documentId: string): Promise<Response> {
