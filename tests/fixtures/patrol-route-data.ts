@@ -1,6 +1,8 @@
 import type { FloatingChange, FloatingPatrolPostScope, FloatingPatrolScope, FloatingPatrolTarget, PatrolRouteInput, PatrolWorkspace } from '../../src/data/patrol'
 
 export const isSupabaseConfigured = true
+export class PatrolWindowError extends Error {}
+
 export class PatrolRouteSaveError extends Error {
   constructor(message: string, readonly kind: 'conflict' | 'rejected' | 'uncertain') { super(message) }
 }

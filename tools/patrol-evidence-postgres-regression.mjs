@@ -39,7 +39,7 @@ const between = (start, end, source = original) => {
 }
 const migration = read('migrations/20261228193000_patrol_checkpoint_evidence_recovery.sql')
 const facts = read('migrations/20261228201028_patrol_checkpoint_fact_guards.sql')
-const windowProposal = read('proposals/20261229160000_patrol_required_window.sql')
+const windowProposal = read('migrations/20261229160000_patrol_required_window.sql')
 assert.match(windowProposal, /^begin;[\s\S]*\bcommit;\s*$/iu)
 assert.match(facts, /^begin;[\s\S]*\bcommit;\s*$/iu)
 assert.match(migration, /^begin;[\s\S]*\bcommit;\s*$/iu)
