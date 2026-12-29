@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getFloatingPatrolPostScope, getFloatingPatrolScope, getPatrolWorkspace, PatrolRouteSaveError, reconcilePatrolScheduleConnection, saveFloatingPatrolPostScope, saveFloatingPatrolScope, savePatrolRoute, type PatrolRouteInput } from './patrol'
+import { getFloatingPatrolPostScope, getFloatingPatrolScope, getPatrolWorkspace, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, saveFloatingPatrolPostScope, saveFloatingPatrolScope, savePatrolHit, savePatrolRoute, type PatrolRouteInput } from './patrol'
 
 const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }))
 vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({ rpc }) }))
@@ -27,11 +27,42 @@ describe('patrol route data contracts', () => {
     expect(await getPatrolWorkspace()).toMatchObject({ operationalPosts: [post], locations: [] })
   })
 
+  it('preserves the server clock and original draft observations without inventing missing instants', async () => {
+    const employeeId = crypto.randomUUID()
+    const serverTimestamp = '2026-09-07T04:00:00.000Z'
+    const clientRecordedAt = '2026-09-07T03:59:00.000Z'
+    const hit = { id: crypto.randomUUID(), stopId: crypto.randomUUID(), obligationId: crypto.randomUUID(), classification: 'required',
+      status: 'draft', outcome: 'secure', locationLabel: 'Sample stop', note: null, extraReason: null, locationStatus: 'not_configured',
+      submittedAt: null, evidence: [] }
+    rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_patrol_makeup_work' ? [] : {
+      serverTimestamp, actor: { employeeId, canExportReports: false, canManageAssignments: false, canManageExceptions: false,
+        canManageRoutes: false, canViewEvidence: false, canViewOperations: false },
+      assignments: [{ id: crypto.randomUUID(), employeeId, employeeName: 'Sample', routeId: crypto.randomUUID(), routeName: 'Route',
+        routeVersionId: crypto.randomUUID(), shiftId: crypto.randomUUID(), requiresArmed: false, serviceDate: '09/06/2026',
+        startsAt: clientRecordedAt, endsAt: serverTimestamp, status: 'active', timeZone: 'America/Denver', obligations: [],
+        hits: [{ ...hit, clientRecordedAt }, { ...hit, id: crypto.randomUUID(), clientRecordedAt: null }, { ...hit, id: crypto.randomUUID() }] }],
+      locations: [], makeupQueue: [], routes: [], scheduleCandidates: [],
+    } }))
+    const parsed = await getPatrolWorkspace()
+    expect(parsed.serverTimestamp).toBe(serverTimestamp)
+    expect(parsed.assignments[0].hits.map(item => item.clientRecordedAt)).toEqual([clientRecordedAt, null, undefined])
+  })
+
   it('passes the exact request identity and expected version to the backend', async () => {
     const route = { ...input(), id: crypto.randomUUID(), expectedVersionId: crypto.randomUUID() }
     rpc.mockResolvedValue({ error: null, data: route.id })
     await expect(savePatrolRoute(route)).resolves.toBe(route.id)
     expect(rpc).toHaveBeenCalledWith('save_patrol_route', { target_route: route })
+  })
+
+  it.each(['The required checkpoint is not open yet.', 'This checkpoint needs an original observation at or after the window opens. Keep the draft and contact Dispatch.'])('distinguishes a confirmed window rejection from lost responses: %s', async message => {
+    const hit = { assignmentId: crypto.randomUUID(), classification: 'required', idempotencyKey: crypto.randomUUID(),
+      locationStatus: 'not_configured', note: 'Sample note from the checkpoint.', outcome: 'secure', stopId: crypto.randomUUID(), submit: true } as const
+    rpc.mockResolvedValue({ error: { message, code: '22023' }, data: null })
+    await expect(savePatrolHit(hit)).rejects.toBeInstanceOf(PatrolWindowError)
+    await expect(savePatrolHit({ ...hit, classification: 'makeup' })).rejects.not.toBeInstanceOf(PatrolWindowError)
+    rpc.mockResolvedValue({ error: { message }, data: null })
+    await expect(savePatrolHit(hit)).rejects.not.toBeInstanceOf(PatrolWindowError)
   })
 
   it('requests automatic allocation only on create and reuses the exact request key', async () => {

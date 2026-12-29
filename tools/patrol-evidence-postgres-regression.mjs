@@ -29,6 +29,8 @@ const read = file => readFileSync('supabase/' + file, 'utf8').replaceAll('\r\n',
 const original = read('migrations/20260902110000_enterprise_patrol_operations.sql')
 const vacancy = read('migrations/20260928021235_vacancy_patrol_service_recovery.sql')
 const continuity = read('migrations/20261118134218_activate_patrol_schedule_continuity.sql')
+const routes = read('migrations/20261117182334_patrol_route_builder_integrity.sql')
+const posts = read('migrations/20261223194850_floating_patrol_operational_posts.sql')
 const between = (start, end, source = original) => {
   const index = source.indexOf(start)
   const stop = source.indexOf(end, index)
@@ -37,6 +39,8 @@ const between = (start, end, source = original) => {
 }
 const migration = read('migrations/20261228193000_patrol_checkpoint_evidence_recovery.sql')
 const facts = read('migrations/20261228201028_patrol_checkpoint_fact_guards.sql')
+const windowProposal = read('proposals/20261229160000_patrol_required_window.sql')
+assert.match(windowProposal, /^begin;[\s\S]*\bcommit;\s*$/iu)
 assert.match(facts, /^begin;[\s\S]*\bcommit;\s*$/iu)
 assert.match(migration, /^begin;[\s\S]*\bcommit;\s*$/iu)
 const rehearsal = [
@@ -53,7 +57,17 @@ const rehearsal = [
   read('tests/patrol_evidence_before.sql'),
   migration.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, ''),
   facts.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, ''),
+  between('create or replace function private.reconcile_patrol_obligations()', 'create or replace function public.save_patrol_route('),
+  between('do $patch_patrol_workspace$', 'create or replace function private.get_vacancy_patrol_recovery_payload(', vacancy),
+  between('do $locations$', '$locations$;', routes) + '$locations$;',
+  'do $$ declare definition text; begin',
+  between("  definition:=pg_get_functiondef('public.get_patrol_workspace(", "  definition:=pg_get_functiondef('public.link_patrol_route_shift(", continuity),
+  'end $$;',
+  between('create or replace function public.get_patrol_workspace()', '-- Match the exact site', posts),
+  read('tests/patrol_required_window_before.sql'),
+  windowProposal.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, ''),
   read('tests/patrol_evidence_recovery.sql'), read('tests/patrol_checkpoint_facts.sql'),
+  read('tests/patrol_required_window.sql'),
   read('tests/tamara_time_zone_rehearsal.sql'), 'rollback;',
 ].join('\n')
 for (const [keyword, expected] of [['begin;',1], ['commit;',0], ['rollback;',1]]) {
@@ -66,8 +80,8 @@ try {
   startIsolatedPostgres({ data, directory, port, run, utc:true })
   started = true
   assert.equal(sql(rehearsal), '')
-  assert.equal(sql("select to_regclass('public.patrol_hit_evidence') is null"), 't')
-  console.log('Patrol evidence: valid photos, existing video, size limits, replay, rejection, ownership, stored receipts, duty checks and temporary TAMARA zone proposal passed; rolled back; no production connections.')
+  assert.equal(sql("select to_regclass('public.patrol_hit_evidence') is null and to_regprocedure('public.get_patrol_workspace()') is null"), 't')
+  console.log('Patrol evidence: valid photos, existing video, size limits, replay, rejection, ownership, stored receipts, duty checks, required window proposal and temporary TAMARA zone proposal passed; rolled back; no production connections.')
 } catch (error) {
   failure = error
   throw error

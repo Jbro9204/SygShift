@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/29/2026 - Required patrol windows (#13)
+
+Keep early observations as drafts and check original observation times before completion. [Proposal and isolated checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_REQUIRED_PATROL_WINDOW.md).
+
 ## 12/29/2026 - Elliot #107: consecutive assignments
 
 Separate assignments at the same post and repair verified missing punches in the existing versioned editor. [Scope and checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ASSIGNMENT_REPAIR.md).

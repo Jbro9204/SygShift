@@ -9,6 +9,26 @@ export function outstanding(obligation: PatrolObligation) {
   return !obligation.completedHitId && ['scheduled', 'due', 'late'].includes(obligation.status)
 }
 
+// Only compare published instants, never a viewer-local clock string or an
+// interval inferred from the number of visits. Old drafts can lack an instant;
+// null is deliberately different from a new visit (undefined).
+export function checkpointInstant(value: string | null) {
+  return value && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? Date.parse(value) : NaN
+}
+
+export function checkpointDraftReason(stop: PatrolObligation, serverTimestamp?: string, observedAt?: string | null) {
+  const opens = checkpointInstant(stop.dueStartAt)
+  const observation = observedAt === undefined ? Date.now() : checkpointInstant(observedAt)
+  if (!Number.isFinite(opens)) return 'The opening time could not be verified.'
+  if (!Number.isFinite(observation)) return 'The original observation time could not be verified.'
+  if (observedAt !== undefined && observation < opens) return 'This observation was before opening.'
+  if (stop.status !== 'due' && stop.status !== 'late') return 'The checkpoint is not open for completion.'
+  if (observation < opens || (serverTimestamp !== undefined && !(checkpointInstant(serverTimestamp) >= opens))) {
+    return 'The opening time has not been confirmed on both clocks.'
+  }
+  return ''
+}
+
 // The assigned revision, not the route builder's current version, owns all
 // stop rules. An older assignment may legitimately use a retired stop.
 export function requireCurrentStop(workspace: PatrolWorkspace, original: PatrolAssignment,
@@ -28,6 +48,7 @@ export function requireCurrentStop(workspace: PatrolWorkspace, original: PatrolA
     || stop.locationConfigured !== expectedStop.locationConfigured) {
     throw new Error('The assigned stop changed or is no longer available. Refresh My Patrol or contact Dispatch. No other stop was substituted.')
   }
+  return stop
 }
 
 export function dutyEvent(dashboard: TimekeepingDashboard, target: PatrolAssignment) {

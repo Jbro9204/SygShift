@@ -13,11 +13,12 @@ import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
   assignPatrolMakeup, formatPatrolDateTime, getPatrolReleaseReadiness, getPatrolWorkspace, linkPatrolRouteShift,
-  openPatrolEvidence, PatrolRouteSaveError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, uploadPatrolEvidence,
+  openPatrolEvidence, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, uploadPatrolEvidence,
   type PatrolAssignment, type PatrolMakeupObligation, type PatrolObligation, type PatrolRoute, type PatrolRouteInput,
   type PatrolWorkspace, type SavePatrolHitInput,
 } from '../data/patrol'
 import { isSupabaseConfigured } from '../lib/supabase'
+import { formatReviewPunch } from '../lib/time'
 import {
   findPatrolScheduleCandidate, getPatrolOperationState, patrolOperationLabels, patrolOperationTones,
   patrolScheduleCandidateValue, type PatrolOperationState,
@@ -25,7 +26,7 @@ import {
 import { VacancyPatrolRecoveryWorkspace } from '../patrol/VacancyPatrolRecoveryWorkspace'
 import { FloatingPatrolProperties } from '../patrol/FloatingPatrolProperties'
 import { isAllocatedPatrolRouteCode, patrolRouteCode } from '../patrol/routeCode'
-import { dutyEvent, evidenceFileIssue, openPatrol, outstanding, requireCurrentStop } from '../patrol/checkpointPolicy'
+import { checkpointDraftReason, checkpointInstant, dutyEvent, evidenceFileIssue, openPatrol, outstanding, requireCurrentStop } from '../patrol/checkpointPolicy'
 import { useCheckpointLocation } from '../patrol/useCheckpointLocation'
 import { getTimekeepingDashboard } from '../data/timekeeping'
 import {
@@ -99,16 +100,57 @@ function routeToInput(route: PatrolRoute): PatrolRouteInput {
   }
 }
 
-function HitDialog({ assignment, obligation, onClose }: {
+function checkpointTime(instant: string | null, zone: string) {
+  return instant && Number.isFinite(checkpointInstant(instant)) ? formatReviewPunch(instant, zone) : 'Unavailable'
+}
+
+function checkpointDraft(assignment: PatrolAssignment, obligation: PatrolObligation | PatrolMakeupObligation) {
+  const drafts = assignment.hits.filter((hit) => hit.status === 'draft'
+    && hit.stopId === obligation.stopId && hit.obligationId === obligation.id
+    && hit.classification === ('makeupAssignmentId' in obligation ? 'makeup' : 'required'))
+  if ('makeupAssignmentId' in obligation) return drafts[0]
+  // A repeat visit may be interrupted with both drafts still present. Restore
+  // that visit with its own files, even if the early draft appears first.
+  const opens = checkpointInstant(obligation.dueStartAt)
+  return drafts.find(hit => checkpointInstant(hit.clientRecordedAt ?? null) >= opens) ?? drafts[0]
+}
+
+function CheckpointActions({ assignment, obligation, serverTimestamp, open }: {
+  assignment: PatrolAssignment
+  obligation: PatrolObligation
+  serverTimestamp?: string
+  open: (repeat: boolean) => void
+}) {
+  const draft = checkpointDraft(assignment, obligation)
+  const reason = checkpointDraftReason(obligation, serverTimestamp, draft ? draft.clientRecordedAt ?? null : undefined)
+  return <>
+    <button className="primary-action primary-action--compact" onClick={() => open(false)} type="button">
+      {reason ? draft ? 'Review draft' : 'Record observation' : 'Complete hit'}
+    </button>
+    {reason && draft && !checkpointDraftReason(obligation, serverTimestamp) &&
+      <button className="secondary-button" onClick={() => open(true)} type="button">Record repeat visit</button>}
+  </>
+}
+
+function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }: {
   assignment: PatrolAssignment
   obligation: PatrolObligation | PatrolMakeupObligation | null
+  serverTimestamp?: string
+  repeat?: boolean
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
   const [stopId, setStopId] = useState(obligation?.stopId ?? assignment.obligations[0]?.stopId ?? '')
-  const existingDraft = obligation ? assignment.hits.find((hit) => hit.status === 'draft'
-    && hit.stopId === obligation.stopId && hit.obligationId === obligation.id
-    && hit.classification === ('makeupAssignmentId' in obligation ? 'makeup' : 'required')) : undefined
+  const existingDraft = obligation && !repeat ? checkpointDraft(assignment, obligation) : undefined
+  const [checkpoint, setCheckpoint] = useState(obligation && !('makeupAssignmentId' in obligation)
+    ? { stop: obligation, serverTimestamp } : null)
+  const [observedAt, setObservedAt] = useState(checkpoint && existingDraft ? existingDraft.clientRecordedAt ?? null : undefined)
+  const [serverIssue, setServerIssue] = useState('')
+  const draftReason = checkpoint ? serverIssue || checkpointDraftReason(checkpoint.stop, checkpoint.serverTimestamp, observedAt) : ''
+  const [draftSaved, setDraftSaved] = useState(false)
+  const recordObservation = () => {
+    if (checkpoint && observedAt === undefined) setObservedAt(new Date(Date.now()).toISOString())
+  }
   const verified = existingDraft?.evidence.filter((file) => file.status === 'stored') ?? []
   const [outcome, setOutcome] = useState<Outcome | ''>(existingDraft?.outcome ?? '')
   const [note, setNote] = useState(existingDraft?.note ?? '')
@@ -182,7 +224,12 @@ function HitDialog({ assignment, obligation, onClose }: {
       }
       if (!selectedObligation) throw new Error('Choose an assigned patrol stop.')
       const current = await getPatrolWorkspace()
-      requireCurrentStop(current, assignment, obligation, selectedObligation)
+      const stop = requireCurrentStop(current, assignment, obligation, selectedObligation)
+      // Recheck the exact published obligation before writing. Never upgrade a
+      // draft-only action to completion during a delayed request or reconnect.
+      const freshBlock = checkpoint && !('makeupAssignmentId' in stop)
+        && checkpointDraftReason(stop, current.serverTimestamp, observedAt ?? null)
+      if (freshBlock) setCheckpoint({ stop, serverTimestamp: current.serverTimestamp })
       if (!draftHitId && !requestId.current && location && (document.visibilityState !== 'visible'
         || dutyEvent(await getTimekeepingDashboard(), assignment) !== location.dutyId
         || Date.now() - location.timestamp > 90_000 || document.visibilityState !== 'visible')) {
@@ -193,7 +240,7 @@ function HitDialog({ assignment, obligation, onClose }: {
       requestId.current ??= crypto.randomUUID()
       observation.current ??= {
         accuracyMeters: location?.accuracy ?? null,
-        clientRecordedAt: new Date().toISOString(),
+        clientRecordedAt: checkpoint ? observedAt ?? null : new Date().toISOString(),
         latitude: location?.latitude ?? null,
         locationStatus: selectedObligation.locationConfigured ? gps.reading.status === 'declined' ? 'declined' : 'unavailable' : 'not_configured',
         longitude: location?.longitude ?? null,
@@ -237,12 +284,26 @@ function HitDialog({ assignment, obligation, onClose }: {
       }
       requireOpenVisit()
       setPendingFile('')
+      if (draftReason || freshBlock) return 'draft'
       uncertainSubmit.current = true
-      const saved = await savePatrolHit({ ...input, hitId: draftId, submit: true })
-      if (saved !== draftId) throw new Error('The checkpoint did not match. Contact Dispatch.')
+      try {
+        const saved = await savePatrolHit({ ...input, hitId: draftId, submit: true })
+        if (saved !== draftId) throw new Error('The checkpoint did not match. Contact Dispatch.')
+      } catch (error) {
+        // Only a definite window rejection can confirm draft-only storage.
+        // A lost response still needs the submitted-hit readback above.
+        if (!checkpoint || !(error instanceof PatrolWindowError)) throw error
+        uncertainSubmit.current = false
+        setServerIssue(error.message)
+        return 'draft'
+      }
     },
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
+      if (result === 'draft') {
+        setDraftSaved(true)
+        return
+      }
       if (form.current?.isConnected) onClose()
     },
     onSettled: () => { writing.current = false },
@@ -251,18 +312,18 @@ function HitDialog({ assignment, obligation, onClose }: {
   const wordCount = note.trim() ? note.trim().split(/\s+/).length : 0
   const reasonCount = [...extraReason.trim()].length
   const submit = (skipPending: boolean) => {
-    if (writing.current || !stopId || switchTo) return
+    if (writing.current || draftSaved || !stopId || switchTo) return
     const fail = (field: string, message: string) => {
       setValidation(message)
       form.current?.querySelector<HTMLElement>('[name="' + field + '"]')?.focus()
     }
     if (!outcome) return fail('outcome', 'Choose the outcome for this checkpoint before submitting.')
     if (isExtra && reasonCount < 12) return fail('extraReason','Explain the extra visit in at least 12 characters, excluding surrounding spaces.')
-    if (noteCount < 20 || wordCount < 4) return fail('patrolNote','Describe your observations in at least 20 characters and four words, excluding surrounding spaces.')
+    if (!draftReason && (noteCount < 20 || wordCount < 4)) return fail('patrolNote','Describe your observations in at least 20 characters and four words, excluding surrounding spaces.')
     if (!draftHitId && !requestId.current && selectedObligation?.locationConfigured && ['checking','idle'].includes(gps.reading.status)) {
       return fail('gps','Verify location or explicitly decline GPS before saving.')
     }
-    if (selectedObligation?.requireEvidence && (skipPending || (!files.length && !verified.length))) return fail('proof','This stop requires a stored photo or video. Attach the permitted evidence or contact Dispatch.')
+    if (!draftReason && selectedObligation?.requireEvidence && (skipPending || (!files.length && !verified.length))) return fail('proof','This stop requires a stored photo or video. Attach the permitted evidence or contact Dispatch.')
     if (!skipPending) for (const file of files) {
       const issue = evidenceFileIssue(file)
         || (file.type.startsWith('video/') && !allowedVideos ? 'This stop does not allow videos.' : '')
@@ -297,8 +358,16 @@ function HitDialog({ assignment, obligation, onClose }: {
   const allowedVideos = selectedObligation?.allowVideos ?? true
   const accept = [allowedPhotos ? 'image/jpeg,image/png,image/webp' : '', allowedVideos ? 'video/mp4,video/webm,video/quicktime' : ''].filter(Boolean).join(',')
 
-  return <ModalDialog busy={mutation.isPending} busyLabel="Submitting patrol hit and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
-    <form className="patrol-form" ref={form} noValidate onChange={() => { abandonRetry(); setValidation('') }} onSubmit={(event) => { event.preventDefault(); submit(false) }}>
+  return <ModalDialog busy={mutation.isPending} busyLabel="Saving patrol record and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
+    <form className="patrol-form" ref={form} noValidate onChange={() => { recordObservation(); abandonRetry(); setValidation(''); setDraftSaved(false) }} onSubmit={(event) => { event.preventDefault(); submit(false) }}>
+      {checkpoint && <section className="patrol-form--wide" role="status">
+        <strong>{checkpoint.stop.requirementLabel} · {statusLabel(checkpoint.stop.status)} · Site time ({assignment.timeZone})</strong>
+        <div>Opens {checkpointTime(checkpoint.stop.dueStartAt, assignment.timeZone)} · Due {checkpointTime(checkpoint.stop.dueEndAt, assignment.timeZone)}</div>
+        {observedAt !== undefined && <div>Original observation: {checkpointTime(observedAt, assignment.timeZone)}</div>}
+        {repeat && <p>This is a separate visit. The earlier draft and its evidence stay on the original record.</p>}
+        {draftReason && <p className="inline-alert"><strong>Draft only.</strong> {draftReason} This does not complete the hit. Refresh My Patrol and repeat the visit at or after opening, or contact Dispatch to report an exception.</p>}
+        {draftSaved && <strong>Draft saved. No completion credit recorded.</strong>}
+      </section>}
       {existingDraft ? <div className="patrol-form--wide" role="status">Draft restored. {verified.length} verified attachments. Keep the original file for any pending uploads.</div> : null}
       {isExtra && <label><span>Patrol stop</span><select disabled={!!draftHitId || mutation.isPending || !!requestId.current || !!switchTo}
         onChange={(event) => {
@@ -326,10 +395,10 @@ function HitDialog({ assignment, obligation, onClose }: {
         <div><MapPin aria-hidden="true" size={20} /><div><strong>Location verification configured</strong>
           <span role="status">{draftHitId ? 'Original location status retained' + (existingDraft ? ': ' + statusLabel(existingDraft.locationStatus) : '.') : gps.reading.message}</span></div></div>
         {!draftHitId && !requestId.current && <>
-          <button name="gps" className="secondary-button" disabled={mutation.isPending || gps.reading.status === 'checking'} onClick={() => void gps.verify()} type="button">{location ? 'Refresh location' : 'Verify location'}</button>
-          <button className="secondary-button" disabled={mutation.isPending} onClick={gps.decline} type="button">Decline GPS</button>
+          <button name="gps" className="secondary-button" disabled={mutation.isPending || gps.reading.status === 'checking'} onClick={() => { recordObservation(); void gps.verify() }} type="button">{location ? 'Refresh location' : 'Verify location'}</button>
+          <button className="secondary-button" disabled={mutation.isPending} onClick={() => { recordObservation(); gps.decline() }} type="button">Decline GPS</button>
         </>}
-      </section> : <section className="patrol-verification-card patrol-verification-card--neutral"><MapPin aria-hidden="true" size={20} /><div><strong>Location verification not configured</strong><span>This hit remains valid. Management can add an address and geofence in a future route version.</span></div></section>}
+      </section> : <section className="patrol-verification-card patrol-verification-card--neutral"><MapPin aria-hidden="true" size={20} /><div><strong>Location verification not configured</strong><span>Management can add an address and geofence in a future route version.</span></div></section>}
 
       {(allowedPhotos || allowedVideos) ? <label className="patrol-upload-box">
         <UploadCloud aria-hidden="true" size={24} />
@@ -339,7 +408,7 @@ function HitDialog({ assignment, obligation, onClose }: {
           setFiles(Array.from(event.target.files ?? []))
           setPendingFile('')
           setProgress({})
-        }} required={selectedObligation?.requireEvidence && !files.length && !verified.length} type="file" />
+        }} required={!draftReason && selectedObligation?.requireEvidence && !files.length && !verified.length} type="file" />
       </label> : <div className="patrol-verification-card patrol-verification-card--neutral"><Shield aria-hidden="true" size={20} /><div><strong>Evidence disabled for this stop</strong><span>The patrol note and outcome are still required.</span></div></div>}
 
       {selectedObligation?.evidenceInstructions && <p className="patrol-form--wide">Evidence instructions: {selectedObligation.evidenceInstructions}</p>}
@@ -348,12 +417,12 @@ function HitDialog({ assignment, obligation, onClose }: {
       {mutation.isError ? <div className="inline-alert" role="alert">
         {pendingFile ? `Draft saved. ${pendingFile} pending. Checkpoint not submitted. ` : uncertainSubmit.current ? 'Completion not confirmed. ' : 'Draft changes not confirmed. '}
         {/failed to fetch|network|offline/i.test(mutation.error.message) ? 'Connection interrupted. Keep this screen open and retry when connected.' : mutation.error.message}
-        {pendingFile && (selectedObligation?.requireEvidence ? ' Evidence is required. Retry or contact Dispatch.' : ' Keep the original for Dispatch if you finish without it.')}
+        {pendingFile && (draftReason ? ' Keep the original and retry the upload or contact Dispatch.' : selectedObligation?.requireEvidence ? ' Evidence is required. Retry or contact Dispatch.' : ' Keep the original for Dispatch if you finish without it.')}
       </div> : null}
       <div className="modal-actions">
-        <button className="primary-action" disabled={mutation.isPending || !!switchTo || !stopId} type="submit"><ClipboardCheck aria-hidden="true" size={18} />{pendingFile ? 'Retry upload' : mutation.isError ? 'Check and retry' : 'Submit patrol hit'}</button>
-        {pendingFile && !selectedObligation?.requireEvidence ? <button className="secondary-button" disabled={mutation.isPending} type="button" onClick={() => { if (form.current?.reportValidity()) submit(true) }}>Complete without pending files</button> : null}
-        <button className="secondary-button" disabled={mutation.isPending} onClick={close} type="button">Cancel</button>
+        <button className="primary-action" disabled={mutation.isPending || !!switchTo || !stopId || draftSaved} type="submit"><ClipboardCheck aria-hidden="true" size={18} />{pendingFile ? 'Retry upload' : mutation.isError ? 'Check and retry' : draftReason ? 'Save checkpoint draft' : 'Submit patrol hit'}</button>
+        {pendingFile && !draftReason && !selectedObligation?.requireEvidence ? <button className="secondary-button" disabled={mutation.isPending} type="button" onClick={() => { if (form.current?.reportValidity()) submit(true) }}>Complete without pending files</button> : null}
+        <button className="secondary-button" disabled={mutation.isPending} onClick={close} type="button">{draftSaved ? 'Close' : 'Cancel'}</button>
       </div>
     </form>
   </ModalDialog>
@@ -687,7 +756,7 @@ export function PatrolPage() {
   const [search, setSearch] = useRecoveredSearch('PatrolPage')
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<(typeof pageSizes)[number]>(10)
-  const [hitTarget, setHitTargetValue] = useState<{ assignment: PatrolAssignment, obligation: PatrolObligation | PatrolMakeupObligation | null } | null>(null)
+  const [hitTarget, setHitTargetValue] = useState<{ assignment: PatrolAssignment, obligation: PatrolObligation | PatrolMakeupObligation | null, repeat?: boolean } | null>(null)
   const [routeTarget, setRouteTargetValue] = useState<PatrolRoute | null | undefined>(undefined)
   const [deletingRoute, setDeletingRoute] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
@@ -845,21 +914,23 @@ export function PatrolPage() {
 
     {tab === 'my-patrol' && ownAssignments.some((assignment) => assignment.continuityStatus === 'review_required') ? <div className="inline-alert" role="status"><strong>Patrol schedule changes need review</strong><p>Existing work stays visible. Operations must confirm these changed connections before new hits are recorded:</p><ul>{ownAssignments.filter((assignment) => assignment.continuityStatus === 'review_required').map((assignment) => <li key={assignment.id}>{assignment.routeName} · {formatPatrolDateTime(assignment.startsAt, assignment.timeZone)}</li>)}</ul></div> : null}
     {tab === 'my-patrol' ? <section className="patrol-assignment-list">
+      <button type="button" className="secondary-button" disabled={workspaceQuery.isFetching} onClick={() => void workspaceQuery.refetch()}>Refresh My Patrol</button>
       {visibleItems.length === 0 ? <DataStatePanel icon={MapPinned} title="No assigned patrols"><p>Published shifts become workable here after management connects the appropriate patrol route.</p></DataStatePanel> : (visibleItems as PatrolAssignment[]).map((assignment) => <article className="operations-panel patrol-assignment-card" key={assignment.id}>
         <header><div><p className="eyebrow">{assignment.requiresArmed ? 'Armed patrol' : 'Unarmed patrol'}</p><h2>{assignment.routeName}</h2><span>{formatPatrolDateTime(assignment.startsAt, assignment.timeZone)} – {formatPatrolDateTime(assignment.endsAt, assignment.timeZone)}</span></div><div className="patrol-progress"><strong>{percentComplete(assignment)}%</strong><span>complete</span></div></header>
         {assignment.status === 'completed' && <p>This patrol is closed. No new visits can be recorded.</p>}
         {!assignment.obligations.length && !assignment.makeupObligations.length && <p>No stops are available on this assigned revision. Ask Operations to review the route.</p>}
         <div className="patrol-obligation-list">{assignment.obligations.map((obligation) => <div className="patrol-obligation-row" key={obligation.id}>
           <div><strong>{obligation.locationLabel}</strong><span>{obligation.requirementLabel} · Hit {obligation.hitNumber}</span>
+            <small>Site time ({assignment.timeZone}) · Opens {checkpointTime(obligation.dueStartAt, assignment.timeZone)} · Due {checkpointTime(obligation.dueEndAt, assignment.timeZone)}</small>
             <small>{obligation.status === 'completed' ? 'Completed and recorded'
               : obligation.status === 'waived' ? 'Waived · no visit performed or required'
               : obligation.status === 'missed' ? 'Missed · ask Operations about a makeup visit'
-              : 'Due ' + formatPatrolDateTime(obligation.dueEndAt, assignment.timeZone)}</small>
+              : checkpointDraftReason(obligation, workspace.serverTimestamp) ? 'Draft only · refresh at opening' : null}</small>
           </div>
           <span className={'patrol-status patrol-status--' + obligation.status}>{statusLabel(obligation.status)}</span>
           {obligation.status === 'completed' ? <CheckCircle2 aria-label="Completed" className="patrol-complete-icon" size={22} />
-            : openPatrol(assignment) && outstanding(obligation) && <button className="primary-action primary-action--compact"
-              onClick={() => setHitTarget({ assignment, obligation })} type="button">Complete hit</button>}
+            : openPatrol(assignment) && outstanding(obligation) && <CheckpointActions assignment={assignment} obligation={obligation}
+              serverTimestamp={workspace.serverTimestamp} open={repeat => setHitTarget({ assignment, obligation, repeat })} />}
         </div>)}</div>
         {assignment.makeupObligations.length ? <section className="patrol-makeup-work"><strong>Assigned makeup work</strong>{assignment.makeupObligations.map((obligation) => <div className="patrol-obligation-row" key={obligation.makeupAssignmentId}><div><strong>{obligation.locationLabel}</strong><span>{obligation.requirementLabel} · Original hit {obligation.hitNumber}</span><small>{obligation.reason} · Missed {obligation.originalServiceDate} by {obligation.originalEmployeeName}</small></div><span className="patrol-status patrol-status--late">Makeup</span>{openPatrol(assignment) && obligation.assignmentId === assignment.id ? <button className="primary-action primary-action--compact" onClick={() => setHitTarget({ assignment, obligation })} type="button">Complete makeup</button> : <small>Makeup unavailable. Ask Operations to review this assignment.</small>}</div>)}</section> : null}
         {assignment.hits.some((hit) => hit.evidence.some((evidence) => evidence.status === 'stored')) ? <div className="patrol-evidence-library"><strong>Recent protected evidence</strong>{assignment.hits.flatMap((hit) => hit.evidence.filter((evidence) => evidence.status === 'stored').map((evidence) => ({ evidence, hit }))).slice(0, 5).map(({ evidence, hit }) => <div key={evidence.id}><span>{evidence.kind === 'video' ? <Video aria-hidden="true" size={16} /> : <Camera aria-hidden="true" size={16} />}<span>{hit.locationLabel} · {evidence.filename}</span></span><div><button className="text-button" disabled={evidenceMutation.isPending} onClick={() => evidenceMutation.mutate({ action: 'preview', id: evidence.id })} type="button">View</button><button className="text-button" disabled={evidenceMutation.isPending} onClick={() => evidenceMutation.mutate({ action: 'download', id: evidence.id })} type="button"><Download aria-hidden="true" size={14} />Download</button></div></div>)}</div> : null}
@@ -916,7 +987,7 @@ export function PatrolPage() {
 
     {tab === 'recovery' && workspace.actor.canManageAssignments ? <VacancyPatrolRecoveryWorkspace /> : null}
 
-    {hitTarget && workspace.actor.employeeId === hitTarget.assignment.employeeId ? <HitDialog assignment={hitTarget.assignment} obligation={hitTarget.obligation} onClose={() => setHitTarget(null)} /> : null}
+    {hitTarget && workspace.actor.employeeId === hitTarget.assignment.employeeId ? <HitDialog assignment={hitTarget.assignment} obligation={hitTarget.obligation} repeat={hitTarget.repeat} serverTimestamp={workspace.serverTimestamp} onClose={() => setHitTarget(null)} /> : null}
     {continuityTarget && continuityOwnerId === workspace.actor.employeeId && workspace.actor.canManageAssignments ? <ModalDialog busy={continuityMutation.isPending} busyLabel="Reconciling the patrol connection..." description="Only future, unused patrol work can be replaced or closed here. Existing reports, evidence, time records and completed work are protected." onClose={() => { if (!continuityMutation.isPending) setContinuityTarget(null) }} title="Review patrol schedule change">
       <form className="patrol-form" onSubmit={(event) => { event.preventDefault(); continuityMutation.mutate() }}>
         <p>{continuityTarget.routeName} · {continuityTarget.employeeName}</p><p>{continuityReason(continuityTarget.reason)}</p>

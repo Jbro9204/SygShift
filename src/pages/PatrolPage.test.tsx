@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PatrolRouteSaveError, type PatrolRouteInput, type PatrolWorkspace } from '../data/patrol'
+import { PatrolRouteSaveError, PatrolWindowError, type PatrolRouteInput, type PatrolWorkspace } from '../data/patrol'
 import { PatrolPage } from './PatrolPage'
 
 const dataMocks = vi.hoisted(() => ({
@@ -541,6 +541,142 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     return {fixture,active,duty}
   }
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  const opening = '2026-09-07T04:00:00.000Z'
+  const oneMinuteEarly = '2026-09-07T03:59:00.000Z'
+  function windowFixture(serverTimestamp: string, status: 'scheduled' | 'due' | 'late' = 'due') {
+    const { fixture, active } = patrolFixture()
+    const stop = active.obligations[0]
+    Object.assign(stop, { locationConfigured: false, hitNumber: 2, dueStartAt: opening, dueEndAt: '2026-09-07T05:00:00.000Z', status })
+    fixture.serverTimestamp = serverTimestamp
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(serverTimestamp))
+    return { fixture, active, stop, clock }
+  }
+  function enterObservation() {
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
+    fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: note } })
+  }
+  it('protects an early scheduled observation and evidence across the boundary and an upload retry', async () => {
+    const { fixture, stop, clock } = windowFixture(oneMinuteEarly, 'scheduled')
+    const fresh = structuredClone(fixture)
+    fresh.assignments[0].obligations[0].status = 'due'
+    fresh.serverTimestamp = opening
+    dataMocks.getPatrolWorkspace.mockResolvedValue(fresh)
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(undefined)
+    renderOperations('/patrol/my-patrol', fixture)
+    expect(screen.queryByRole('button', { name: 'Complete hit' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Record observation' }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Sample stop · Hit 2')
+    expect(dialog).toHaveTextContent('Scheduled · Site time (America/Denver)')
+    expect(dialog).toHaveTextContent('09/06/2026, 10:00:00 PM (22:00:00) MDT')
+    enterObservation()
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('gate')] } })
+    clock.mockReturnValue(Date.parse(opening))
+    expect(dialog).toHaveTextContent('09/06/2026, 9:59:00 PM (21:59:00) MDT')
+    expect(dialog).toHaveTextContent('repeat the visit at or after opening')
+    expect(dialog).toHaveTextContent('contact Dispatch')
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint draft' }))
+    await screen.findByText(/Draft saved. 603.jpg pending/)
+    expect(screen.queryByRole('button', { name: 'Complete without pending files' })).toBeNull()
+    fireEvent(window, new Event('online'))
+    expect(await screen.findByText('Draft saved. No completion credit recorded.')).toBeVisible()
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(2)
+    for (const [input] of dataMocks.savePatrolHit.mock.calls) {
+      expect(input).toMatchObject({ submit: false, obligationId: stop.id, clientRecordedAt: oneMinuteEarly, note })
+    }
+    expect(screen.queryByRole('button', { name: 'Submit patrol hit' })).toBeNull()
+  })
+  it.each([opening, '2026-09-07T04:00:00.001Z'])('accepts an open required window at %s', async instant => {
+    const { fixture } = windowFixture(instant)
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => [input.submit, input.clientRecordedAt]))
+      .toEqual([[false, instant], [true, instant]])
+  })
+  it.each([oneMinuteEarly, null, undefined])('never promotes a restored draft (%s); repeat visits begin empty', async original => {
+    const { fixture, active, stop } = windowFixture(opening)
+    stop.requireEvidence = true
+    active.hits.push({ id: hitId, classification: 'required', clientRecordedAt: original, extraReason: null,
+      locationLabel: stop.locationLabel, locationStatus: 'not_configured', note, obligationId: stop.id, outcome: 'secure',
+      status: 'draft', stopId: stop.stopId, submittedAt: null, evidence: [{ id: crypto.randomUUID(), status: 'stored',
+        filename: 'original.jpg', kind: 'photo', mimeType: 'image/jpeg', byteSize: 10, durationSeconds: null, createdAt: opening }] })
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Review draft' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent(original ? 'This observation was before opening.' : 'Original observation: Unavailable')
+    expect(screen.getByRole('dialog')).toHaveTextContent('1 verified attachments')
+    expect(screen.queryByRole('button', { name: 'Submit patrol hit' })).toBeNull()
+    fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: note + ' on arrival.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint draft' }))
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      submit: false, hitId, clientRecordedAt: original ?? null, obligationId: stop.id, note: note + ' on arrival.',
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Record repeat visit' }))
+    expect(screen.getByLabelText('Outcome')).toHaveValue('')
+    expect(screen.getByLabelText(/Patrol note/)).toHaveValue('')
+    enterObservation()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('requires a stored photo or video')
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    const nextId = crypto.randomUUID()
+    dataMocks.savePatrolHit.mockResolvedValue(nextId)
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('new')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.savePatrolHit.mock.calls.slice(1).map(([input]) => input)).toEqual([
+      expect.objectContaining({ obligationId: stop.id, submit: false, hitId: null, clientRecordedAt: opening }),
+      expect.objectContaining({ obligationId: stop.id, submit: true, hitId: nextId, clientRecordedAt: opening }),
+    ])
+  })
+  it.each(['scheduled', 'server behind', 'changed opening', 'missing opening'])('honors fresh %s even after an eligible cached view', async change => {
+    const { fixture } = windowFixture(opening)
+    const fresh = structuredClone(fixture)
+    const stop = fresh.assignments[0].obligations[0]
+    if (change === 'scheduled') stop.status = 'scheduled'
+    if (change === 'server behind') fresh.serverTimestamp = oneMinuteEarly
+    if (change === 'changed opening') stop.dueStartAt = '2026-09-07T04:01:00.000Z'
+    if (change === 'missing opening') stop.dueStartAt = ''
+    dataMocks.getPatrolWorkspace.mockResolvedValue(fresh)
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(screen.getByRole('dialog')).toHaveTextContent('Draft only.')
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ submit: false, clientRecordedAt: opening }))
+  })
+  it('resumes an interrupted repeat visit, not the earlier same-stop draft or its evidence', async () => {
+    const { fixture, active, stop } = windowFixture(opening)
+    stop.requireEvidence = true
+    const original = crypto.randomUUID()
+    const draft = { classification: 'required', extraReason: null, locationLabel: stop.locationLabel, locationStatus: 'not_configured',
+      obligationId: stop.id, outcome: 'secure', status: 'draft', stopId: stop.stopId, submittedAt: null } as const
+    active.hits.push(
+      { ...draft, id: original, note: 'Early observation with photo.', clientRecordedAt: oneMinuteEarly,
+        evidence: [{ id: crypto.randomUUID(), status: 'stored', filename: 'original.jpg', kind: 'photo',
+          mimeType: 'image/jpeg', byteSize: 10, durationSeconds: null, createdAt: oneMinuteEarly }] },
+      { ...draft, id: crypto.randomUUID(), obligationId: crypto.randomUUID(), note: 'Other required visit.', clientRecordedAt: opening, evidence: [] },
+      { ...draft, id: hitId, note, clientRecordedAt: opening, evidence: [] },
+    )
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    expect(screen.getByLabelText(/Patrol note/)).toHaveValue(note)
+    expect(screen.getByRole('dialog')).toHaveTextContent('0 verified attachments')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('requires a stored photo or video')
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('repeat')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledExactlyOnceWith(hitId, expect.any(File), expect.any(Function))
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => [input.hitId, input.submit, input.clientRecordedAt]))
+      .toEqual([[hitId, false, opening], [hitId, true, opening]])
+  })
   it.each([
     ['Complete hit', 'required', 'incident'],
     ['Complete makeup', 'makeup', 'unable_to_access'],
@@ -549,6 +685,10 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     const { fixture, active } = patrolFixture()
     const stop = active.obligations[0]
     stop.locationConfigured = false
+    if (classification !== 'required') {
+      stop.status = 'scheduled'
+      stop.dueStartAt = '2999-01-01T00:30:00.000Z'
+    }
     active.makeupObligations.push({ ...stop, id: crypto.randomUUID(), status: 'assigned', assignmentId: active.id,
       makeupAssignmentId: crypto.randomUUID(), reason: 'Review the limited access area', originalEmployeeName: 'Sample Guard',
       originalServiceDate: '09/07/2026' })
@@ -580,7 +720,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     const { fixture, active } = patrolFixture()
     const stop = active.obligations[0]
     stop.locationConfigured = false
-    active.hits.push({ id: hitId, classification: 'required', evidence: [], extraReason: null, locationLabel: stop.locationLabel,
+    active.hits.push({ id: hitId, classification: 'required', clientRecordedAt: opening, evidence: [], extraReason: null, locationLabel: stop.locationLabel,
       locationStatus: 'not_configured', note, obligationId: stop.id, outcome, status: 'draft', stopId: stop.stopId, submittedAt: null })
     renderOperations('/patrol/my-patrol', fixture)
     fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
@@ -822,11 +962,29 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     dataMocks.savePatrolHit.mockResolvedValueOnce(hitId).mockRejectedValueOnce(new TypeError('network'))
     const { user, active } = await open(false, [])
     expect(await screen.findByText(/Completion not confirmed/)).toBeVisible()
+    active.obligations[0].status = 'scheduled'
+    active.obligations[0].dueStartAt = '2999-01-01T00:30:00.000Z'
     active.hits.push({ id: hitId, classification: 'required', evidence: [], extraReason: null, locationLabel: 'Tamarac', locationStatus: 'not_configured',
       note, obligationId: active.obligations[0].id, outcome: 'secure', status: 'submitted', stopId: active.obligations[0].stopId, submittedAt: new Date().toISOString() })
     await user.click(screen.getByRole('button', { name: 'Check and retry' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(2)
+  })
+  it('keeps the saved draft and explains a definitive server window rejection without retrying completion', async () => {
+    const { fixture } = windowFixture(opening)
+    dataMocks.savePatrolHit.mockResolvedValueOnce(hitId).mockRejectedValueOnce(new PatrolWindowError('The required checkpoint is not open yet.'))
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(screen.getByRole('dialog')).toHaveTextContent('The required checkpoint is not open yet.')
+    expect(screen.getByRole('dialog')).toHaveTextContent('repeat the visit at or after opening')
+    expect(screen.queryByRole('button', { name: 'Check and retry' })).toBeNull()
+    fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: note + ' on arrival.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint draft' }))
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => input.submit)).toEqual([false, true, false])
   })
 })
 

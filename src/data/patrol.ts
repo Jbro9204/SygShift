@@ -35,6 +35,7 @@ const evidenceSchema = z.object({
 
 const hitSchema = z.object({
   classification: z.enum(['required', 'makeup', 'extra']), evidence: z.array(evidenceSchema),
+  clientRecordedAt: z.string().nullish(),
   extraReason: z.string().nullable(), id: z.string().uuid(), locationLabel: z.string(),
   locationStatus: z.enum(['not_configured', 'verified', 'outside_geofence', 'unavailable', 'declined']),
   note: z.string().nullable(), obligationId: z.string().uuid().nullable(),
@@ -81,6 +82,7 @@ const patrolLocationSchema = z.object({
 })
 
 const workspaceSchema = z.object({
+  serverTimestamp: z.string().optional(),
   actor: z.object({
     canExportReports: z.boolean(), canManageAssignments: z.boolean(), canManageExceptions: z.boolean(),
     canManageRoutes: z.boolean(), canViewEvidence: z.boolean(), canViewOperations: z.boolean(), employeeId: z.string().uuid(),
@@ -259,6 +261,8 @@ export class PatrolRouteSaveError extends Error {
   }
 }
 
+export class PatrolWindowError extends Error {}
+
 export interface SavePatrolHitInput {
   accuracyMeters?: number | null; assignmentId: string; classification: 'required' | 'makeup' | 'extra'
   clientRecordedAt?: string | null; extraReason?: string | null; hitId?: string | null; idempotencyKey: string
@@ -349,6 +353,10 @@ export async function savePatrolHit(input: SavePatrolHitInput): Promise<string> 
     target_obligation_id: input.obligationId ?? null, target_outcome: input.outcome,
     target_stop_id: input.stopId, target_submit: input.submit,
   })
+  if (error?.code === '22023' && input.submit && input.classification === 'required' &&
+      /^(The required checkpoint is not open yet|This checkpoint needs an original observation at or after the window opens)\./.test(error.message)) {
+    throw new PatrolWindowError(error.message)
+  }
   if (error) throw messageFromError(error, 'The patrol hit could not be saved.')
   return z.string().uuid().parse(data)
 }
