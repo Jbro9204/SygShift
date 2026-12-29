@@ -9,7 +9,7 @@ const predecessor = readFileSync(new URL('../docs/reliability/migration-ownershi
 assert.equal(createHash('sha256').update(predecessor).digest('hex'), '449671de26cca630713b214770c953ede56d80feee5628b909d2a5d332ca130b')
 const prior = JSON.parse(predecessor)
 
-// Ordered source, normalized SQL and the exact statement-array digests from the rollback rehearsal.
+// Original thirteen rehearsal pins plus #106 from isolated manager filing tests. No combined activation is implied.
 export const elliotSteps = Object.freeze([
   ['20261228193000', 'SygShift', 'patrol_checkpoint_evidence_recovery',
     '02e8fbc48f2381b3461dd303d66834935b2a65fa4e32b51d4f4367321f7d1939', '85b5bf2913633ff7415fb2580338c15a2a4b61608027cbd5b14d548ebfbde4b1', 6,
@@ -50,11 +50,14 @@ export const elliotSteps = Object.freeze([
   ['20261228203439', 'Sygilant', 'assigned_supervisor_fire_watch_scope',
     '736841564c03b5caf691e4fe72aa0735f81e15fd1a6710b6841a6805f1eb8ae5', 'afed2d96f6208c745c12a3b58b39ecda15ecb7f6a52fb5e8291306c43b5cb528', 12,
     '217e874912e2123005986397b28e2e1ffd62cc7e9031df697aea9a3b98869ecf'],
+  ['20261228235855', 'Sygilant', 'operations_manager_internal_certification',
+    '662087a29c73ff4aa0d7c0e957c331f04ac642a02ac430cd153e8682df6603d6', 'a27603a3979b9c8d229ea990f95771f426a0269d7abf2c16ac6c75b09828090d', 23,
+    '079c363df8e2748df84f7d4a408a00d96f529953bc9016eb4fed084154c80860'],
 ].map(([version, owner, name, sourceHash, orderedStatementsSha256, statementCount, statementArraySha256]) =>
   Object.freeze({version, owner, name, sourceHash, orderedStatementsSha256, statementCount, statementArraySha256})))
 
 export function reviewElliotManifest(current, appliedCount) {
-  assert.ok(Number.isSafeInteger(appliedCount) && appliedCount >= 0 && appliedCount <= elliotSteps.length, 'Expected a specific step from 0 to 13')
+  assert.ok(Number.isSafeInteger(appliedCount) && appliedCount >= 0 && appliedCount <= elliotSteps.length, 'Expected a specific step from 0 to 14')
   const entries = elliotSteps.slice(0, appliedCount).map(({sourceHash: _source, ...entry}) => entry)
   const sources = elliotSteps.map(({version, name, owner, sourceHash}) =>
     ({version, name, owner, filename: version + '_' + name + '.sql', normalizedSourceSha256: sourceHash}))
@@ -81,6 +84,6 @@ export function reviewElliotManifest(current, appliedCount) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  assert.ok(process.argv.length === 4 && /^(?:[0-9]|1[0-3])$/.test(process.argv[3]), 'Expected a captured manifest path and an explicit step (0-13)')
+  assert.ok(process.argv.length === 4 && /^(?:[0-9]|1[0-4])$/.test(process.argv[3]), 'Expected a captured manifest path and an explicit step (0-14)')
   console.log(JSON.stringify(reviewElliotManifest(JSON.parse(readFileSync(process.argv[2], 'utf8')), Number(process.argv[3]))))
 }

@@ -41,3 +41,7 @@ Before any promotion, verify exact source and migration baseline, old/new compat
 New and changed checkpoint visits now start without an outcome. A restored answer stays tied to its saved visit. The focused 86-test check passed. The release suite now requires offline Elliot migration review tests. For an independently captured format v2 manifest, use node tools/review-elliot-manifest.mjs <path> <step 0-13>. The check compares all 13 owners and exact applied evidence, including the previous 628 rows. It never writes a baseline or authorizes activation. The normal database gate and independent field review still apply.
 
 Retired the dormant HR route imports. All 18 bookmarks keep the permission-aware Sygilant handoff. My Documents, required actions and security remain independent. Added fixed, permission-checked My Actions links for directory, coaching and internal client conversations, without employee, client or record context. The focused route, lifecycle, client and handoff checks passed (169 tests). Deployment still requires clean checks, paired independent acceptance and database review. No scheduling or delivery changes.
+
+## #106 · Operations Manager reporting
+
+- SygShift remains the source for active Operations Manager membership. No role, permission, schedule, time or payroll change. Sygilant owns internal certification and the separate safety inbox. The paired offline verifier pins Sygilant migration 20261228235855 in addition to the prior 13. This does not grant release authority or replace independent review. No deployment.
