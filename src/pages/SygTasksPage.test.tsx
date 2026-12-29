@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getWorklist: vi.fn(),
   getWorkspace: vi.fn(),
   mutate: vi.fn(),
+  restoreBoard: vi.fn(),
 }))
 
 const employeeId = '11111111-1111-4111-8111-111111111111'
@@ -31,6 +32,7 @@ vi.mock('../data/sygtasks', async () => {
     getSygTasksWorklist: mocks.getWorklist,
     getSygTasksWorkspace: mocks.getWorkspace,
     mutateSygTasks: mocks.mutate,
+    restoreSygTaskBoard: mocks.restoreBoard,
   }
 })
 
@@ -205,10 +207,58 @@ describe('SygTasksPage', () => {
       page: { size: 50, hasMore: false, nextBeforeId: null },
     })
     mocks.mutate.mockReset().mockResolvedValue({ changed: true })
+    mocks.restoreBoard.mockReset()
     mocks.createTask.mockReset().mockResolvedValue({ changed: true, taskId })
     mocks.createRecurringTask.mockReset().mockResolvedValue({ changed: true, taskId })
     HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) { this.open = true })
     HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) { this.open = false })
+  })
+
+  const archive = { ...workspace().selectedBoard, id: taskId, name: 'Archived team', archivedAt: '2026-12-10T15:00:00Z' }
+  function withArchives(boards: unknown[]) {
+    mocks.getWorklist.mockImplementation(async input => input.includeArchived ? worklist({ boards }) : worklist())
+    renderPage('/tasks?board=' + boardId)
+  }
+
+  it('confirms an archive explicitly, blocks duplicate submission and refreshes the active board without new tasks', async () => {
+    let finish!: () => void
+    mocks.restoreBoard.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...archive, archivedAt: null, version: 2 })
+    }))
+    withArchives([archive, ...workspace().boards])
+    fireEvent.click(await screen.findByRole('button', { name: 'Archived boards' }))
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Archived board' }), { target: { value: taskId } })
+    expect(screen.getByText(/Archived tasks stay archived/)).toBeVisible()
+    expect(mocks.restoreBoard).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Restoring…' }))
+    expect(mocks.restoreBoard).toHaveBeenCalledExactlyOnceWith(archive, employeeId)
+    finish()
+    await waitFor(() => expect(mocks.getWorkspace).toHaveBeenCalledWith(expect.objectContaining({ boardId: taskId })))
+    await waitFor(() => expect(screen.getByText(/Board restored/)).toBeVisible())
+    expect(mocks.createTask).not.toHaveBeenCalled()
+    expect(mocks.mutate).not.toHaveBeenCalled()
+  })
+
+  it('offers no restore for an active board, a read-only member or a different personal owner', async () => {
+    withArchives([...workspace().boards, { ...archive, canManageBoard: false }, { ...archive, scope: 'personal', ownerEmployeeId: secondEmployeeId }])
+    fireEvent.click(await screen.findByRole('button', { name: 'Archived boards' }))
+    expect(await screen.findByText(/No archived boards available/)).toBeVisible()
+    expect(screen.queryByText('Confirm restore')).toBeNull()
+    expect(mocks.restoreBoard).not.toHaveBeenCalled()
+  })
+
+  it('does not retry when a restore response is lost and requires an explicit refresh', async () => {
+    mocks.restoreBoard.mockRejectedValueOnce(new Error('Interrupted'))
+    withArchives([archive])
+    fireEvent.click(await screen.findByRole('button', { name: 'Archived boards' }))
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Archived board' }), { target: { value: taskId } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }))
+    expect(await screen.findByText(/could not be confirmed/)).toBeVisible()
+    expect(screen.queryByText('Confirm restore')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh workspace' }))
+    await waitFor(() => expect(mocks.getWorkspace).toHaveBeenCalledTimes(2))
+    expect(mocks.restoreBoard).toHaveBeenCalledTimes(1)
   })
 
   it('renders the approved brand header and exact server-provided My Work summary', async () => {

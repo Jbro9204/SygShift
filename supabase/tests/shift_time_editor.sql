@@ -151,6 +151,8 @@ declare
   post uuid := gen_random_uuid();
   early uuid := gen_random_uuid();
   late uuid := gen_random_uuid();
+  following uuid := gen_random_uuid();
+  export_id uuid := gen_random_uuid();
   day date := '2025-12-13';
   boundary timestamptz := '2025-12-13 22:00 America/Denver';
   finish timestamptz := boundary + interval '8 hours';
@@ -175,6 +177,23 @@ begin
     (gen_random_uuid(),worker,early,'clock_out',boundary,'system',gen_random_uuid()::text);
   insert into public.timekeeping_operational_exceptions(employee_id,shift_id,exception_code,scheduled_start_at,scheduled_end_at)
     values(worker,late,'missing_clock_in',boundary,finish);
+  -- An already recorded shift the following evening is not part of the repair.
+  insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at)
+    values(following,plan,post,boundary+interval '24 hours',finish+interval '24 hours');
+  insert into public.shift_assignments(employee_id,shift_id,status) values(worker,following,'assigned');
+  insert into public.time_events(id,employee_id,shift_id,kind,recorded_at,source,idempotency_key) values
+    (gen_random_uuid(),worker,following,'clock_in',boundary+interval '24 hours','web',gen_random_uuid()::text),
+    (gen_random_uuid(),worker,following,'clock_out',finish+interval '24 hours','web',gen_random_uuid()::text);
+  insert into public.timekeeping_operational_exceptions(employee_id,shift_id,exception_code,scheduled_start_at,scheduled_end_at)
+    values(worker,following,'late_clock_in',boundary+interval '24 hours',finish+interval '24 hours');
+  create temporary view tc107_protected as
+    select 'event' as kind,to_jsonb(e) as record from public.time_events e
+    union all select 'exception',to_jsonb(x) from public.timekeeping_operational_exceptions x
+    union all select 'export',to_jsonb(r) from private.payroll_export_rows r
+    union all select 'batch',to_jsonb(b) from private.payroll_export_batches b
+    union all select 'notice',to_jsonb(n) from private.notification_outbox n;
+  create temporary table tc107_before on commit drop as
+    select * from tc107_protected where record->>'shift_id' is distinct from late::text;
   select count(*) into notices_before from private.notification_outbox;
   first_events := public.get_shift_time_editor(worker,day,early)->'events';
   assert jsonb_array_length(first_events)=2;
@@ -183,6 +202,31 @@ begin
   pair := jsonb_build_array(
     jsonb_build_object('kind','clock_in','effectiveAt',boundary,'voided',false),
     jsonb_build_object('kind','clock_out','effectiveAt',finish,'voided',false));
+  begin
+    perform public.get_shift_time_editor(worker,day,gen_random_uuid());
+    raise exception 'Unknown assignment accepted';
+  exception when check_violation then assert sqlerrm like 'This shift does not match%'; end;
+  begin
+    perform public.save_shift_time_edits(private.current_employee_id(),day,late,version_before,pair,reason,true);
+    raise exception 'Self-review accepted';
+  exception when insufficient_privilege then assert sqlerrm like 'A different time manager%'; end;
+  -- Roll these changes back with the rejected request in each subtransaction.
+  begin
+    update public.access_role_permissions set enabled=false where permission_code='time.manual_entry.create';
+    assert not public.has_effective_permission('time.manual_entry.create');
+    assert public.get_shift_time_editor(worker,day,late)->>'blocked' like 'A manager with manual entry%';
+    perform public.save_shift_time_edits(worker,day,late,version_before,
+      pair,reason,true);
+    raise exception 'Permission revoked after preview but pair accepted';
+  exception when check_violation then assert sqlerrm like 'These punches changed%'; end;
+  begin
+    insert into private.payroll_export_batches values(export_id,day,day+1);
+    insert into private.payroll_export_rows values(worker,late,export_id,'{}');
+    assert public.get_shift_time_editor(worker,day,late)->>'blocked' like 'Payroll has locked%';
+    perform public.save_shift_time_edits(worker,day,late,version_before,
+      pair,reason,true);
+    raise exception 'Export locked after preview but pair accepted';
+  exception when check_violation then assert sqlerrm like 'These punches changed%'; end;
   begin
     perform public.save_shift_time_edits(worker,day,late,version_before,
       jsonb_set(pair,'{0,effectiveAt}',to_jsonb(boundary-interval '1 second')),reason,true);
@@ -199,7 +243,15 @@ begin
     from public.manual_time_entries where employee_id=worker);
   assert (select count(*)=4 and sum(case when effective_kind='clock_in' then -1 else 1 end
     * extract(epoch from effective_at))=12*3600 from private.timekeeping_effective_event_projection
-    where employee_id=worker and not voided);
+    where employee_id=worker and coalesce(explicit_occurrence_shift_id,stored_shift_id) in (early,late) and not voided);
+  assert (select count(*)=1 and sum(extract(epoch from
+    (least(clock_out_at,(day+1)::timestamp at time zone 'America/Denver')-clock_in_at)))=2*3600
+    from public.manual_time_entries where employee_id=worker and shift_id=late);
+  assert not exists (
+    (select * from tc107_before except all select * from tc107_protected)
+    union all
+    (select * from tc107_protected where kind not in ('event','exception') or record->>'shift_id' is distinct from late::text
+      except all select * from tc107_before));
   assert (select status='resolved' from public.timekeeping_operational_exceptions where employee_id=worker and shift_id=late);
   assert (select count(*) from private.notification_outbox)=notices_before;
 end $double$;

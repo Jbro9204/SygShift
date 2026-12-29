@@ -1,6 +1,6 @@
 import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
-import { type FormEvent, useEffect, useMemo, useState } from 'react'
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, format } from 'date-fns'
 import { BadgeCheck, CalendarCheck2, DatabaseZap, MessageSquareText, Pencil, Search, ShieldAlert, Trash2, UsersRound } from 'lucide-react'
@@ -8,6 +8,7 @@ import { Link } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
+  AvailabilityConflict,
   cancelAvailability,
   getAvailabilityWorkspace,
   submitAvailability,
@@ -197,8 +198,14 @@ function DirectoryAvailabilityManager({
   const todayKey = format(operationalToday(), 'yyyy-MM-dd')
   const [message, setMessage] = useState<string | null>(null)
 
+  const submitting = useRef(false)
   const submitMutation = useMutation({
     mutationFn: submitAvailability,
+    retry: false,
+    onError: async (error) => {
+      if (error instanceof AvailabilityConflict) await queryClient.invalidateQueries({ queryKey: ['availability-workspace'] })
+    },
+    onSettled: () => { submitting.current = false },
     onSuccess: async () => {
       setMessage('Availability saved for scheduling.')
       await Promise.all([
@@ -224,6 +231,9 @@ function DirectoryAvailabilityManager({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (pending || localPending || submitting.current) return
+    submitting.current = true
+    setMessage(null)
     const formElement = event.currentTarget
     const form = new FormData(formElement)
     submitMutation.mutate({

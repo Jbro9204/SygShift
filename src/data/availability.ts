@@ -62,6 +62,12 @@ export async function getAvailabilityWorkspace(fromDate: string, throughDate: st
   return availabilityWorkspaceSchema.parse(data)
 }
 
+export class AvailabilityConflict extends Error {
+  constructor() {
+    super('Matching availability is already pending or approved. No new entry was saved. Your note has not replaced the original.')
+  }
+}
+
 export async function submitAvailability(input: AvailabilityInput): Promise<string> {
   const { data, error } = await getSupabaseClient().rpc('submit_availability_request', {
     target_employee_id: input.employeeId || null,
@@ -73,6 +79,10 @@ export async function submitAvailability(input: AvailabilityInput): Promise<stri
     target_availability_status: input.availabilityStatus,
     target_note: input.note?.trim() || null,
   })
+  if (error?.code === '23505') {
+    if (error.message?.includes('"employee_availability_self_active_preference_uq"')) throw new AvailabilityConflict()
+    throw new Error('Availability could not be saved. Check your records before trying again.')
+  }
   if (error) throw new Error(error.message || 'Availability could not be saved.')
   return z.string().uuid().parse(data)
 }

@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/29/2026 - Elliot follow-up to database 645
+
+Availability, board restoration, acknowledgment, HR handoff and overnight regression checks. [Scope, rollback and release limits](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_ELLIOT_645_FOLLOWUP.md).
+
 ## 12/29/2026 - Required patrol windows (#13)
 
 Keep early observations as drafts and check original observation times before completion. [Proposal and isolated checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_REQUIRED_PATROL_WINDOW.md).

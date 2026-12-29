@@ -112,7 +112,7 @@ export function SygTasksSummary({ summary }: { summary: SygTasksWorklistSummary 
   )
 }
 
-export function BoardRail({ boards, selectedId, onAdd, onSelect }: { boards: SygTaskBoard[]; selectedId?: string | null; onAdd: () => void; onSelect: (board: SygTaskBoard) => void }) {
+export function BoardRail({ boards, selectedId, onAdd, onSelect, onArchives }: { boards: SygTaskBoard[]; selectedId?: string | null; onAdd: () => void; onSelect: (board: SygTaskBoard) => void; onArchives: () => void }) {
   return (
     <aside className="sygtasks-board-rail">
       <header><div><p>Workspace</p><h2>Boards</h2></div><button type="button" className="sygtasks-icon-button" aria-label="Create board" onClick={onAdd}><Plus aria-hidden="true" /></button></header>
@@ -126,6 +126,7 @@ export function BoardRail({ boards, selectedId, onAdd, onSelect }: { boards: Syg
         ))}
         {!boards.length ? <div className="sygtasks-board-rail__empty"><ClipboardList aria-hidden="true" size={22} /><span>No authorized boards yet.</span></div> : null}
       </nav>
+      <button type="button" className="sygtasks-button sygtasks-button--secondary" onClick={onArchives}>Archived boards</button>
     </aside>
   )
 }

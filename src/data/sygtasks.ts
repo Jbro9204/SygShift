@@ -477,6 +477,32 @@ export async function getSygTasksWorklist(input: SygTasksWorklistQuery = {}): Pr
   return sygTasksWorklistSchema.parse(data)
 }
 
+export async function restoreSygTaskBoard(
+  board: Pick<SygTaskBoard, 'id' | 'version' | 'archivedAt' | 'scope' | 'ownerEmployeeId'>,
+  employeeId: string,
+  clientRequestId: string = crypto.randomUUID(),
+) {
+  const { data, error } = await getSupabaseClient().rpc('restore_sygtasks_board', {
+    target_board_id: z.string().uuid().parse(board.id),
+    target_expected_version: z.number().int().positive().parse(board.version),
+    target_archived_at: z.string().datetime({ offset: true }).parse(board.archivedAt),
+    target_client_request_id: z.string().uuid().parse(clientRequestId),
+  })
+  if (error || !z.object({
+    action: z.literal('restore_board'),
+    boardId: z.literal(board.id),
+    version: z.literal(board.version + 1),
+    changed: z.literal(true),
+    clientRequestId: z.literal(clientRequestId),
+  }).safeParse(data).success) throw new Error('Board restoration could not be confirmed.')
+  const { employeeId: actor, selectedBoard: current } = await getSygTasksWorkspace({ boardId: board.id, pageSize: 5 })
+  if (actor !== employeeId || !current?.canManageBoard || current.id !== board.id || current.archivedAt !== null ||
+      current.version !== board.version + 1 || current.ownerEmployeeId !== board.ownerEmployeeId || current.scope !== board.scope) {
+    throw new Error('The restored board could not be verified.')
+  }
+  return current
+}
+
 export async function createSygTask(
   input: CreateSygTaskInput,
   options: { clientRequestId?: string } = {},

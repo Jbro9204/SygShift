@@ -1,4 +1,5 @@
 import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
+import { RestoreBoardDialog } from '../components/sygtasks/RestoreBoardDialog'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useSygTasksCreation } from '../hooks/useSygTasksCreation'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -92,6 +93,7 @@ export function SygTasksPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<5 | 10 | 20 | 50>(20)
   const [boardSettingsOpen, setBoardSettingsOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
 
   const workspaceQuery = useInfiniteQuery({
@@ -247,11 +249,11 @@ export function SygTasksPage() {
       <SygTasksErrorNotice error={pageActionError} />
       {workspaceQuery.isRefetchError || worklistQuery.isRefetchError ? <SygTasksErrorNotice error={workspaceQuery.error ?? worklistQuery.error} /> : null}
       <div className={`sygtasks-layout${mode === 'my-work' ? ' sygtasks-layout--my-work' : ''}`}>
-        {mode === 'boards' ? <BoardRail boards={authorizedBoards} selectedId={selectedBoard?.id} onAdd={openCreateBoard} onSelect={(board) => navigate(sygTaskPath(board.id))} /> : null}
+        {mode === 'boards' ? <BoardRail boards={authorizedBoards} selectedId={selectedBoard?.id} onAdd={openCreateBoard} onArchives={() => { setSuccess(null); setArchiveOpen(true) }} onSelect={(board) => navigate(sygTaskPath(board.id))} /> : null}
         <section className="sygtasks-main">
           <header className="sygtasks-main__heading">
             <div><p>{mode === 'my-work' ? 'Personal focus' : selectedBoard?.scope ?? 'Workspace'}</p><h2>{mode === 'my-work' ? 'My Work' : selectedBoard?.name ?? 'Choose a board'}</h2><span>{mode === 'my-work' ? 'My Work counts current tasks you own, follow, review or are assigned. The sidebar badge counts unread updates and active alarms.' : selectedBoard?.description || 'Work shared with this board.'}</span>{mode === 'my-work' ? <SygilantRelatedWork workflow="tasks" /> : null}</div>
-            {mode === 'boards' && selectedBoard ? <div>{selectedBoard.canManageBoard ? <button type="button" className="sygtasks-button sygtasks-button--secondary" onClick={openBoardSettings}><Settings2 aria-hidden="true" size={17} />Board Settings</button> : null}{selectedBoard.canCreateTask ? <button type="button" className="sygtasks-button sygtasks-button--primary" onClick={openCreateTask}><Plus aria-hidden="true" size={17} />New Task</button> : null}</div> : null}
+            {mode === 'boards' && selectedBoard && !selectedBoard.archivedAt ? <div>{selectedBoard.canManageBoard ? <button type="button" className="sygtasks-button sygtasks-button--secondary" onClick={openBoardSettings}><Settings2 aria-hidden="true" size={17} />Board Settings</button> : null}{selectedBoard.canCreateTask ? <button type="button" className="sygtasks-button sygtasks-button--primary" onClick={openCreateTask}><Plus aria-hidden="true" size={17} />New Task</button> : null}</div> : null}
           </header>
           {mode === 'my-work' ? <SygTasksSummary summary={summary} /> : null}
           {mode === 'boards' && !selectedBoard ? <div className="sygtasks-empty sygtasks-empty--board"><ClipboardList aria-hidden="true" size={34} /><h3>No board selected</h3><p>Create your first board or choose an authorized board from the rail.</p><button type="button" className="sygtasks-button sygtasks-button--primary" onClick={openCreateBoard}><Plus aria-hidden="true" size={17} />New Board</button></div> : <>
@@ -261,6 +263,17 @@ export function SygTasksPage() {
           </>}
         </section>
       </div>
+      {archiveOpen ? <RestoreBoardDialog
+        key={workspace.employeeId} employeeId={workspace.employeeId} manageShared={workspace.permissions.manageShared}
+        onClose={() => { setArchiveOpen(false); void invalidateSygTasks() }}
+        onRestored={(board) => {
+          setArchiveOpen(false)
+          clearFilters()
+          setSuccess('Board restored. Current tasks are available again.')
+          setMode('boards')
+          navigate(sygTaskPath(board.id))
+          void invalidateSygTasks()
+        }} /> : null}
       {createBoardOpen ? <CreateBoardDialog
         key={creation.scope}
         recovered={creation.restored?.kind === 'board' ? creation.restored : undefined}

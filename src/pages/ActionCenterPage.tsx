@@ -1,6 +1,6 @@
 import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -506,9 +506,17 @@ export function ActionCenterPage() {
     refetchOnWindowFocus: actionQuery.data?.training.some(opensInMyLearning) ? 'always' : false,
   })
   const [busyId, setBusyId] = useState<string | null>(null)
+  const pendingNotices = useRef(new Set<string>())
 
   const mutation = useMutation({
-    mutationFn: ({ type, id, attestation, viewed }: { type: 'announcement' | 'training' | 'schedule'; id: string; attestation?: string; viewed?: boolean }) => viewed ? markEmployeeActionViewed(type, id) : completeEmployeeAction(type, id, attestation),
+    mutationFn: async ({ type, id, attestation, viewed }: { type: 'announcement' | 'training' | 'schedule'; id: string; attestation?: string; viewed?: boolean }) => {
+      if (viewed) return markEmployeeActionViewed(type, id)
+      const result = await completeEmployeeAction(type, id, attestation)
+      if (type === 'announcement' && result.announcements.some(item => item.id === id)) {
+        throw new Error('The acknowledgment was not confirmed. Check your current notices before trying again.')
+      }
+      return result
+    },
     onMutate: ({ id }) => setBusyId(id),
     onSuccess: async (data, variables) => {
       queryClient.setQueryData(['employee-action-center'], data)
@@ -520,8 +528,26 @@ export function ActionCenterPage() {
       ])
       if (!variables.viewed) notifySessionContextChanged()
     },
-    onSettled: () => setBusyId(null),
+    onError: async (_, variables) => {
+      if (variables.type === 'announcement' && !variables.viewed) {
+        await queryClient.invalidateQueries({ queryKey: ['employee-action-center'], exact: true })
+      }
+    },
+    onSettled: (_, _error, variables) => {
+      if (variables.type === 'announcement' && !variables.viewed) pendingNotices.current.delete(variables.id)
+      setBusyId(null)
+    },
   })
+
+  function completeAction(type: 'announcement' | 'training' | 'schedule', id: string, attestation?: string) {
+    // React Query updates busyId asynchronously. Guard same-turn confirmation
+    // taps across both action tabs without blocking a different notice.
+    if (type === 'announcement') {
+      if (pendingNotices.current.has(id)) return
+      pendingNotices.current.add(id)
+    }
+    mutation.mutate({ type, id, attestation })
+  }
 
   const hrTaskMutation = useMutation({
     mutationFn: ({ taskId, note }: { taskId: string; note: string }) => completeHrAutomationTask(taskId, note),
@@ -620,8 +646,8 @@ export function ActionCenterPage() {
           </div> : null}
         </section>
       ) : null}
-      {tab === 'attention' && attentionActions ? <><CorrectiveActionItems items={attentionCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={attentionHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={attentionActions} busyId={busyId} emptyCopy={{ title: 'Nothing needs your attention', body: 'New required announcements, training, schedules, HR actions, and private employment records will appear here.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={allSourcesReady && !attentionHrTasks.length && !attentionCorrectiveActions.length} /></> : null}
-      {tab === 'in_progress' && inProgressActions ? <><CorrectiveActionItems items={inProgressCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={inProgressHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={inProgressActions} busyId={busyId} emptyCopy={{ title: 'Nothing is in progress', body: 'Opening an assigned action moves it here until it is completed.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={(type, id, attestation) => mutation.mutate({ type, id, attestation })} showEmpty={allSourcesReady && !inProgressHrTasks.length && !inProgressCorrectiveActions.length} /></> : null}
+      {tab === 'attention' && attentionActions ? <><CorrectiveActionItems items={attentionCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={attentionHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={attentionActions} busyId={busyId} emptyCopy={{ title: 'Nothing needs your attention', body: 'New required announcements, training, schedules, HR actions, and private employment records will appear here.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={completeAction} showEmpty={allSourcesReady && !attentionHrTasks.length && !attentionCorrectiveActions.length} /></> : null}
+      {tab === 'in_progress' && inProgressActions ? <><CorrectiveActionItems items={inProgressCorrectiveActions} onOpen={(item) => { setSelectedCorrectiveAction(item); setCorrectiveError(null) }} /><HrAutomationActions busyId={busyId} onOpen={openHrTask} tasks={inProgressHrTasks} /><EmployeeActions employeeTimeZone={sessionQuery.data.timeZone} data={inProgressActions} busyId={busyId} emptyCopy={{ title: 'Nothing is in progress', body: 'Opening an assigned action moves it here until it is completed.' }} onOpen={(type, id) => mutation.mutate({ type, id, viewed: true })} onComplete={completeAction} showEmpty={allSourcesReady && !inProgressHrTasks.length && !inProgressCorrectiveActions.length} /></> : null}
       {tab === 'history' ? <ActionHistoryWorkspace employeeTimeZone={sessionQuery.data.timeZone} canViewTeam={canViewTeamHistory} /> : null}
       {tab === 'history' && canViewTeamHistory ? <RequiredActionsTeamQueue /> : null}
       {tab === 'history' && canReport ? <section className="panel action-report"><div className="section-heading"><div><p className="eyebrow">Compliance</p><h2>Completion reporting</h2></div><button className="secondary-button" disabled={!reportQuery.data} onClick={() => reportQuery.data && downloadText(trainingComplianceCsv(reportQuery.data), `sygshift-training-completion-${new Date().toISOString().slice(0, 10)}.csv`)} type="button"><Download aria-hidden="true" size={17} />Export training</button></div><div className="action-report-grid"><article><span>Announcement records</span><strong>{reportQuery.data?.announcements.length ?? 0}</strong></article><article><span>Training records</span><strong>{reportQuery.data?.training.length ?? 0}</strong></article><article><span>Schedule records</span><strong>{reportQuery.data?.schedules.length ?? 0}</strong></article></div></section> : null}

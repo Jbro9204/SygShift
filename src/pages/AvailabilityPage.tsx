@@ -1,10 +1,11 @@
 import { SygilantRelatedWork } from '../components/SygilantRelatedWork'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addDays, format } from 'date-fns'
 import { CalendarCheck2, DatabaseZap, ShieldAlert } from 'lucide-react'
 import { DataStatePanel } from '../components/DataStatePanel'
 import {
+  AvailabilityConflict,
   decideAvailability,
   getAvailabilityWorkspace,
   submitAvailability,
@@ -74,6 +75,7 @@ export function AvailabilityPage() {
   const todayKey = format(operationalToday(), 'yyyy-MM-dd')
   const throughKey = format(addDays(operationalToday(), 42), 'yyyy-MM-dd')
   const [message, setMessage] = useState<string | null>(null)
+  const submitting = useRef(false)
   const availabilityQuery = useQuery({
     queryKey: ['availability-workspace', todayKey, throughKey],
     queryFn: () => getAvailabilityWorkspace(todayKey, throughKey),
@@ -90,6 +92,11 @@ export function AvailabilityPage() {
   )
   const submitMutation = useMutation({
     mutationFn: submitAvailability,
+    retry: false,
+    onError: async (error) => {
+      if (error instanceof AvailabilityConflict) await queryClient.invalidateQueries({ queryKey: ['availability-workspace'] })
+    },
+    onSettled: () => { submitting.current = false },
     onSuccess: async () => {
       setMessage(privileged ? 'Availability saved and approved.' : 'Availability submitted for review.')
       await queryClient.invalidateQueries({ queryKey: ['availability-workspace'] })
@@ -108,6 +115,9 @@ export function AvailabilityPage() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (submitting.current) return
+    submitting.current = true
+    setMessage(null)
     const formElement = event.currentTarget
     const form = new FormData(formElement)
     submitMutation.mutate({
@@ -145,13 +155,18 @@ export function AvailabilityPage() {
         <DataStatePanel icon={CalendarCheck2} title="Loading availability">
           <p>Checking availability and pending review items.</p>
         </DataStatePanel>
-      ) : availabilityQuery.isError ? (
+      ) : !availabilityQuery.data ? (
         <DataStatePanel icon={ShieldAlert} title="Availability unavailable" tone="error">
-          <p>{availabilityQuery.error.message}</p>
+          <p>{availabilityQuery.error?.message}</p>
         </DataStatePanel>
       ) : (
         <>
           {message ? <div className="form-feedback form-feedback--success" role="status">{message}</div> : null}
+          {availabilityQuery.isRefetchError ? <div className="inline-alert" role="alert">
+            Availability could not be refreshed. The records below may be out of date.
+            <button className="secondary-button" type="button" disabled={availabilityQuery.isFetching}
+              onClick={() => void availabilityQuery.refetch()}>Refresh records</button>
+          </div> : null}
           {submitMutation.isError ? <div className="inline-alert" role="alert">{submitMutation.error.message}</div> : null}
           {decisionMutation.isError ? <div className="inline-alert" role="alert">{decisionMutation.error.message}</div> : null}
 
@@ -224,22 +239,22 @@ export function AvailabilityPage() {
               </form>
             </section>
 
-            {privileged ? (
+            {privileged || pendingRecords.length > 0 ? (
               <section className="panel availability-panel" aria-labelledby="availability-review-title">
                 <div className="section-heading">
                   <div>
-                    <p className="eyebrow">Review</p>
+                    <p className="eyebrow">{privileged ? 'Review' : 'My records'}</p>
                     <h2 id="availability-review-title">Pending availability</h2>
                   </div>
                 </div>
                 {pendingRecords.length ? pendingRecords.map((record) => (
                   <AvailabilityCard
                     key={record.id}
-                    onDecision={(target, decision) => {
+                    onDecision={privileged ? (target, decision) => {
                       const note = decision === 'declined' ? window.prompt('Decline note required')?.trim() ?? '' : null
                       if (decision === 'declined' && !note) return
                       decisionMutation.mutate({ requestId: target.id, decision, note })
-                    }}
+                    } : undefined}
                     pending={decisionMutation.isPending}
                     record={record}
                   />

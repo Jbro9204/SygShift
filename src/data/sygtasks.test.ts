@@ -14,6 +14,7 @@ import {
   manageSygTaskRecurringSeries,
   manageMySygTasksAlarm,
   mutateSygTasks,
+  restoreSygTaskBoard,
   sygTaskPath,
 } from './sygtasks'
 
@@ -98,6 +99,42 @@ function worklist() {
 
 describe('SygTasks data boundary', () => {
   beforeEach(() => rpc.mockReset())
+
+  const archivedAt = '2026-12-29T17:05:00.123456+00:00'
+  const archive = { id: boardId, ownerEmployeeId: employeeId, version: 1, archivedAt, scope: 'team' as const }
+  const receipt = { action: 'restore_board', changed: true, boardId, version: 2, clientRequestId: requestId }
+  const active = { ...workspace().selectedBoard, canManageBoard: true, version: 2 }
+
+  it('restores only the exact reviewed archive and verifies a fresh workspace before reporting success', async () => {
+    rpc.mockResolvedValueOnce({ data: receipt }).mockResolvedValueOnce({ data: { ...workspace(), selectedBoard: active } })
+    await expect(restoreSygTaskBoard(archive, employeeId, requestId)).resolves.toMatchObject(active)
+    expect(rpc).toHaveBeenNthCalledWith(1, 'restore_sygtasks_board', {
+      target_board_id: boardId, target_expected_version: 1, target_archived_at: archivedAt, target_client_request_id: requestId,
+    })
+    expect(rpc).toHaveBeenNthCalledWith(2, 'get_sygtasks_workspace', expect.objectContaining({ target_board_id: boardId, target_include_archived: false }))
+    expect(rpc).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([{ boardId: taskId }, { version: 1 }, { changed: false }, { clientRequestId: taskId }, { action: 'create_board' }])(
+    'rejects a mismatched restore receipt without retrying: %j', async difference => {
+      rpc.mockResolvedValueOnce({ data: { ...receipt, ...difference } })
+      await expect(restoreSygTaskBoard(archive, employeeId, requestId)).rejects.toThrow(/could not be confirmed/)
+      expect(rpc).toHaveBeenCalledTimes(1)
+    },
+  )
+  it.each([{ version: 3 }, { archivedAt }, { scope: 'personal' }, { id: taskId }, { canManageBoard: false }, { ownerEmployeeId: taskId }])(
+    'rejects an uncertain workspace after restore: %j', async difference => {
+      rpc.mockResolvedValueOnce({ data: receipt }).mockResolvedValueOnce({ data: { ...workspace(), selectedBoard: { ...active, ...difference } } })
+      await expect(restoreSygTaskBoard(archive, employeeId, requestId)).rejects.toThrow(/could not be verified/)
+      expect(rpc).toHaveBeenCalledTimes(2)
+    },
+  )
+  it('does not submit an active board or confirm a result from another user', async () => {
+    await expect(restoreSygTaskBoard({ ...archive, archivedAt: null }, employeeId, requestId)).rejects.toThrow()
+    expect(rpc).not.toHaveBeenCalled()
+    rpc.mockResolvedValueOnce({ data: receipt }).mockResolvedValueOnce({ data: { ...workspace(), selectedBoard: active, employeeId: taskId } })
+    await expect(restoreSygTaskBoard(archive, employeeId, requestId)).rejects.toThrow(/could not be verified/)
+  })
 
   it('requests a bounded workspace and validates the response', async () => {
     rpc.mockResolvedValue({ data: workspace(), error: null })

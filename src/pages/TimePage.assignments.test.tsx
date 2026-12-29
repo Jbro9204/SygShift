@@ -2,6 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { zonedLocalDateTimeToUtc } from '../data/timeOperations'
+import { previewMissingPunches } from '../time/assignmentRepair'
 import { TimeMaintenanceWorkbench } from './TimePage'
 
 const manager = 'f1100000-0000-4000-8000-000000000001'
@@ -17,6 +19,7 @@ const first = {
 }
 const second = { ...first, shiftId: 'f5500000-0000-4000-8000-000000000002', startsAt: first.endsAt, endsAt: '2026-12-20T13:00:00.000Z' }
 const person = { id: employeeId, name: 'Test Alpha', displayName: 'Test Alpha', username: 'test-alpha', employmentType: 'hourly', timeZone }
+const namesake = { ...person, id: 'f2200000-0000-4000-8000-000000000002', username: 'test-alpha-other' }
 
 function punch(shift: typeof first, n: number, kind: string, effectiveAt: string) {
   return {
@@ -38,7 +41,7 @@ vi.mock('../lib/supabase', () => ({ isSupabaseConfigured: true, getSupabaseClien
 vi.mock('../data/auth', () => ({ getSessionContext: async () => ({ employeeId: manager, permissions: state.permissions, hasMfa: true }) }))
 vi.mock('../data/timekeeping', async originalModule => ({
   ...await originalModule<typeof import('../data/timekeeping')>(),
-  getTimeMaintenance: async () => ({ ...period, employees: [person],
+  getTimeMaintenance: async () => ({ ...period, employees: [person, namesake],
     serverTimestamp: state.active ? '2026-12-20T01:01:00Z' : serverTimestamp, events: state.events }),
   // The location picker returns only one same-post option, even on a double.
   getTimeMaintenanceShiftOptions: async () => [{
@@ -92,7 +95,8 @@ beforeEach(() => {
   state.rpc.mockReset().mockImplementation(async (name: string, args: unknown) => {
     if (name === 'get_timekeeping_operations_workspace') return { data: {
       serverTimestamp, canViewOperations: true, canCreateManualEntry: true, canReviewAdjustments: false,
-      canResolveExceptions: false, canReportCallOff: false, employees: [person], shifts: state.completed ? [] : [first, second],
+      canResolveExceptions: false, canReportCallOff: false, employees: [person, namesake],
+      shifts: state.completed ? [] : [first, second, { ...second, employeeId: namesake.id }],
       exceptions: [], adjustmentRequests: [], alerts: [],
     } }
     if (name === 'get_shift_time_editor') return { data: {
@@ -104,6 +108,18 @@ beforeEach(() => {
 })
 
 describe('Assigned timecard repairs', () => {
+  it('counts nine elapsed hours on a 22–06 Denver fall-back assignment and never guesses a repeated hour', () => {
+    const startsAt = zonedLocalDateTimeToUtc('2026-10-31T22:00', timeZone)
+    const endsAt = zonedLocalDateTimeToUtc('2026-11-01T06:00', timeZone)
+    expect(previewMissingPunches({ ...second, startsAt, endsAt }, [], [], [
+      { kind: 'clock_in', effectiveAt: startsAt }, { kind: 'clock_out', effectiveAt: endsAt },
+    ])).toEqual({ minutes: 540, outside: false, long: false })
+    expect(() => zonedLocalDateTimeToUtc('2026-11-01T01:30', timeZone)).toThrow(/occurs twice/)
+    for (const occurrenceInstant of ['2026-11-01T07:30:00.000Z', '2026-11-01T08:30:00.000Z']) {
+      expect(zonedLocalDateTimeToUtc('2026-11-01T01:30', timeZone, { occurrenceInstant })).toBe(occurrenceInstant)
+    }
+  })
+
   it('keeps the verified single punch available while the assignment is still in progress', async () => {
     state.active = true
     state.events = []
@@ -168,6 +184,7 @@ describe('Assigned timecard repairs', () => {
       target_version: 'empty', target_reason: 'Verified synthetic work interval.', target_confirmed: true,
       target_edits: added.map(({ kind, effectiveAt }) => ({ kind, effectiveAt, voided: false })),
     })
+    expect(state.rpc.mock.calls.some(([, args]) => args?.target_employee_id === namesake.id)).toBe(false)
     expect(schedule.getByText(/Complete records: 12h 0m worked/)).toBeVisible()
     expect(schedule.getByRole('button', { name: /Automatic/ })).toBeVisible()
     expect(schedule.queryByText('Add missing shift')).toBeNull()

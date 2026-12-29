@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ActionCenterPage } from './ActionCenterPage'
 
@@ -49,6 +49,25 @@ describe('McTester guard Action Center', () => {
     })
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('keeps one notice confirmation in flight, refreshes an uncertain receipt and waits for a deliberate retry', async () => {
+    mock.fetch.mockResolvedValue(Response.json({ enabled: true, total: 0, tasks: [] }))
+    mount()
+    const button = await screen.findByRole('button', { name: /I acknowledge/ })
+    let reply!: (value: unknown) => void
+    const pending = new Promise(resolve => { reply = resolve })
+    mock.rpc.mockImplementationOnce(() => pending)
+    const submissions = () => mock.rpc.mock.calls.filter(([name]) => name === 'complete_employee_action')
+    await act(async () => { button.click(); button.click() })
+    await waitFor(() => expect(submissions().length).toBeGreaterThan(0))
+    await act(async () => reply(actions(true)))
+    expect(submissions()).toHaveLength(1)
+    expect(await screen.findByText(/acknowledgment was not confirmed/i)).toBeVisible()
+    expect(mock.rpc.mock.calls.filter(([name]) => name === 'get_employee_action_center')).toHaveLength(2)
+    fireEvent.click(await screen.findByRole('button', { name: /I acknowledge/ }))
+    expect(await screen.findByText('Nothing needs your attention')).toBeVisible()
+    expect(submissions()).toHaveLength(2)
+  })
 
   it('shows the employee and recorded shift time before acknowledging a schedule', async () => {
     mock.fetch.mockResolvedValue(Response.json({ enabled: true, total: 0, tasks: [] }))
