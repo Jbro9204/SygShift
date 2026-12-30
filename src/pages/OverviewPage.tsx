@@ -29,7 +29,7 @@ import { getActiveAnnouncementBanners, isCurrentBanner } from '../data/announcem
 import { useAlertClock } from '../lib/useAlertClock'
 import { getMaintenanceStatus } from '../data/maintenance'
 import { getSessionContext, type SessionContext } from '../data/auth'
-import { getOpenOpportunities, opportunityLocation, opportunityTitle } from '../data/opportunities'
+import { getOpenOpportunities, opportunityLocation, opportunityTitle, trainingOpportunityVisible } from '../data/opportunities'
 import { getOverviewMetrics, overviewMetricNote, type OverviewMetrics } from '../data/overview'
 import { getRequestCenter, type RequestCenter } from '../data/requests'
 import { getWeeklySchedule, scheduleReadScope } from '../data/schedule'
@@ -348,8 +348,9 @@ export function OverviewPage() {
           onRetryAnnouncements={() => void announcementsQuery.refetch()}
           onRetryOpportunities={() => void opportunitiesQuery.refetch()}
           onRetryRequests={() => void requestsQuery.refetch()}
-          opportunity={opportunitiesQuery.data?.opportunities
+          opportunity={!session || opportunitiesQuery.data?.employeeId !== session.employeeId ? null : opportunitiesQuery.data.opportunities
             .filter((item) => new Date(item.ends_at).getTime() >= Date.now())
+            .filter((item) => trainingOpportunityVisible(item, Boolean(session?.trainingWindow)))
             .sort((left, right) => new Date(left.starts_at).getTime() - new Date(right.starts_at).getTime())[0] ?? null}
           pendingRequests={pendingRequestCount(requestsQuery.data)}
           requestsAllowed={requestsAllowed}

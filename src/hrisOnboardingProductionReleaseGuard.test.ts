@@ -38,10 +38,11 @@ describe('HR onboarding production release', () => {
   })
 
   it('keeps company welcome and account setup as separate audited deliveries', () => {
-    expect(worker).toContain("recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, 'welcome'")
-    expect(worker).toContain("recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, 'account_setup'")
-    expect(worker).toContain('await sendWelcomeEmail(environment, target)')
-    expect(worker).toContain('await sendLoginInstructions(environment, target, result.password)')
+    expect(worker).toContain("recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, kind, 'sent'")
+    expect(worker).toContain("recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, kind, 'failed'")
+    expect(worker).toContain("await deliver('welcome', () => sendWelcomeEmail(environment, target))")
+    expect(worker).toContain("await deliver('account_setup', () => sendActivationEmail(environment, recipientTarget, activation.url))")
+    expect(worker).not.toContain('generateTemporaryPassword')
     expect(page).toContain('Separate communications')
     expect(page).toContain('Company welcome')
     expect(page).toContain('Account setup')

@@ -550,7 +550,7 @@ function sharedIdentityValidationFailures(
 }
 
 async function loadLocalIdentity(employeeId: string, config: SharedIdentityConfiguration): Promise<LocalIdentity> {
-  const payload = await callServiceRpc('service_get_employee_login_email_target', {
+  const payload = await callServiceRpc('service_get_employee_shared_identity_target', {
     target_employee_id: employeeId,
   }, config) as Partial<LocalIdentity> | null
   if (

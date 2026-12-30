@@ -109,10 +109,34 @@ describe('Tamarac / ZW checkpoint evidence transport', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it.each([0, -1, NaN, Infinity, 3600.1])('rejects unusable video duration %s before authorization', async duration => {
+  it.each([0, -1, NaN, 3600.1])('rejects unusable video duration %s before authorization', async duration => {
     videoMetadata(duration)
     vi.stubGlobal('fetch', vi.fn())
     await expect(run(videoFile())).rejects.toThrow(/between 1 second/)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([0, 1])('recovers a finite duration from a v%s movie header when the browser cannot decode the file', async (version) => {
+    videoMetadata(NaN)
+    const header = new DataView(new ArrayBuffer(64))
+    header.setUint32(0, 64)
+    header.setUint32(4, 0x6d6f6f76)
+    header.setUint32(8, 56)
+    header.setUint32(12, 0x6d766864)
+    header.setUint8(16, version)
+    header.setUint32(version ? 36 : 28, 1000)
+    header.setUint32(version ? 44 : 32, 9100)
+    const fetcher = vi.fn().mockResolvedValueOnce(authorization(false)).mockResolvedValueOnce(receipt())
+    vi.stubGlobal('fetch', fetcher)
+    await run(new File([header.buffer], 'test.mp4', { type: 'video/mp4' }))
+    expect(JSON.parse(String(fetcher.mock.calls[0][1].body)).durationSeconds).toBe(10)
+  })
+
+  it('rejects an unreadable recording or a renamed file before authorization', async () => {
+    videoMetadata(NaN)
+    vi.stubGlobal('fetch', vi.fn())
+    await expect(run(new File(['invalid'], 'test.mp4', { type: 'video/mp4' }))).rejects.toThrow(/duration could not/)
+    await expect(run(new File(['bad'], 'test.jpg', { type: 'text/html' }))).rejects.toThrow(/JPEG/)
     expect(fetch).not.toHaveBeenCalled()
   })
 

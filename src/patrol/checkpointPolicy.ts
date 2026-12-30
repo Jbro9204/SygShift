@@ -64,6 +64,10 @@ export function dutyEvent(dashboard: TimekeepingDashboard, target: PatrolAssignm
 
 export function evidenceFileIssue(file: File) {
   if (!file.size) return 'The selected file is empty.'
+  const name = file.name.toLowerCase()
+  if (file.type === 'image/heic' || file.type === 'image/heif' || name.endsWith('.heic') || name.endsWith('.heif')) {
+    return 'HEIC photos are not supported. Choose a JPEG, PNG or WebP photo.'
+  }
   if (!['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime', 'video/webm'].includes(file.type)) {
     return 'Choose a JPEG, PNG or WebP photo, or an MP4, MOV or WebM video.'
   }

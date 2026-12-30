@@ -1059,10 +1059,10 @@ describe('Cloudflare Worker boundary', () => {
     )
     const payload = await response.json() as { detail: string; error: string }
 
-    expect(response.status).toBe(409)
-    expect(payload.error).toBe('email_recipient_suppressed')
-    expect(payload.detail).toContain('Add a personal email')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(response.status).toBe(410)
+    expect(payload.error).toBe('temporary_password_disabled')
+    expect(send).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(send).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
@@ -3149,7 +3149,7 @@ describe('Cloudflare Worker boundary', () => {
     expect(message.subject).toBe('Welcome to SygShift')
     expect(message.text).toContain('Hello Lorinda,')
     expect(message.text).toContain('Guardianship Security’s scheduling and timekeeping system')
-    expect(message.text).toContain('You will receive a separate Login Instructions email')
+    expect(message.text).not.toContain('activation link')
     expect(message.text).toContain('IT and Business Development Engineer')
     expect(message.text).toContain('jbrown@guardianshipsecurity.net')
     expect(message.text).not.toContain('still testing')
@@ -3168,14 +3168,15 @@ describe('Cloudflare Worker boundary', () => {
       existingAuthUserId: null,
       requiresMfa: false,
       role: 'guard',
-      status: 'active',
+      status: 'onboarding',
       username: 'tguard',
-    }, 'Temporary!234', 'https://app.sygilant.us/')
+    }, 'https://sygilant.us/activate#token=' + 'b'.repeat(64))
 
-    expect(message.subject).toBe('Your SygShift Login Is Ready')
+    expect(message.subject).toBe('Activate your SygShift account')
     expect(message.text).toContain('Hello Taylor,')
-    expect(message.text).toContain('Confirm that the SygShift Home page opens.')
-    expect(message.text).toContain('Temporary password: Temporary!234')
+    expect(message.text).toContain('After activation, sign in at https://sygilant.us.')
+    expect(message.text).not.toContain('Temporary password:')
+    expect(message.text).toContain('https://sygilant.us/activate#token=' + 'b'.repeat(64))
     expect(message.text).not.toContain('Authenticator')
     expect(message.text).not.toContain('multi-factor')
     expect(message.html).not.toContain('Authenticator')
@@ -3192,11 +3193,11 @@ describe('Cloudflare Worker boundary', () => {
       existingAuthUserId: null,
       requiresMfa: true,
       role: 'scheduler',
-      status: 'active',
+      status: 'onboarding',
       username: 'mscheduler',
-    }, 'Temporary!234', 'https://app.sygilant.us/')
+    }, 'https://sygilant.us/activate#token=' + 'b'.repeat(64))
 
-    expect(message.subject).toBe('Your SygShift Login Is Ready — Authenticator Setup Required')
+    expect(message.subject).toBe('Activate your SygShift account')
     expect(message.text).toContain('Microsoft Authenticator or Google Authenticator')
     expect(message.text).toContain('It is not sent by email or text message.')
     expect(message.text).toContain('Do not scan it with your regular phone camera.')

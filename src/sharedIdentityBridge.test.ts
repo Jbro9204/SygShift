@@ -64,7 +64,7 @@ describe('Sygilant to SygSphere shared session bridge', () => {
       if (url === `${environment.SYGSHIFT_SHARED_IDENTITY_INTROSPECTION_URL}?canonical=true`) {
         return json({ identity: sharedIdentity() })
       }
-      if (url.includes('/rest/v1/rpc/service_get_employee_login_email_target')) return json(localIdentity())
+      if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) return json(localIdentity())
       if (url.includes('/auth/v1/admin/generate_link')) {
         return json({ action_link: 'https://project.supabase.co/auth/v1/verify?token=opaque&type=magiclink&redirect_to=https%3A%2F%2Fapp.sygilant.us%2Fauth%2Fshared-identity%2Fcallback' })
       }
@@ -359,7 +359,7 @@ describe('Sygilant to SygSphere shared session bridge', () => {
       const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null
       calls.push({ body, url })
       if (url.includes('/api/apps/sygshift/introspect')) return json({ identity: sharedIdentity('/') })
-      if (url.includes('/rest/v1/rpc/service_get_employee_login_email_target')) return json(localIdentity())
+      if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) return json(localIdentity())
       if (url.includes('/auth/v1/admin/generate_link')) {
         return json({ action_link: 'https://project.supabase.co/auth/v1/verify?token=opaque&type=magiclink&redirect_to=https%3A%2F%2Fapp.sygilant.us%2Fauth%2Fshared-identity%2Fcallback' })
       }
@@ -418,7 +418,7 @@ describe('Sygilant to SygSphere shared session bridge', () => {
       if (url.includes('/api/apps/sygshift/introspect')) {
         return json({ identity: sharedIdentity('/', { roleId: authorityRole }) })
       }
-      if (url.includes('/rest/v1/rpc/service_get_employee_login_email_target')) {
+      if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) {
         return json(localIdentity({ role: localRole }))
       }
       if (url.includes('/auth/v1/admin/generate_link')) {
@@ -482,11 +482,63 @@ describe('Sygilant to SygSphere shared session bridge', () => {
     expect(response?.headers.get('set-cookie')).toContain('__Host-sygshift-shared-session=; Max-Age=0')
   })
 
+  it('opens shared sign-in for a completed Guard test account with an internal auth alias', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/apps/sygshift/introspect')) {
+        return json({ identity: { ...sharedIdentity('/', { assuranceLevel: 'aal1', roleId: 'guard' }), externalUsername: 'synthetictraining' } })
+      }
+      if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) {
+        return json(localIdentity({ requiresMfa: false, role: 'guard', username: 'synthetictraining' }))
+      }
+      if (url.includes('/auth/v1/admin/generate_link')) {
+        return json({ action_link: 'https://project.supabase.co/auth/v1/verify?token=opaque&type=magiclink&redirect_to=https%3A%2F%2Fapp.sygilant.us%2Fauth%2Fshared-identity%2Fcallback' })
+      }
+      if (url.includes('/auth/v1/verify')) {
+        return json({
+          access_token: accessToken(),
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          refresh_token: 'refresh-token-value',
+          user: { id: authUserId },
+        })
+      }
+      return json({ error: 'unhandled' }, 500)
+    }))
+
+    const received = await handleSharedIdentityRequest(launchRequest({ destination: '/' }), environment, requestId)
+    const launchCookie = cookieValue(received?.headers.get('set-cookie') ?? '', '__Host-sygshift-shared-launch')
+    const response = await handleSharedIdentityRequest(new Request(
+      'https://app.sygilant.us/api/v1/auth/shared-identity/complete',
+      { headers: { cookie: `__Host-sygshift-shared-launch=${launchCookie}` } },
+    ), environment, requestId)
+    expect(response?.status).toBe(303)
+    expect(response?.headers.get('location')).toBe('/auth/shared-identity/callback')
+  })
+
+  it('fails closed when the login target hides a completed training account', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input) => {
+      const url = String(input)
+      if (url.includes('/api/apps/sygshift/introspect')) {
+        return json({ identity: sharedIdentity('/', { assuranceLevel: 'aal1', roleId: 'guard' }) })
+      }
+      if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) return json(null)
+      return json({ error: 'unhandled' }, 500)
+    }))
+    const received = await handleSharedIdentityRequest(launchRequest({ destination: '/' }), environment, requestId)
+    const launchCookie = cookieValue(received?.headers.get('set-cookie') ?? '', '__Host-sygshift-shared-launch')
+    const response = await handleSharedIdentityRequest(new Request(
+      'https://app.sygilant.us/api/v1/auth/shared-identity/complete',
+      { headers: { cookie: `__Host-sygshift-shared-launch=${launchCookie}` } },
+    ), environment, requestId)
+    expect(response?.status).toBe(303)
+    expect(response?.headers.get('location')).toBe('/auth/shared-identity/callback?handoff=failed')
+  })
+
   it('denies an identity that no longer matches the active SygShift account', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input) => {
       const url = String(input)
       if (url.includes('/api/apps/sygshift/introspect')) return json({ identity: sharedIdentity() })
-      if (url.includes('/rest/v1/rpc/service_get_employee_login_email_target')) {
+      if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) {
         return json({ ...localIdentity(), existingAuthUserId: '714c216e-1dba-4201-aa3b-495923e26ad0' })
       }
       return json({ error: 'unhandled' }, 500)
@@ -514,7 +566,7 @@ describe('Sygilant to SygSphere shared session bridge', () => {
         if (url.includes('/api/apps/sygshift/introspect')) {
           return json({ identity: sharedIdentity('/', { assuranceLevel: 'aal1', roleId: identityRole }) })
         }
-        if (url.includes('/rest/v1/rpc/service_get_employee_login_email_target')) {
+        if (url.includes('/rest/v1/rpc/service_get_employee_shared_identity_target')) {
           return json(localIdentity({ requiresMfa: localRequiresMfa, role: localRole }))
         }
         if (url.includes('/auth/v1/admin/generate_link')) {
@@ -582,14 +634,15 @@ function assertionFor(destination: string) {
   return `glsi_v1.${payload}.${'b'.repeat(64)}`
 }
 
-function localIdentity(overrides: { requiresMfa?: boolean, role?: string } = {}) {
+function localIdentity(overrides: { requiresMfa?: boolean, role?: string, username?: string } = {}) {
+  const username = overrides.username ?? 'lucius'
   return {
-    authEmail: 'lucius@accounts.sygshift.invalid',
+    authEmail: `${username}@accounts.sygshift.invalid`,
     employeeId,
     existingAuthUserId: authUserId,
     requiresMfa: overrides.requiresMfa ?? true,
     role: overrides.role ?? 'supervisor',
-    username: 'lucius',
+    username,
   }
 }
 

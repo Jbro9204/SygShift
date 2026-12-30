@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getFloatingPatrolPostScope, getFloatingPatrolScope, getPatrolWorkspace, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, saveFloatingPatrolPostScope, saveFloatingPatrolScope, savePatrolHit, savePatrolRoute, type PatrolRouteInput } from './patrol'
+import { getFloatingPatrolPostScope, getFloatingPatrolScope, getPatrolWorkspace, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, saveFloatingPatrolPostScope, saveFloatingPatrolScope, savePatrolHit, savePatrolRoute, unlinkPatrolRouteShift, type PatrolRouteInput } from './patrol'
 
 const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }))
 vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({ rpc }) }))
@@ -158,6 +158,19 @@ describe('patrol route data contracts', () => {
       rpc.mockResolvedValue({ error: null, data: { ...saved, ...malformed } })
       await expect(getFloatingPatrolPostScope(postId)).rejects.toThrow('could not be verified')
     }
+  })
+
+  it('sends the unlink request with the assignment and reviewed reason', async () => {
+    const assignmentId = crypto.randomUUID()
+    const shiftId = crypto.randomUUID()
+    rpc.mockResolvedValue({ error: null, data: assignmentId })
+    await expect(unlinkPatrolRouteShift(assignmentId, shiftId, 'Route no longer required.')).resolves.toBe(assignmentId)
+    expect(rpc).toHaveBeenCalledWith('unlink_patrol_route_shift', {
+      target_assignment_id: assignmentId, target_shift_id: shiftId, target_reason: 'Route no longer required.',
+    })
+    await expect(unlinkPatrolRouteShift(assignmentId, shiftId, 'short')).rejects.toThrow()
+    rpc.mockResolvedValue({ error: null, data: crypto.randomUUID() })
+    await expect(unlinkPatrolRouteShift(assignmentId, shiftId, 'Route no longer required.')).rejects.toThrow(/receipt did not match/)
   })
 
   it('rejects out-of-scope, fractional and out-of-bounds hits before requesting a write', async () => {

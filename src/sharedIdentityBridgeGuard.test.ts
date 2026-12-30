@@ -19,7 +19,7 @@ describe('shared SygShift release guard', () => {
     expect(worker).toContain("return value === '/' || value === '/sygsphere'")
     expect(worker).toContain('readUnverifiedAssertionDestination(assertion) !== requestedDestination')
     expect(worker).toContain("request.headers.get('origin') !== config.issuer")
-    expect(worker).toContain("service_get_employee_login_email_target")
+    expect(worker).toContain("service_get_employee_shared_identity_target")
     expect(worker).toContain("service_issue_shared_identity_session")
     expect(worker).not.toContain('externalRole')
     expect(migration).toContain('launch_request_id uuid not null unique')

@@ -13807,6 +13807,22 @@ a.home-metric-card:focus-visible {
 
 #main-content {
   min-height: calc(100vh - 76px);
+  padding-top: 0.25rem;
+  scroll-margin-top: 6.5rem;
+}
+
+html {
+  scroll-padding-top: 6.5rem;
+}
+
+@media (max-width: 680px), (max-height: 420px) {
+  html {
+    scroll-padding-top: 8.5rem;
+  }
+
+  #main-content {
+    scroll-margin-top: 8.5rem;
+  }
 }
 
 .login-page,

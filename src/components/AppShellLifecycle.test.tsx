@@ -1610,6 +1610,26 @@ describe('AppShell shared-session lifecycle', () => {
     view.unmount()
   })
 
+  it('preserves only the current checkpoint on a brief offline interruption, then closes on denial', async () => {
+    prepareNativeSession()
+    shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
+    renderShell('/patrol')
+    await screen.findByText('Open checkpoint')
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    try {
+      shared.sessionContextError = new TypeError('Failed to fetch')
+      await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
+      expect(await screen.findByText(/workspace stays open while SygShift reconnects/)).toBeVisible()
+      expect(screen.getByText('Open checkpoint')).toBeVisible()
+      shared.testAccessDenied = true
+      await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
+      expect(await screen.findByRole('heading', { name: 'Secure access is temporarily unavailable' })).toBeVisible()
+      expect(screen.queryByText('Open checkpoint')).toBeNull()
+    } finally {
+      online.mockRestore()
+    }
+  })
+
   it('closes the workspace but preserves sign-in when centralized revalidation is transiently unavailable', async () => {
     prepareSharedSession('platform')
     renderShell('/')
@@ -1856,6 +1876,7 @@ function renderShell(initialEntry: string) {
         <Routes>
           <Route element={<AppShell />}>
             <Route path="/" element={<div>Platform home</div>} />
+            <Route path="/patrol" element={<dialog className="patrol-hit-dialog" open>Open checkpoint</dialog>} />
             <Route path="/support" element={<label>Unsaved note<input /></label>} />
             <Route path="/actions" element={<div>Action Center workspace <Link to="/time">Attempt time route</Link><SygilantRelatedWork workflow="actions" /></div>} />
             <Route path="/hr/people/:employeeId" element={<div>Legacy employee editor</div>} />

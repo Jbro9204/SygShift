@@ -2,7 +2,7 @@ import { scheduleTimeRisk } from '../schedule/scheduleTimeRisk'
 import { useRecoveredSearch } from '../hooks/useScopedRecovery'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { addDays, addWeeks, format, parseISO, startOfWeek } from 'date-fns'
+import { addDays, addWeeks, format, startOfWeek } from 'date-fns'
 import { AlertCircle, BellRing, CalendarCheck2, CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Copy, DatabaseZap, Edit3, MapPin, Maximize2, MoveHorizontal, Plus, Route, Search, Send, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
@@ -756,6 +756,7 @@ function ShiftCard({
       <div className="shift-card__footer">
         {shift.coverage?.marker === 'call_off' && !shift.coverage.replacementEmployeeName ? <span className="shift-tag shift-tag--open">Replacement needed</span> : null}
         {shift.work_type === 'training' ? <span className="shift-tag shift-tag--training">Paid training</span> : null}
+        {shift.post?.site.code === 'STET' || shift.post?.site.code === 'TQTP2' || shift.event?.site?.code === 'STET' || shift.event?.site?.code === 'TQTP2' ? <span className="shift-tag shift-tag--training">Training site</span> : null}
         {source.reviewNeeded ? <span className="shift-tag shift-tag--review">Review needed</span> : null}
         <span className={shift.requires_armed ? 'shift-tag shift-tag--armed' : 'shift-tag'}>
           {shiftRequirementLabel(shift.requires_armed)}
@@ -981,6 +982,7 @@ function EmployeePersonalSchedulePanel({
                           {notes ? <p className="employee-shift-card__notes">{notes}</p> : null}
                           <div className="employee-shift-card__tags">
                             {shift.work_type === 'training' ? <span>Paid training</span> : null}
+                            {shift.post?.site.code === 'STET' || shift.post?.site.code === 'TQTP2' || shift.event?.site?.code === 'STET' || shift.event?.site?.code === 'TQTP2' ? <span>Training site</span> : null}
                             {shift.payrollCategory !== 'regular' ? <span>{payrollCategoryLabel(shift.payrollCategory)}</span> : null}
                             <span>{shift.requires_armed ? 'Armed' : 'Unarmed'}</span>
                             <span>Assigned to you</span>
@@ -5171,7 +5173,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       {canReviewOwnSchedule && !scheduleActions.isError && scheduleActions.data?.filter(item => employeeScheduleWeekKeys.includes(item.weekStartsOn)).map(item => (
         <section className="panel" key={item.id} aria-label="Schedule acknowledgment">
           <strong>Schedule acknowledgment needed · Revision {item.scheduleRevision}</strong>
-          <p>Review your assignments for the week of {format(parseISO(item.weekStartsOn), 'MM/dd/yyyy')} before acknowledging.</p>
+          <p>Review your assignments for the week of {item.weekStartsOn.replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, '$2/$3/$1')} before acknowledging.</p>
           <Link className="primary-action" to={item.status === 'viewed' ? '/actions?tab=in_progress' : '/actions'}>Review in Actions</Link>
         </section>
       ))}

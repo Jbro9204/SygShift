@@ -92,6 +92,13 @@ export async function submitOpportunityRequest(shiftId: string): Promise<string>
   return z.string().uuid().parse(data)
 }
 
+export function trainingOpportunityVisible(opportunity: Opportunity, training: boolean): boolean {
+  if (!training) return true
+  if (opportunity.post && opportunity.event) return false
+  const code = opportunity.post?.site.code ?? opportunity.event?.site?.code ?? ''
+  return code === 'STET' || code === 'TQTP2'
+}
+
 export function opportunityAvailability(opportunity: Opportunity, now = Date.now()): 'open' | 'full' | 'started' {
   if (Date.parse(opportunity.starts_at) <= now) return 'started'
   if (opportunity.assignments.length >= opportunity.headcount_required) return 'full'

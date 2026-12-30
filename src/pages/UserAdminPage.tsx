@@ -27,20 +27,16 @@ import {
   EmployeeRecordRestoreError,
   adminEmailRequestReference,
   createEmployee,
-  credentialsToCsv,
   getEmployeeRemovalPreview,
   getEmployeeSecurityKeys,
   getAdminUserDirectory,
   getRecentlyDeletedEmployees,
-  provisionMissingAccounts,
   requestTestAccess,
   resetEmployeeMfa,
   revokeEmployeeSecurityKey,
   revokeEmployeeTrustedDevices,
   removeSeparatedEmployee,
   restoreRemovedEmployee,
-  sendAllEmployeeLoginEmails,
-  sendEmployeeLoginEmail,
   sendEmployeePasswordReset,
   sendEmployeeWelcomeEmail,
   updateEmployee,
@@ -51,7 +47,6 @@ import {
   type EmployeeStatus,
   type EmploymentType,
   type EmployeeRemovalPreview,
-  type ProvisioningCredential,
   type RecentlyDeletedRecord,
   type RestoreRemovedEmployeeResult,
 } from '../data/adminUsers'
@@ -128,16 +123,6 @@ function replaceDirectoryUser(directory: AdminUserDirectory | undefined, updated
     ...directory,
     users,
   }
-}
-
-function downloadCredentialCsv(credentials: ProvisioningCredential[], filename = 'sygshift-temporary-logins.csv') {
-  const blob = new Blob([credentialsToCsv(credentials)], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  anchor.click()
-  URL.revokeObjectURL(url)
 }
 
 function employeeFormPayload(
@@ -237,7 +222,7 @@ function AccountActivityPanel({ user }: { user: AdminUser }) {
         </div>
         <div>
           <dt>Password</dt>
-          <dd>{user.account.mustChangePassword ? 'Temporary password pending' : `Changed ${formatAccountDateTime(user.account.passwordChangedAt)}`}</dd>
+          <dd>{user.account.mustChangePassword ? 'Password change required' : `Changed ${formatAccountDateTime(user.account.passwordChangedAt)}`}</dd>
         </div>
         <div>
           <dt>MFA</dt>
@@ -492,7 +477,6 @@ export function ManageUserModal({
   const [profileDirty, setProfileDirty] = useState(false)
   const [profileFormVersion, setProfileFormVersion] = useState(0)
   const [profileSaveMessage, setProfileSaveMessage] = useState<string | null>(null)
-  const [loginEmailMessage, setLoginEmailMessage] = useState<string | null>(null)
   const [passwordResetMessage, setPasswordResetMessage] = useState<string | null>(null)
   const [welcomeEmailMessage, setWelcomeEmailMessage] = useState<string | null>(null)
   const emailActionRef = useRef(false)
@@ -580,15 +564,6 @@ export function ManageUserModal({
       await queryClient.invalidateQueries({ queryKey: ['employee-security-keys', employee.id], refetchType: 'active' })
     },
   })
-  const loginEmailMutation = useMutation({
-    mutationFn: () => sendEmployeeLoginEmail(employee.id),
-    retry: false,
-    onSuccess: (result) => {
-      const reference = adminEmailRequestReference(result.requestId)
-      setLoginEmailMessage(`Login instructions accepted for delivery to ${result.email ?? deliveryEmail ?? 'the approved email address'}.${reference ? ` Request ${reference}.` : ''}`)
-    },
-    onSettled: settleEmailAction,
-  })
   const passwordResetMutation = useMutation({
     mutationFn: () => sendEmployeePasswordReset(employee.id),
     onSuccess: async (result) => {
@@ -613,7 +588,6 @@ export function ManageUserModal({
     || resetMfaMutation.isPending
     || revokeSecurityKeyMutation.isPending
     || passwordResetMutation.isPending
-    || loginEmailMutation.isPending
     || welcomeEmailMutation.isPending
     || emailReadbackPending
   const employeeFormKey = [
@@ -675,18 +649,13 @@ export function ManageUserModal({
     finally { emailActionRef.current = false }
   }
 
-  function beginEmailAction(action: 'login' | 'welcome'): void {
-    if (emailActionRef.current || modalBusy || emailReadbackError) return
+  function beginEmailAction(): void {
+    if (emailActionRef.current || modalBusy || emailReadbackError || !canSendNewUserInvites
+      || employee.isTraining || employee.status !== 'active' || !deliveryEmail) return
     emailActionRef.current = true
-    if (action === 'login') {
-      setLoginEmailMessage(null)
-      loginEmailMutation.reset()
-      loginEmailMutation.mutate()
-    } else {
-      setWelcomeEmailMessage(null)
-      welcomeEmailMutation.reset()
-      welcomeEmailMutation.mutate()
-    }
+    setWelcomeEmailMessage(null)
+    welcomeEmailMutation.reset()
+    welcomeEmailMutation.mutate()
   }
 
   async function retryEmailAccountReadback(): Promise<void> {
@@ -710,7 +679,7 @@ export function ManageUserModal({
   return (
     <ModalDialog
       busy={modalBusy}
-      busyLabel={loginEmailMutation.isPending ? 'Preparing access and sending login instructions...' : welcomeEmailMutation.isPending ? 'Sending welcome email...' : emailReadbackPending ? 'Refreshing account status...' : 'Updating employee record...'}
+      busyLabel={welcomeEmailMutation.isPending ? 'Sending welcome email...' : emailReadbackPending ? 'Refreshing account status...' : 'Updating employee record...'}
       className="modal-dialog--user-account"
       description={`${employee.employeeNumber ?? 'Employee ID pending'} · Permanent username: @${employee.username}${employee.jobTitle ? ` · ${employee.jobTitle}` : ''}`}
       onClose={closeWorkspace}
@@ -834,7 +803,7 @@ export function ManageUserModal({
                   <strong>{employee.accountStatus === 'not_created' ? 'Login has not been created' : employee.accountStatus === 'disabled' ? 'Login is disabled' : 'Login is active'}</strong>
                   <p>{employee.accountStatus === 'not_created'
                     ? employee.isTraining ? 'The System Admin who started a Guard setup can resume it in Add Test Account with the same username and details.'
-                      : 'Use Onboarding to create access and send approved login instructions.'
+                      : 'HR sends a single-use activation link through the onboarding checklist in Sygilant.'
                     : employee.accountStatus === 'disabled'
                       ? 'This login is disabled. Use the Sygilant Security Center to verify cross-platform status and complete a protected restoration.'
                       : employee.account?.activatedAt
@@ -856,11 +825,6 @@ export function ManageUserModal({
                     {!employee.isTraining && canResetPassword && employee.accountStatus === 'active' && employee.account?.activatedAt ? (
                       <button className="primary-action" disabled={passwordResetMutation.isPending || employee.status !== 'active' || !deliveryEmail} onClick={() => { setPasswordResetMessage(null); passwordResetMutation.mutate() }} type="button">
                         <Mail aria-hidden="true" size={18} /> {passwordResetMutation.isPending ? 'Sending reset…' : 'Send password reset'}
-                      </button>
-                    ) : null}
-                    {!employee.isTraining && canSendNewUserInvites && employee.accountStatus === 'active' && !employee.account?.activatedAt ? (
-                      <button className="primary-action" disabled={employee.status !== 'active'} onClick={() => setActiveTab('onboarding')} type="button">
-                        <Mail aria-hidden="true" size={18} /> Open login instructions
                       </button>
                     ) : null}
                     {canManageLogin && employee.accountStatus === 'active' && employee.account && !confirmingMfaReset ? (
@@ -962,7 +926,7 @@ export function ManageUserModal({
                 <span className="account-control-kicker">New user invites</span>
                 <h3 id="onboarding-title">Approved onboarding emails</h3>
               </div>
-              <p>Welcome and login instructions remain separate, approved communications.</p>
+              <p>A welcome message does not create a login or change a password.</p>
             </div>
             <div className="user-account-onboarding-summary">
               <div><span>Delivery email</span><strong>{deliveryEmail ?? 'No approved email available'}</strong></div>
@@ -973,20 +937,17 @@ export function ManageUserModal({
               <article>
                 <Mail aria-hidden="true" size={22} />
                 <div><h4>Welcome email</h4><p>Introduces SygShift and the employee experience without including login credentials.</p></div>
-                <button className="secondary-button" disabled={!canSendNewUserInvites || modalBusy || Boolean(emailReadbackError) || employee.status !== 'active' || !deliveryEmail} onClick={() => beginEmailAction('welcome')} type="button">{welcomeEmailMutation.isPending ? 'Sending welcome…' : 'Send welcome email'}</button>
+                <button className="secondary-button" disabled={!canSendNewUserInvites || modalBusy || Boolean(emailReadbackError) || employee.status !== 'active' || !deliveryEmail} onClick={() => beginEmailAction()} type="button">{welcomeEmailMutation.isPending ? 'Sending welcome…' : 'Send welcome email'}</button>
               </article>
               <article>
                 <KeyRound aria-hidden="true" size={22} />
-                <div><h4>Login instructions</h4><p>Prepares access, delivers a one-time temporary password, and explains authenticator setup only when MFA is required.</p></div>
-                <button className="secondary-button" disabled={!canSendNewUserInvites || modalBusy || Boolean(emailReadbackError) || employee.status !== 'active' || !deliveryEmail} onClick={() => beginEmailAction('login')} type="button">{loginEmailMutation.isPending ? 'Sending instructions…' : 'Email login instructions'}</button>
+                <div><h4>Account activation</h4><p>HR sends the activation link from the current onboarding checklist. For an eligible new hire, use Resend activation link in Sygilant User Accounts. Existing accounts use password recovery.</p></div>
               </article>
             </div>
             {!canSendNewUserInvites ? <p className="form-note">New User Invites permission is required to send onboarding emails.</p> : null}
-            {employee.status !== 'active' ? <p className="form-note">Only active employees can receive onboarding emails.</p> : null}
+            {employee.status !== 'active' ? <p className="form-note">Only active employees can receive this standalone welcome email.</p> : null}
             {!deliveryEmail ? <p className="form-note">Add a personal email before sending. SygShift is not sending to @guardianshipsecurity.net while company delivery is blocked.</p> : null}
-            {loginEmailMessage ? <div className="form-feedback form-feedback--success" role="status">{loginEmailMessage}</div> : null}
             {welcomeEmailMessage ? <div className="form-feedback form-feedback--success" role="status">{welcomeEmailMessage}</div> : null}
-            {loginEmailMutation.isError ? <div className="inline-alert" role="alert">{emailFailureMessage(loginEmailMutation.error)}</div> : null}
             {welcomeEmailMutation.isError ? <div className="inline-alert" role="alert">{emailFailureMessage(welcomeEmailMutation.error)}</div> : null}
             {emailReadbackError ? <div className="inline-alert" role="alert"><p>{emailReadbackError}</p><button className="secondary-button" disabled={modalBusy} onClick={() => void retryEmailAccountReadback()} type="button">Refresh account status</button></div> : null}
           </section>
@@ -1173,8 +1134,6 @@ export function UserAdminPage() {
   const restoreNoticeRef = useRef<HTMLDivElement>(null)
   const [restoreRefreshFailed, setRestoreRefreshFailed] = useState(false)
   const [restoreRefreshing, setRestoreRefreshing] = useState(false)
-  const [bulkCredentials, setBulkCredentials] = useState<ProvisioningCredential[]>([])
-  const [bulkEmailMessage, setBulkEmailMessage] = useState<string | null>(null)
 
   const sessionQuery = useQuery({
     queryFn: getSessionContext,
@@ -1290,30 +1249,6 @@ export function UserAdminPage() {
         queryClient.invalidateQueries({ queryKey: ['admin-user-directory'], refetchType: 'active' }),
         queryClient.invalidateQueries({ queryKey: ['access-control-center'], refetchType: 'active' }),
       ])
-    },
-  })
-
-  const bulkProvisionMutation = useMutation({
-    mutationFn: provisionMissingAccounts,
-    onSuccess: async (result) => {
-      const credentials = result.provisioned.map((credential) => ({
-        ...credential,
-        displayName: users.find((user) => user.username === credential.username)?.displayName ?? credential.displayName,
-      }))
-      setBulkCredentials(credentials)
-      if (credentials.length > 0) {
-        downloadCredentialCsv(credentials, 'sygshift-new-temporary-logins.csv')
-      }
-      await queryClient.invalidateQueries({ queryKey: ['admin-user-directory'] })
-    },
-  })
-  const bulkLoginEmailMutation = useMutation({
-    mutationFn: sendAllEmployeeLoginEmails,
-    onSuccess: async (result) => {
-      const sentCount = result.sent?.length ?? 0
-      const failureCount = result.failures?.length ?? 0
-      setBulkEmailMessage(`${sentCount} new-login email${sentCount === 1 ? '' : 's'} sent${failureCount ? `; ${failureCount} need attention.` : '.'}`)
-      await queryClient.invalidateQueries({ queryKey: ['admin-user-directory'] })
     },
   })
 
@@ -1463,29 +1398,9 @@ export function UserAdminPage() {
                   <FlaskConical aria-hidden="true" size={18} /> Manage test access
                 </button>
               ) : null}
-              {canManageLogin ? (
-                <button className="primary-action" disabled={bulkProvisionMutation.isPending || metrics.missingLogins === 0} onClick={() => bulkProvisionMutation.mutate()} type="button">
-                  <KeyRound aria-hidden="true" size={18} /> Create missing logins
-                </button>
-              ) : null}
-              {canSendNewUserInvites ? (
-                <button className="secondary-button" disabled={bulkLoginEmailMutation.isPending || metrics.missingLogins === 0} onClick={() => bulkLoginEmailMutation.mutate()} type="button">
-                  <Mail aria-hidden="true" size={18} /> Send new user invites
-                </button>
-              ) : null}
               </div>
             </div>
           </section>
-
-          {bulkProvisionMutation.isError ? <div className="inline-alert" role="alert">{bulkProvisionMutation.error.message}</div> : null}
-          {bulkLoginEmailMutation.isError ? <div className="inline-alert" role="alert">{bulkLoginEmailMutation.error.message}</div> : null}
-          {bulkEmailMessage ? <div className="user-admin-success" role="status"><BadgeCheck aria-hidden="true" size={18} /><span>{bulkEmailMessage}</span></div> : null}
-          {bulkCredentials.length > 0 ? (
-            <div className="user-admin-success" role="status">
-              <BadgeCheck aria-hidden="true" size={18} />
-              <span>{bulkCredentials.length} temporary login{bulkCredentials.length === 1 ? '' : 's'} created. The CSV downloaded automatically; store it securely.</span>
-            </div>
-          ) : null}
 
           <section className="user-admin-panel" aria-label="User account records">
             {filteredUsers.length === 0 ? (

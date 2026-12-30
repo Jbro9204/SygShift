@@ -342,6 +342,20 @@ export async function linkPatrolRouteShift(routeId: string, shiftId: string, emp
   return z.string().uuid().parse(data)
 }
 
+export async function unlinkPatrolRouteShift(assignmentId: string, shiftId: string, reason: string): Promise<string> {
+  const input = z.object({
+    assignmentId: z.string().uuid(),
+    shiftId: z.string().uuid(),
+    reason: z.string().trim().min(8).max(1000),
+  }).parse({ assignmentId, shiftId, reason })
+  const { data, error } = await getSupabaseClient().rpc('unlink_patrol_route_shift', {
+    target_assignment_id: input.assignmentId, target_shift_id: input.shiftId, target_reason: input.reason,
+  })
+  if (error) throw messageFromError(error, 'The patrol route could not be unlinked from this published shift.')
+  if (data !== input.assignmentId) throw new Error('The unlink receipt did not match this assignment. Refresh patrol operations before retrying.')
+  return data
+}
+
 export async function savePatrolHit(input: SavePatrolHitInput): Promise<string> {
   const { data, error } = await getSupabaseClient().rpc('save_patrol_hit', {
     target_accuracy_meters: input.accuracyMeters ?? null, target_assignment_id: input.assignmentId,
@@ -416,23 +430,102 @@ async function readApiError(response: Response, fallback: string): Promise<Error
   return new Error(payload?.detail || payload?.error?.replaceAll('_', ' ') || fallback)
 }
 
+// Some browsers cannot decode a recording's codec. Read the bounded MP4/MOV
+// movie header in that case; never submit an unknown duration to the RPC.
+async function movieHeaderDuration(file: File): Promise<number | null> {
+  if (file.type !== 'video/mp4' && file.type !== 'video/quicktime') return null
+  let offset = 0
+  let limit = file.size
+  let inMovie = false
+  for (let boxes = 0; boxes < 128 && offset + 8 <= limit; boxes++) {
+    const header = new DataView(await file.slice(offset, Math.min(offset + 48, limit)).arrayBuffer())
+    if (header.byteLength < 8) return null
+    const size = header.getUint32(0)
+    const kind = header.getUint32(4)
+    const start = size === 1 ? 16 : 8
+    if (header.byteLength < start) return null
+    const length = size === 1 ? Number(header.getBigUint64(8)) : size || limit - offset
+    if (!Number.isSafeInteger(length) || length < start || length > limit - offset) return null
+    if (!inMovie && kind === 0x6d6f6f76) { // moov
+      inMovie = true
+      limit = offset + length
+      offset += start
+      continue
+    }
+    if (inMovie && kind === 0x6d766864) { // mvhd
+      if (length <= start || header.byteLength <= start) return null
+      const version = header.getUint8(start)
+      const scaleOffset = start + (version === 1 ? 20 : 12)
+      if (version > 1 || Math.min(length, header.byteLength) < scaleOffset + (version === 1 ? 12 : 8)) return null
+      const scale = header.getUint32(scaleOffset)
+      const ticks = version === 1 ? Number(header.getBigUint64(scaleOffset + 4)) : header.getUint32(scaleOffset + 4)
+      if (!scale || !Number.isSafeInteger(ticks) || !ticks || (version === 0 && ticks === 0xffffffff)) return null
+      return ticks / scale
+    }
+    offset += length
+  }
+  return null
+}
+
 function videoDuration(file: File): Promise<number | null> {
   if (!file.type.startsWith('video/')) return Promise.resolve(null)
   return new Promise((resolve, reject) => {
     const video = document.createElement('video')
-    const url = URL.createObjectURL(file)
-    video.preload = 'metadata'
-    video.onloadedmetadata = () => {
-      const duration = Math.ceil(video.duration)
-      URL.revokeObjectURL(url)
+    const url = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : ''
+    let settled = false
+    let checkingHeader = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (value: number | null, error?: Error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (url && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+      if (error) reject(error)
+      else resolve(value)
+    }
+    const acceptDuration = (raw: number) => {
+      const duration = Math.ceil(raw)
       if (!Number.isInteger(duration) || duration < 1 || duration > 3600) {
-        reject(new Error('Choose a video between 1 second and 60 minutes.'))
+        finish(null, new Error('Choose a video between 1 second and 60 minutes.'))
         return
       }
-      resolve(duration)
+      finish(duration)
     }
-    video.onerror = () => { URL.revokeObjectURL(url); reject(new Error('The selected video duration could not be verified.')) }
-    video.src = url
+    const fallback = () => {
+      if (checkingHeader || settled) return
+      checkingHeader = true
+      void movieHeaderDuration(file).catch(() => null).then((duration) => {
+        if (duration === null) finish(null, new Error('Choose a video between 1 second and 60 minutes. The video duration could not be verified.'))
+        else acceptDuration(duration)
+      })
+    }
+    video.preload = 'metadata'
+    video.onloadedmetadata = () => {
+      const raw = video.duration
+      if (Number.isFinite(raw) && raw > 0) {
+        acceptDuration(raw)
+        return
+      }
+      if (raw === Infinity) {
+        try { video.currentTime = 1e9 } catch { /* Some environments cannot seek. */ }
+        return
+      }
+      fallback()
+    }
+    video.ondurationchange = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) acceptDuration(video.duration)
+    }
+    video.onseeked = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) acceptDuration(video.duration)
+      else fallback()
+    }
+    video.onerror = fallback
+    timer = globalThis.setTimeout(() => {
+      if (Number.isFinite(video.duration) && video.duration > 0) acceptDuration(video.duration)
+      else fallback()
+    }, 4000)
+    if (url) video.src = url
+    else fallback()
   })
 }
 

@@ -10,6 +10,7 @@ const dataMocks = vi.hoisted(() => ({
   assignPatrolMakeup: vi.fn(),
   getPatrolWorkspace: vi.fn(),
   linkPatrolRouteShift: vi.fn(),
+  unlinkPatrolRouteShift: vi.fn(),
   reconcilePatrolScheduleConnection: vi.fn(),
   savePatrolHit: vi.fn(),
   duty: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock('../data/patrol', async (loadOriginal) => {
     assignPatrolMakeup: dataMocks.assignPatrolMakeup,
     getPatrolWorkspace: dataMocks.getPatrolWorkspace,
     linkPatrolRouteShift: dataMocks.linkPatrolRouteShift,
+    unlinkPatrolRouteShift: dataMocks.unlinkPatrolRouteShift,
     reconcilePatrolScheduleConnection: dataMocks.reconcilePatrolScheduleConnection,
     savePatrolHit: dataMocks.savePatrolHit,
     uploadPatrolEvidence: dataMocks.uploadPatrolEvidence,
@@ -1154,6 +1156,8 @@ describe('Patrol Operations page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     dataMocks.linkPatrolRouteShift.mockResolvedValue(crypto.randomUUID())
+    HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
+    HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
   })
 
   it('selects the exact employee on a shared shift and reports truthful assignment states', async () => {
@@ -1205,6 +1209,23 @@ describe('Patrol Operations page', () => {
     await user.selectOptions(screen.getByLabelText('Published assigned shift'), screen.getByRole('option', { name: /Employee B/ }))
     expect(screen.queryByText('No patrol route is connected to this employee and shift.')).not.toBeInTheDocument()
     expect(dataMocks.linkPatrolRouteShift).not.toHaveBeenCalled()
+  })
+
+  it('lets a manager unlink an active route from a published shift', async () => {
+    const value = workspace(true)
+    const candidate = value.scheduleCandidates[0]
+    value.assignments[0] = { ...value.assignments[0], employeeId: candidate.employeeId, employeeName: candidate.employeeName, shiftId: candidate.shiftId, routeId: value.routes[0].id, status: 'active', startsAt: candidate.startsAt,
+      obligations: [{ ...value.assignments[0].obligations[0], status: 'scheduled', dueStartAt: candidate.startsAt }] }
+    dataMocks.getPatrolWorkspace.mockResolvedValue(value)
+    dataMocks.unlinkPatrolRouteShift.mockResolvedValue(value.assignments[0].id)
+    const user = userEvent.setup()
+    renderOperations()
+    await user.selectOptions(await screen.findByLabelText('Published assigned shift'), screen.getByRole('option', { name: /Employee A/ }))
+    await user.click(screen.getAllByRole('button', { name: 'Unlink route' })[0])
+    const dialog = await screen.findByRole('dialog', { name: 'Unlink patrol route' })
+    await user.type(within(dialog).getByLabelText('Unlink reason'), 'Route no longer required for this published shift.')
+    await user.click(within(dialog).getByRole('button', { name: 'Unlink route' }))
+    await waitFor(() => expect(dataMocks.unlinkPatrolRouteShift).toHaveBeenCalledWith(value.assignments[0].id, candidate.shiftId, 'Route no longer required for this published shift.'))
   })
 
   it('does not mistake a restricted location catalog for missing property links', async () => {

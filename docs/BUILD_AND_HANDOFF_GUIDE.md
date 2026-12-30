@@ -221,8 +221,8 @@ Trust model:
 
 - Queued, attempted, delivered, and failed are different states. Never label a queued email as sent.
 - For new routine system notices after the `system_work_first_since` cutoff, use the assigned, validated work mailbox. Only a missing work address allows personal delivery. Do not redirect a rejected address, failed attempt, or uncertain result. Keep the company-domain block in the database and Worker except for explicitly approved per-recipient claims and the separate fixed Dispatch route. See `docs/changelogs/CHANGELOG_2026-12-14_SYSTEM_WORK_EMAIL_FIRST.md`.
-- Login-instruction delivery eligibility must be checked before creating an account or resetting a temporary password.
-- Onboarding uses two separate messages: one Welcome email and exactly one Login Instructions email. The login message is either standard or MFA setup—not both.
+- Do not create an account during invitation or issue temporary passwords. The separate User Accounts Welcome action sends no credentials. Existing accounts use approved password recovery.
+- HR onboarding checks the current, unlinked hire, case, recipient and recent HR verification. Send one Welcome and one separate setup message with a single-use activation link. Explicit resend replaces the setup link only. Check the receipt before retrying uncertain delivery; never return a link to an operator.
 - MFA onboarding language must use the same effective-access calculation as the authenticated session: base system role, assigned access roles, and person-specific MFA-sensitive permission grants.
 - Employees whose effective access does not require MFA must not receive authenticator setup language. Employees whose access does require MFA must be told to install Microsoft Authenticator or Google Authenticator and that codes are generated in the app, not sent by email or text.
 - Employee announcements appear through the approved front-page/banner lane and honor audience and expiration.
@@ -259,6 +259,7 @@ Do not add a client-side wrapper around a database error and call the workflow f
 
 ### Database
 
+- The 12/30/2026 ownership snapshots record 654 applied migrations after the first five and 662 after the next eight (seven Sygilant migrations from 20261230110000 through 20261230124000 and SygShift 20261230143000). Use docs/reliability/migration-ownership-2026-12-30-elliot-662.json as the reviewed release baseline. Apply none from this guide. SygShift 143000 depends on the Sygilant first-login permission helper; verify both service contracts together before promotion. Never bulk-push a shared ledger.
 - Never edit an applied migration. Create a new timestamped migration.
 - Prefer transactional database functions for multi-record operational changes.
 - Make retries safe with idempotency or deterministic conflict handling.

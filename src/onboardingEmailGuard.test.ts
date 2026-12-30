@@ -21,16 +21,15 @@ describe('MFA-aware onboarding email guardrails', () => {
 
   it('keeps Welcome and Login Instructions separate and selects one login version', () => {
     expect(worker).toContain("subject: 'Welcome to SygShift'")
-    expect(worker).toContain("subject: 'Your SygShift Login Is Ready'")
-    expect(worker).toContain("subject: 'Your SygShift Login Is Ready — Authenticator Setup Required'")
+    expect(worker).toContain("subject: 'Activate your SygShift account'")
+    expect(worker).toContain('activationUrl')
+    expect(worker).toContain('temporary_password_disabled')
+    expect(worker).not.toContain('generateTemporaryPassword')
+    expect(worker.match(/sendLoginInstructions\(environment, target, result\.password\)/g)?.length ?? 0).toBe(0)
+    expect(worker).toContain('service_issue_hr_onboarding_activation')
+    expect(worker).not.toContain('service_link_employee_auth_account')
+    expect(worker).not.toContain('target_must_change_password: true')
     expect(worker).toContain('if (target.requiresMfa)')
-    // Individual and bulk User Accounts paths now share one checked preparation
-    // helper; the separate HR onboarding path retains its own single send.
-    expect(worker.match(/sendLoginInstructions\(environment, target, result\.password\)/g)?.length).toBe(2)
-    expect(worker.match(/await prepareAndSendLoginInstructions\(environment, admin\.config, target,/g)?.length).toBe(2)
-    const helper = worker.slice(worker.indexOf('async function prepareAndSendLoginInstructions('), worker.indexOf('export function buildLoginInstructionsEmail('))
-    expect(helper.match(/await sendLoginInstructions\(/g)?.length).toBe(1)
-    expect(helper).toContain('validateAuthResponse: true')
   })
 
   it('explains authenticator setup without implying that codes arrive by email or SMS', () => {

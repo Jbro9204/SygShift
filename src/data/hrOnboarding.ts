@@ -78,7 +78,7 @@ const onboardingActionResultSchema = z.object({
 
 const onboardingWelcomeResultSchema = z.object({
   caseId: z.string().uuid(),
-  delivery: z.object({ welcome: z.string(), accountSetup: z.string() }),
+  delivery: z.object({ welcome: z.literal('sent'), accountSetup: z.literal('sent') }),
   requestId: z.string().optional(),
 })
 
@@ -210,5 +210,9 @@ export async function sendHrOnboardingWelcomePackage(caseId: string, reason: str
     body: JSON.stringify({ reason }),
   })
   if (!response.ok) throw await parseApiError(response, 'The welcome package could not be sent.')
-  return onboardingWelcomeResultSchema.parse(await response.json())
+  const receipt = onboardingWelcomeResultSchema.safeParse(await response.json().catch(() => null))
+  if (!receipt.success || receipt.data.caseId !== caseId) {
+    throw new Error('Delivery was not confirmed for this case. Refresh onboarding and verify both messages before retrying.')
+  }
+  return receipt.data
 }

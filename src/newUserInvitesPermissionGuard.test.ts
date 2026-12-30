@@ -26,8 +26,10 @@ describe('New User Invites permission guardrails', () => {
     expect(navigation).toContain("'admin.users.invite'")
     expect(userAdminPage).toContain("permissions.includes('admin.users.invite')")
     expect(userAdminPage).toContain('canSendNewUserInvites')
-    expect(userAdminPage).toContain('Send new user invites')
-    expect(userAdminPage).toContain('Email login instructions')
+    expect(userAdminPage).not.toContain('Send new user invites')
+    expect(userAdminPage).not.toContain('Email login instructions')
+    expect(userAdminPage).not.toContain('Create missing logins')
+    expect(userAdminPage).toContain('Resend activation link in Sygilant User Accounts')
     expect(userAdminPage).toContain('Send welcome email')
   })
 

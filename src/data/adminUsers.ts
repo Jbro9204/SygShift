@@ -243,6 +243,7 @@ const accountEmailErrorMessages: Record<string, string> = {
   email_recipient_suppressed: 'The recipient is blocked by the current delivery safeguards. Review the approved personal email before retrying.',
   invalid_temporary_password: 'Temporary password must be text.',
   temporary_password_rejected: 'The temporary password does not meet the account security requirements.',
+  temporary_password_disabled: 'Temporary passwords are no longer issued. Send the Sygilant activation link instead.',
   email_not_configured: 'Employee email is temporarily unavailable. Contact the administrator.',
   email_delivery_failed: 'Email delivery could not be confirmed. Review the refreshed account status before retrying.',
   admin_user_request_failed: 'The employee email request could not be completed. Review the refreshed account status before retrying.',

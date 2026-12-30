@@ -135,6 +135,7 @@ interface SygSphereResumableUploadOperation {
 
 interface SessionContext extends TrainingSessionFields {
   accessGeneration: number
+  must_change_password?: boolean
   active: boolean
   authSessionActive: boolean
   employee_id: string
@@ -179,11 +180,6 @@ interface SelfServiceUsernameClaim {
   contactEmail?: string
   displayName?: string
   usernames?: string[]
-}
-
-interface AuthUser {
-  id: string
-  email?: string
 }
 
 interface AuthMfaFactor {
@@ -532,40 +528,8 @@ class SupabaseRequestError extends Error {
   }
 }
 
-type LoginInstructionsStage = 'target_lookup' | 'auth_lookup' | 'auth_create' | 'auth_update' | 'account_link' | 'email'
-
-const loginInstructionsStageDetails: Record<LoginInstructionsStage, string> = {
-  target_lookup: 'The employee login details could not be verified. Refresh the account before trying again.',
-  auth_lookup: 'The account service could not be checked. No login instructions were sent. Check account status before trying again.',
-  auth_create: 'The account-creation step could not be confirmed. Check account status before trying again.',
-  auth_update: 'The account-update step could not be confirmed. Check account status before trying again.',
-  account_link: 'The login-account link could not be confirmed. Check account status before trying again.',
-  email: 'The login-instructions email step could not be confirmed. Check account and delivery history before trying again.',
-}
-
-class LoginInstructionsError extends ApiError {
-  readonly stage: LoginInstructionsStage
-
-  constructor(stage: LoginInstructionsStage, status = 502) {
-    super(`login_instructions_${stage}_failed`, status, loginInstructionsStageDetails[stage])
-    this.stage = stage
-  }
-}
-
 function safeProviderErrorCode(value: unknown): string | null {
   return typeof value === 'string' && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : null
-}
-
-function loginInstructionsFailure(stage: LoginInstructionsStage, requestId: string, error: unknown): LoginInstructionsError {
-  if (error instanceof LoginInstructionsError) return error
-  console.warn(JSON.stringify({
-    event: 'login_instructions_failed',
-    requestId,
-    stage,
-    upstreamCode: error instanceof SupabaseRequestError || error instanceof ApiError ? safeProviderErrorCode(error.code) : null,
-    upstreamStatus: error instanceof SupabaseRequestError || error instanceof ApiError ? error.status : null,
-  }))
-  return new LoginInstructionsError(stage, error instanceof ApiError ? error.status : 502)
 }
 
 const contentSecurityPolicy = [
@@ -1188,7 +1152,8 @@ async function sendAuditedEmail(
       result.sent.push(recipient)
       if (auditMode === 'inline') await logEmailDelivery(environment, recipient, 'sent', context, null, rpc)
     } catch (error) {
-      const detail = error instanceof Error ? error.message : 'Email delivery failed.'
+      const detail = context.notificationType !== 'login_instructions' && error instanceof Error
+        ? error.message : 'Email delivery failed.'
       result.failed.push({ error: detail, recipient })
       if (auditMode === 'inline') await logEmailDelivery(environment, recipient, 'failed', context, detail, rpc)
     }
@@ -2391,31 +2356,47 @@ function randomFrom(values: string): string {
   return values[bytes[0] % values.length]
 }
 
-function generateTemporaryPassword(): string {
-  const lower = 'abcdefghijkmnopqrstuvwxyz'
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const digits = '23456789'
-  const symbols = '!@#$%*-_+='
-  const all = `${lower}${upper}${digits}${symbols}`
-  const characters = [
-    randomFrom(lower),
-    randomFrom(upper),
-    randomFrom(digits),
-    randomFrom(symbols),
-  ]
+function isWelcomePackageTarget(value: unknown, caseId: string): value is LoginEmailTarget {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const target = value as Partial<LoginEmailTarget> & { caseId?: string }
+  return target.caseId === caseId
+    && typeof target.employeeId === 'string' && validUuid(target.employeeId)
+    && typeof target.username === 'string' && target.username.trim().length > 0 && target.username.length <= 64
+    && typeof target.authEmail === 'string' && target.authEmail.length <= 255
+    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target.authEmail)
+    && typeof target.displayName === 'string' && target.displayName.trim().length > 0
+    && typeof target.requiresMfa === 'boolean'
+    && ['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin'].includes(target.role ?? '')
+    && typeof target.contactEmail === 'string'
+    && target.status === 'onboarding' && target.existingAuthUserId === null
+    && target.authEmail === target.username + '@accounts.sygshift.invalid'
+    && [target.welcomeEmailStatus, target.accountSetupStatus].every(
+      (state) => state === 'not_sent' || state === 'sent' || state === 'failed',
+    )
+}
 
-  while (characters.length < 18) characters.push(randomFrom(all))
-
-  for (let index = characters.length - 1; index > 0; index -= 1) {
-    const bytes = new Uint32Array(1)
-    crypto.getRandomValues(bytes)
-    const swapIndex = bytes[0] % (index + 1)
-    const current = characters[index]
-    characters[index] = characters[swapIndex]
-    characters[swapIndex] = current
+// The shared service persists only the digest. The invitation exists in clear
+// text only in the addressed setup email, never in a response or audit record.
+async function issueSygilantActivationUrl(
+  config: NonNullable<ReturnType<typeof configuredSupabase>>,
+  actorId: string,
+  employeeId: string,
+  caseId: string,
+  resend: boolean,
+): Promise<{ url: string; requiresMfa: boolean }> {
+  const token = [...crypto.getRandomValues(new Uint8Array(32))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const receipt = await callRpc<{ employeeId?: string; activationState?: string; expiresAt?: string; requiresMfa?: boolean }>(
+    { url: config.url, serviceRoleKey: config.serviceRoleKey },
+    'service_issue_hr_onboarding_activation',
+    { target_employee_id: employeeId, target_actor_id: actorId, target_token_hash: await sha256Hex(token),
+      target_case_id: caseId, target_resend: resend },
+    config.serviceRoleKey,
+  ).catch(() => null)
+  if (receipt?.employeeId !== employeeId || receipt.activationState !== 'Invite sent' || typeof receipt.requiresMfa !== 'boolean'
+    || typeof receipt.expiresAt !== 'string' || !(Date.parse(receipt.expiresAt) > Date.now())) {
+    throw new ApiError('activation_link_unavailable', 502, 'The activation link could not be confirmed. Check the onboarding record before retrying.')
   }
-
-  return characters.join('')
+  return { url: 'https://sygilant.us/activate#token=' + token, requiresMfa: receipt.requiresMfa }
 }
 
 function accessTokenClaims(token: string): AccessTokenClaims | null {
@@ -4840,6 +4821,16 @@ async function handleHrDocumentAccessGrant(
   }, 201)
 }
 
+async function requireDocumentSession(request: Request, environment: Environment) {
+  const session = await requireAuthenticatedSession(request, environment)
+  // A reset can apply to this exact session even when the account itself is unlocked.
+  // Do not relay a restricted session to a service-role document routine.
+  if (session.context.must_change_password !== false) {
+    throw new ApiError('password_change_required', 403, 'Complete your account verification before opening documents.')
+  }
+  return session
+}
+
 async function handleHrDocumentAccess(
   request: Request,
   environment: Environment,
@@ -4851,7 +4842,7 @@ async function handleHrDocumentAccess(
   if (!/^[A-Za-z0-9_-]{40,100}$/.test(rawToken)) {
     throw new ApiError('invalid_document_access_token', 401, 'The document access link is invalid or expired.')
   }
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const serviceConfig = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
   const target = await callRpc<HrDocumentAccessObject>(
     serviceConfig,
@@ -4980,7 +4971,7 @@ async function handleMyHrDocumentWorkspace(
 ): Promise<Response> {
   if (request.method !== 'GET') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   await requireRecentHrMfa(request, session)
   const payload = await callRpc<HrDocumentWorkflowPayload>(
     { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
@@ -5087,7 +5078,7 @@ async function handleMyHrDocumentAccessGrant(request: Request, environment: Envi
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
   if (!validUuid(assignmentId)) throw new ApiError('invalid_document_assignment', 422, 'The document assignment is invalid.')
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const mfa = await requireRecentHrMfa(request, session)
   const body = await readJsonBody(request)
   const action = requiredText(body.action, 'Document action', 20)
@@ -5115,7 +5106,7 @@ async function handleCompleteHrDocumentAssignment(request: Request, environment:
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
   if (!validUuid(assignmentId)) throw new ApiError('invalid_document_assignment', 422, 'The document assignment is invalid.')
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const mfa = await requireRecentHrMfa(request, session)
   const body = await readJsonBody(request)
   const action = requiredText(body.action, 'Completion action', 20)
@@ -5531,7 +5522,7 @@ async function handleDocumentStudioWorkspace(request: Request, environment: Envi
 
 async function handleMySignatureWorkspace(request: Request, environment: Environment, requestId: string): Promise<Response> {
   if (request.method !== 'GET') return errorJson('method_not_allowed', requestId, 405)
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   await requireRecentHrMfa(request, session)
   const payload = await callRpc<Record<string, unknown>>(
     { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
@@ -5544,7 +5535,7 @@ async function handleMySignatureWorkspace(request: Request, environment: Environ
 
 async function handleMyDocumentActionCount(request: Request, environment: Environment, requestId: string): Promise<Response> {
   if (request.method !== 'GET') return errorJson('method_not_allowed', requestId, 405)
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const payload = await callRpc<Record<string, unknown>>(
     { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
     'service_get_my_document_action_count',
@@ -5557,7 +5548,7 @@ async function handleMyDocumentActionCount(request: Request, environment: Enviro
 async function handleMySignatureAdoption(request: Request, environment: Environment, requestId: string): Promise<Response> {
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const mfa = await requireRecentHrMfa(request, session)
   const config = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
   const target = await callRpc<{ bucket: string, objectKey: string, checksum: string, method: string, displayName: string }>(config, 'service_get_my_signature_adoption_access', {
@@ -5581,7 +5572,7 @@ async function handleMySignatureAccess(request: Request, environment: Environmen
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
   if (!validUuid(recipientId)) throw new ApiError('invalid_signature_recipient', 422, 'The assigned document action is invalid.')
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const mfa = await requireRecentHrMfa(request, session)
   const body = await readJsonBody(request)
   const action = requiredText(body.action, 'Document action', 20)
@@ -5600,7 +5591,7 @@ async function handleMySignatureAction(request: Request, environment: Environmen
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
   if (!validUuid(recipientId)) throw new ApiError('invalid_signature_recipient', 422, 'The assigned document action is invalid.')
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const mfa = await requireRecentHrMfa(request, session)
   const body = await readJsonBody(request)
   const action = requiredText(body.action, 'Document action', 30)
@@ -5664,7 +5655,7 @@ async function handleSignatureAuditCertificate(request: Request, environment: En
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
   requireHrDocumentPipeline(environment)
   if (!validUuid(envelopeId)) throw new ApiError('invalid_signature_envelope', 422, 'The signature envelope is invalid.')
-  const session = await requireAuthenticatedSession(request, environment)
+  const session = await requireDocumentSession(request, environment)
   const mfa = await requireRecentHrMfa(request, session)
   const body = await readJsonBody(request)
   const config = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
@@ -6007,48 +5998,81 @@ async function handleHrOnboardingApi(
     return json({ ...payload, requestId })
   }
 
-  const welcomeCaseId = url.pathname.match(/^\/api\/v1\/hr\/onboarding\/cases\/([0-9a-f-]{36})\/welcome-package$/i)?.[1]
-  if (welcomeCaseId) {
+  const requestedCase = url.pathname.match(/^\/api\/v1\/hr\/onboarding\/cases\/([0-9a-f-]{36})\/welcome-package$/i)?.[1]
+  const resend = url.pathname === '/api/v1/hr/onboarding/activation-resend'
+  if (requestedCase || resend) {
     if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
     requireHrOnboardingRelease(environment)
     requireSessionPermission(session.context, 'hr.onboarding.manage')
     const body = await readJsonBody(request)
     const reason = requiredText(body.reason, 'Audit reason', 1000)
-    const target = await callRpc<LoginEmailTarget>(
+    if (Object.keys(body).some((field) => field !== 'reason' && !(resend && field === 'employeeId'))) {
+      throw new ApiError('invalid_onboarding_case', 422, 'Use a current onboarding case without a supplied link.')
+    }
+    const employeeId = typeof body.employeeId === 'string' && validUuid(body.employeeId) ? body.employeeId : null
+    const currentActivationCase = (targetEmployeeId: string) => callRpc<string>(
+      { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
+      'service_get_hr_onboarding_activation_case',
+      { target_actor_id: session.context.employee_id, target_employee_id: targetEmployeeId },
+      session.config.serviceRoleKey,
+    )
+    const welcomeCaseId = requestedCase ?? (employeeId && await currentActivationCase(employeeId))
+    if (typeof welcomeCaseId !== 'string' || !validUuid(welcomeCaseId)) {
+      throw new ApiError('invalid_onboarding_case', 422, 'A single eligible onboarding case is required.')
+    }
+    const resolveWelcomeTarget = () => callRpc<LoginEmailTarget>(
       { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
       'service_get_hr_onboarding_welcome_target',
       { target_actor_id: session.context.employee_id, target_case_id: welcomeCaseId },
       session.config.serviceRoleKey,
     )
-    requireApprovedEmployeeEmail(environment, target)
-
-    const delivery = { welcome: target.welcomeEmailStatus ?? 'not_sent', accountSetup: target.accountSetupStatus ?? 'not_sent' }
-    if (delivery.welcome !== 'sent') {
+    const target = await resolveWelcomeTarget()
+    if (!isWelcomePackageTarget(target, welcomeCaseId) || (resend && target.employeeId !== employeeId)) {
+      throw new ApiError('onboarding_welcome_target_invalid', 422, 'This onboarding hire cannot receive a welcome package.')
+    }
+    const recipient = requireApprovedEmployeeEmail(environment, target)
+    // An existing profile alone is not proof of a current, eligible case.
+    // This also protects retries where setup was already delivered.
+    if (!resend && await currentActivationCase(target.employeeId) !== welcomeCaseId) {
+      throw new ApiError('invalid_onboarding_case', 409, 'Refresh the onboarding record and verify the current case.')
+    }
+    const delivery = { welcome: target.welcomeEmailStatus, accountSetup: target.accountSetupStatus }
+    // Account creation and linking belong to verified activation, never to
+    // the invitation. A completed retry must not revoke an outstanding link.
+    const activation = !resend && delivery.accountSetup === 'sent' ? null
+      : await issueSygilantActivationUrl(session.config, session.context.employee_id, target.employeeId, welcomeCaseId, resend)
+    const deliver = async (kind: 'welcome' | 'account_setup', send: () => Promise<unknown>) => {
+      const current = await resolveWelcomeTarget()
+      if (!isWelcomePackageTarget(current, welcomeCaseId) || current.employeeId !== target.employeeId
+        || await currentActivationCase(target.employeeId) !== welcomeCaseId
+        || current.authEmail !== target.authEmail || current.role !== target.role || current.requiresMfa !== target.requiresMfa
+        || requireApprovedEmployeeEmail(environment, current) !== recipient
+        || current.welcomeEmailStatus !== delivery.welcome || current.accountSetupStatus !== delivery.accountSetup) {
+        throw new ApiError('onboarding_recipient_changed', 409, 'The employee, delivery status or address changed. Refresh the onboarding record and review it before resending.')
+      }
       try {
-        await sendWelcomeEmail(environment, target)
-        await recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, 'welcome', 'sent', null, reason)
-        delivery.welcome = 'sent'
-      } catch (error) {
-        await recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, 'welcome', 'failed', error instanceof Error ? error.message : 'Email delivery failed.', reason)
-        throw error
+        await send()
+      } catch {
+        await recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, kind, 'failed', 'Email delivery failed.', reason)
+        throw new ApiError('email_delivery_failed', 502, 'Email delivery failed. Review the onboarding record before retrying.')
+      }
+      // A lost receipt is not a failed email. Do not overwrite a recorded
+      // success or disclose the upstream provider response.
+      const recorded = await recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, kind, 'sent', null, reason).catch(() => null)
+      if (recorded?.caseId !== welcomeCaseId || recorded.kind !== kind || recorded.status !== 'sent') {
+        throw new ApiError('onboarding_delivery_unconfirmed', 502, 'Delivery could not be confirmed. Refresh the onboarding record before retrying.')
       }
     }
-
-    if (delivery.accountSetup !== 'sent') {
-      try {
-        const usersByEmail = new Map<string, AuthUser>()
-        for (const user of await listAuthUsers(session.config)) {
-          if (user.email) usersByEmail.set(user.email.toLowerCase(), user)
-        }
-        const result = await provisionOne(session.config, target, generateTemporaryPassword(), usersByEmail)
-        await sendLoginInstructions(environment, target, result.password)
-        await recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, 'account_setup', 'sent', null, reason)
-        delivery.accountSetup = 'sent'
-      } catch (error) {
-        await recordOnboardingDelivery(session.config, session.context.employee_id, welcomeCaseId, 'account_setup', 'failed', error instanceof Error ? error.message : 'Account setup failed.', reason)
-        throw error
-      }
+    if (!resend && delivery.welcome !== 'sent') {
+      await deliver('welcome', () => sendWelcomeEmail(environment, target))
+      delivery.welcome = 'sent'
     }
+    if (activation) {
+      const recipientTarget = { ...target, requiresMfa: activation.requiresMfa }
+      await deliver('account_setup', () => sendActivationEmail(environment, recipientTarget, activation.url))
+      delivery.accountSetup = 'sent'
+    }
+    if (resend) return json({ ok: true, caseId: welcomeCaseId, delivery: { accountSetup: delivery.accountSetup }, requestId })
     return json({ caseId: welcomeCaseId, delivery, requestId })
   }
 
@@ -6996,28 +7020,6 @@ async function handleHrDocumentsApi(
   return errorJson('not_found', requestId, 404)
 }
 
-async function listAuthUsers(config: NonNullable<ReturnType<typeof configuredSupabase>>, validateResponse = false): Promise<AuthUser[]> {
-  const users: AuthUser[] = []
-  for (let page = 1; page <= 20; page += 1) {
-    const payload = await supabaseJson<{ users?: AuthUser[] }>(`${config.url}/auth/v1/admin/users?page=${page}&per_page=1000`, {
-      headers: {
-        apikey: config.serviceRoleKey,
-        authorization: `Bearer ${config.serviceRoleKey}`,
-      },
-      method: 'GET',
-    })
-    if (validateResponse && (!payload || !Array.isArray(payload.users) || payload.users.some((user) => (
-      !user || typeof user.id !== 'string' || !validUuid(user.id)
-      || (user.email !== undefined && user.email !== null && typeof user.email !== 'string')
-    )))) throw new Error('The account directory returned an invalid response.')
-    const pageUsers = Array.isArray(payload.users) ? payload.users : []
-    users.push(...pageUsers)
-    if (pageUsers.length < 1000) break
-    if (validateResponse && page === 20) throw new Error('The account directory exceeded its verified lookup bound.')
-  }
-  return users
-}
-
 async function listAuthUserMfaFactors(
   config: NonNullable<ReturnType<typeof configuredSupabase>>,
   userId: string,
@@ -7045,258 +7047,36 @@ async function deleteAuthUserMfaFactor(
   })
 }
 
-async function createAuthUser(
-  config: NonNullable<ReturnType<typeof configuredSupabase>>,
-  target: AuthTarget,
-  password: string,
-): Promise<AuthUser> {
-  return supabaseJson<AuthUser>(`${config.url}/auth/v1/admin/users`, {
-    body: JSON.stringify({
-      app_metadata: {
-        employeeId: target.employeeId,
-        role: target.role,
-        source: 'sygshift-admin',
-        username: target.username,
-      },
-      email: target.authEmail,
-      email_confirm: true,
-      password,
-      user_metadata: {
-        displayName: target.displayName,
-        employeeId: target.employeeId,
-        employeeNumber: target.employeeNumber ?? null,
-        jobTitle: target.jobTitle ?? null,
-        username: target.username,
-      },
-    }),
-    headers: {
-      apikey: config.serviceRoleKey,
-      authorization: `Bearer ${config.serviceRoleKey}`,
-      'content-type': 'application/json',
-    },
-    method: 'POST',
-  })
-}
-
-async function updateAuthUser(
-  config: NonNullable<ReturnType<typeof configuredSupabase>>,
-  target: AuthTarget,
-  userId: string,
-  password: string,
-): Promise<AuthUser> {
-  return supabaseJson<AuthUser>(`${config.url}/auth/v1/admin/users/${userId}`, {
-    body: JSON.stringify({
-      app_metadata: {
-        employeeId: target.employeeId,
-        role: target.role,
-        source: 'sygshift-admin',
-        username: target.username,
-      },
-      email_confirm: true,
-      password,
-      user_metadata: {
-        displayName: target.displayName,
-        employeeId: target.employeeId,
-        employeeNumber: target.employeeNumber ?? null,
-        jobTitle: target.jobTitle ?? null,
-        username: target.username,
-      },
-    }),
-    headers: {
-      apikey: config.serviceRoleKey,
-      authorization: `Bearer ${config.serviceRoleKey}`,
-      'content-type': 'application/json',
-    },
-    method: 'PUT',
-  })
-}
-
-async function provisionOne(
-  config: NonNullable<ReturnType<typeof configuredSupabase>>,
-  target: AuthTarget,
-  password: string,
-  usersByEmail: Map<string, AuthUser>,
-  options: {
-    onStage?: (stage: 'auth_create' | 'auth_update' | 'account_link') => void
-    validateAuthResponse?: boolean
-  } = {},
-) {
-  const existing = target.existingAuthUserId
-    ? { id: target.existingAuthUserId }
-    : usersByEmail.get(target.authEmail.toLowerCase())
-  options.onStage?.(existing ? 'auth_update' : 'auth_create')
-  const user = existing
-    ? await updateAuthUser(config, target, existing.id, password)
-    : await createAuthUser(config, target, password)
-
-  if (options.validateAuthResponse && (
-    !user || typeof user.id !== 'string' || !validUuid(user.id)
-    || (existing ? user.id !== existing.id : typeof user.email !== 'string' || user.email.toLowerCase() !== target.authEmail.toLowerCase())
-  )) throw new Error('The account service returned an invalid identity confirmation.')
-
-  usersByEmail.set(target.authEmail.toLowerCase(), user)
-  options.onStage?.('account_link')
-  const linked = await callRpc<unknown>(
-    { serviceRoleKey: config.serviceRoleKey, url: config.url },
-    'service_link_employee_auth_account',
-    {
-      target_auth_user_id: user.id,
-      target_employee_id: target.employeeId,
-      target_must_change_password: true,
-    },
-    config.serviceRoleKey,
-  )
-
-  return {
-    action: existing ? 'updated_existing_auth_user' : 'created_auth_user',
-    linked,
-    password,
-    target,
-  }
-}
-
-function isLoginInstructionsTarget(value: unknown): value is LoginEmailTarget {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const target = value as Partial<LoginEmailTarget>
-  return typeof target.employeeId === 'string' && validUuid(target.employeeId)
-    && typeof target.username === 'string' && target.username.trim().length > 0 && target.username.length <= 64
-    && typeof target.authEmail === 'string' && target.authEmail.length <= 255
-    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target.authEmail)
-    && typeof target.displayName === 'string' && target.displayName.trim().length > 0
-    && typeof target.requiresMfa === 'boolean'
-    && ['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin'].includes(target.role ?? '')
-    && target.status === 'active'
-    && (target.existingAuthUserId === null || typeof target.existingAuthUserId === 'string' && validUuid(target.existingAuthUserId))
-}
-
-async function prepareAndSendLoginInstructions(
-  environment: Environment,
-  config: NonNullable<ReturnType<typeof configuredSupabase>>,
-  target: LoginEmailTarget,
-  password: string,
-  getUsersByEmail: (validateResponse?: boolean) => Promise<Map<string, AuthUser>>,
-  requestId: string,
-) {
-  let stage: LoginInstructionsStage = 'target_lookup'
-  try {
-    if (!isLoginInstructionsTarget(target)) throw new Error('The employee login target is invalid.')
-    stage = 'auth_lookup'
-    const usersByEmail = await getUsersByEmail(true)
-    const result = await provisionOne(config, target, password, usersByEmail, {
-      onStage: (next) => { stage = next },
-      validateAuthResponse: true,
-    })
-    stage = 'email'
-    await sendLoginInstructions(environment, target, result.password)
-    return result
-  } catch (error) {
-    throw loginInstructionsFailure(stage, requestId, error)
-  }
-}
-
 export function buildLoginInstructionsEmail(
   target: LoginEmailTarget,
-  temporaryPassword: string,
-  appUrl: string,
+  activationUrl: string,
   supportEmail = defaultSupportEmail,
 ): NotificationJob['message'] {
-  const normalizedAppUrl = appUrl.replace(/\/+$/, '')
   const firstName = greetingName(target.displayName)
-  const safeFirstName = escapeHtml(firstName)
-  const safeUsername = escapeHtml(target.username)
-  const safePassword = escapeHtml(temporaryPassword)
-  const safeUrl = escapeHtml(normalizedAppUrl)
-  const safeSupportEmail = escapeHtml(supportEmail)
-
+  const steps = [
+    'Use the single-use activation link to confirm your employee number and last name, then set your password.',
+    'The link expires and replaces any earlier unused activation link. Do not share it.',
+    'After activation, sign in at https://sygilant.us.',
+  ]
   if (target.requiresMfa) {
-    return {
-      subject: 'Your SygShift Login Is Ready — Authenticator Setup Required',
-      text: [
-        `Hello ${firstName},`,
-        'Your SygShift account is ready. Because your access includes protected company information or operational tools, you must secure the account with multi-factor authentication (MFA).',
-        'Before you begin:',
-        'Install Microsoft Authenticator or Google Authenticator on your phone. The six-digit verification code is generated inside the authenticator app. It is not sent by email or text message.',
-        `SygShift: ${normalizedAppUrl}`,
-        `Username: ${target.username}`,
-        `Temporary password: ${temporaryPassword}`,
-        'Getting started:',
-        '1. Install Microsoft Authenticator or Google Authenticator.',
-        '2. Open SygShift and sign in with your username and temporary password.',
-        '3. Select Start Authenticator Setup.',
-        '4. In the authenticator app, add a new account and scan the QR code shown by SygShift. Do not scan it with your regular phone camera.',
-        '5. Enter the six-digit code shown in the authenticator app.',
-        '6. Create your permanent password when prompted.',
-        'Authenticator codes change about every 30 seconds. Keep the SygShift entry in your authenticator app for future sign-ins.',
-        'If you are completing setup on the same phone, keep the SygShift page open and use your phone’s app switcher to move between SygShift and the authenticator app.',
-        `If setup does not work, contact Jordan Brown at ${supportEmail}.`,
-        'SygShift',
-        'Guardianship Security',
-      ].join('\n\n'),
-      html: `
-        <p>Hello ${safeFirstName},</p>
-        <p>Your SygShift account is ready. Because your access includes protected company information or operational tools, you must secure the account with <strong>multi-factor authentication (MFA)</strong>.</p>
-        <div style="margin:18px 0; padding:16px 18px; border:1px solid #d9b15f; border-radius:12px; background:#fff8e8;">
-          <p style="margin:0 0 8px; font-size:17px; font-weight:800;">Before you begin</p>
-          <p style="margin:0;">Install <strong>Microsoft Authenticator</strong> or <strong>Google Authenticator</strong> on your phone. The six-digit verification code is generated inside the authenticator app. It is <strong>not</strong> sent by email or text message.</p>
-        </div>
-        <table role="presentation" class="login-details" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin:18px 0; width:100%; max-width:520px; table-layout:fixed;">
-          <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">SygShift</td><td style="padding:10px 12px; border:1px solid #e4ddcf;"><a href="${safeUrl}">${safeUrl}</a></td></tr>
-          <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Username</td><td style="padding:10px 12px; border:1px solid #e4ddcf;">${safeUsername}</td></tr>
-          <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Temporary password</td><td style="padding:10px 12px; border:1px solid #e4ddcf; font-family:Consolas, Menlo, monospace;">${safePassword}</td></tr>
-        </table>
-        <p><strong>Getting started:</strong></p>
-        <ol>
-          <li>Install Microsoft Authenticator or Google Authenticator.</li>
-          <li>Open SygShift and sign in with your username and temporary password.</li>
-          <li>Select <strong>Start Authenticator Setup</strong>.</li>
-          <li>In the authenticator app, add a new account and scan the QR code shown by SygShift. <strong>Do not scan it with your regular phone camera.</strong></li>
-          <li>Enter the six-digit code shown in the authenticator app.</li>
-          <li>Create your permanent password when prompted.</li>
-        </ol>
-        <p>Authenticator codes change about every 30 seconds. Keep the SygShift entry in your authenticator app for future sign-ins.</p>
-        <p>If you are completing setup on the same phone, keep the SygShift page open and use your phone’s app switcher to move between SygShift and the authenticator app.</p>
-        <p>If setup does not work, contact Jordan Brown at <a href="mailto:${safeSupportEmail}">${safeSupportEmail}</a>.</p>
-        <p><strong>SygShift</strong><br>Guardianship Security</p>
-      `,
-    }
+    steps.push(
+      'Install Microsoft Authenticator or Google Authenticator. The app generates your code. It is not sent by email or text message.',
+      'Start Authenticator Setup when prompted. Scan the QR code inside your authenticator app. Do not scan it with your regular phone camera.',
+      'If you are on one phone, use your phone’s app switcher to return to sign-in and enter the six-digit code.',
+    )
   }
-
   return {
-    subject: 'Your SygShift Login Is Ready',
+    subject: 'Activate your SygShift account',
     text: [
-      `Hello ${firstName},`,
-      'Your SygShift account is ready.',
-      `SygShift: ${normalizedAppUrl}`,
-      `Username: ${target.username}`,
-      `Temporary password: ${temporaryPassword}`,
-      'Getting started:',
-      '1. Open the SygShift link above.',
-      '2. Sign in with your username and temporary password.',
-      '3. Create your permanent password when prompted.',
-      '4. Confirm that the SygShift Home page opens.',
-      'For security, do not share your temporary password.',
-      `If sign-in does not work, contact Jordan Brown at ${supportEmail}.`,
-      'SygShift',
-      'Guardianship Security',
+      'Hello ' + firstName + ',', 'Username: ' + target.username, activationUrl, ...steps,
+      'For setup help, contact ' + supportEmail + '.',
     ].join('\n\n'),
     html: `
-      <p>Hello ${safeFirstName},</p>
-      <p>Your SygShift account is ready.</p>
-      <table role="presentation" class="login-details" cellspacing="0" cellpadding="0" style="border-collapse:collapse; margin:18px 0; width:100%; max-width:520px; table-layout:fixed;">
-        <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">SygShift</td><td style="padding:10px 12px; border:1px solid #e4ddcf;"><a href="${safeUrl}">${safeUrl}</a></td></tr>
-        <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Username</td><td style="padding:10px 12px; border:1px solid #e4ddcf;">${safeUsername}</td></tr>
-        <tr><td style="padding:10px 12px; border:1px solid #e4ddcf; background:#f8f3e9; font-weight:700;">Temporary password</td><td style="padding:10px 12px; border:1px solid #e4ddcf; font-family:Consolas, Menlo, monospace;">${safePassword}</td></tr>
-      </table>
-      <p><strong>Getting started:</strong></p>
-      <ol>
-        <li>Open the SygShift link above.</li>
-        <li>Sign in with your username and temporary password.</li>
-        <li>Create your permanent password when prompted.</li>
-        <li>Confirm that the SygShift Home page opens.</li>
-      </ol>
-      <p>For security, do not share your temporary password.</p>
-      <p>If sign-in does not work, contact Jordan Brown at <a href="mailto:${safeSupportEmail}">${safeSupportEmail}</a>.</p>
-      <p><strong>SygShift</strong><br>Guardianship Security</p>
+      <p>Hello ${escapeHtml(firstName)},</p>
+      <div class="login-details"><p>Username: ${escapeHtml(target.username)}</p>
+        <p><a href="${escapeHtml(activationUrl)}">Activate your account</a></p></div>
+      ${steps.map((step) => '<p>' + escapeHtml(step) + '</p>').join('')}
+      <p>For setup help, contact <a href="mailto:${escapeHtml(supportEmail)}">${escapeHtml(supportEmail)}</a>.</p>
     `,
   }
 }
@@ -7333,7 +7113,7 @@ export function buildWelcomeEmail(target: LoginEmailTarget, appUrl: string, supp
       '- Viewing open shifts and coverage opportunities.',
       '- Receiving company announcements and schedule updates.',
       'Your access is based on your job responsibilities, so you may not see every tool available in SygShift.',
-      'You will receive a separate Login Instructions email with your username, temporary password, and the steps required to finish setting up your account.',
+      ...(target.status === 'onboarding' ? ['Use the single-use activation link in your separate account setup email.'] : []),
       `Open SygShift: ${normalizedAppUrl}`,
       `If you have questions, contact Jordan Brown at ${supportEmail}.`,
       'Jordan Brown',
@@ -7354,7 +7134,7 @@ export function buildWelcomeEmail(target: LoginEmailTarget, appUrl: string, supp
         <li>Receiving company announcements and schedule updates.</li>
       </ul>
       <p>Your access is based on your job responsibilities, so you may not see every tool available in SygShift.</p>
-      <p>You will receive a separate <strong>Login Instructions</strong> email with your username, temporary password, and the steps required to finish setting up your account.</p>
+      ${target.status === 'onboarding' ? '<p>Use the single-use activation link in your separate account setup email.</p>' : ''}
       <p><a href="${safeUrl}">Open SygShift</a></p>
       <p>If you have questions, contact Jordan Brown at <a href="mailto:${safeSupportEmail}">${safeSupportEmail}</a>.</p>
       <p><strong>Jordan Brown</strong><br>IT and Business Development Engineer<br>Guardianship Security</p>
@@ -7666,15 +7446,13 @@ async function handleSelfServiceUsernameRecoveryApi(
   return json({ accepted: true, message: usernameRecoveryAcceptedMessage, requestId }, 202)
 }
 
-async function sendLoginInstructions(
+async function sendActivationEmail(
   environment: Environment,
   target: LoginEmailTarget,
-  temporaryPassword: string,
+  activationUrl: string,
 ) {
   const to = requireApprovedEmployeeEmail(environment, target)
-
-  const appUrl = environment.SYGSHIFT_PUBLIC_APP_URL?.trim() || defaultAppUrl
-  const message = buildLoginInstructionsEmail(target, temporaryPassword, appUrl)
+  const message = buildLoginInstructionsEmail(target, activationUrl)
   const result = await sendAuditedEmail(environment, to, message, {
     notificationType: 'login_instructions',
     relatedRecordId: target.employeeId,
@@ -7693,7 +7471,7 @@ async function sendWelcomeEmail(
   const to = requireApprovedEmployeeEmail(environment, target)
 
   const appUrl = environment.SYGSHIFT_PUBLIC_APP_URL?.trim() || defaultAppUrl
-  const message = buildWelcomeEmail(target, appUrl)
+  const message = buildWelcomeEmail(target, appUrl, defaultSupportEmail)
   const result = await sendAuditedEmail(environment, to, message, {
     notificationType: 'welcome_email',
     relatedRecordId: target.employeeId,
@@ -7715,7 +7493,7 @@ async function recordOnboardingDelivery(
   error: string | null,
   reason: string,
 ) {
-  return callRpc(
+  return callRpc<{ caseId: string; kind: string; status: string }>(
     { serviceRoleKey: config.serviceRoleKey, url: config.url },
     'service_hr_onboarding_record_delivery',
     {
@@ -8467,16 +8245,6 @@ async function handleAdminUsersApi(request: Request, environment: Environment, r
         ...(completed ? {} : { error: 'password_set_unconfirmed', detail: 'The password change is not confirmed. Check this request before starting another action.' }),
       }) }, completed ? 200 : 409)
   }
-  let usersByEmail: Promise<Map<string, AuthUser>> | null = null
-  const getUsersByEmail = (validateResponse = false) => {
-    if (!usersByEmail) {
-      usersByEmail = listAuthUsers(admin.config, validateResponse).then((users) => new Map(
-        users.map((user) => [String(user.email).toLowerCase(), user]),
-      ))
-    }
-    return usersByEmail
-  }
-
   const adminSecurityKeysMatch = /^\/api\/v1\/admin\/users\/([0-9a-f-]{36})\/security-keys(?:\/([0-9a-f-]{36}))?$/i.exec(url.pathname)
   if (adminSecurityKeysMatch) {
     const employeeId = adminSecurityKeysMatch[1]
@@ -8519,129 +8287,18 @@ async function handleAdminUsersApi(request: Request, environment: Environment, r
 
   if (url.pathname === '/api/v1/admin/users/provision-missing') {
     if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
-
-    const targets = await callRpc<AuthTarget[]>(
-      { serviceRoleKey: admin.config.serviceRoleKey, url: admin.config.url },
-      'service_get_employee_auth_targets',
-      { target_include_existing: false },
-      admin.config.serviceRoleKey,
-    )
-    const results = []
-    const failures = []
-
-    for (const target of targets) {
-      try {
-        const result = await provisionOne(admin.config, target, generateTemporaryPassword(), await getUsersByEmail())
-        results.push({
-          action: result.action,
-          displayName: target.displayName,
-          role: target.role,
-          temporaryPassword: result.password,
-          username: target.username,
-        })
-      } catch (error) {
-        failures.push({
-          displayName: target.displayName,
-          error: error instanceof Error ? error.message : 'Provisioning failed.',
-          username: target.username,
-        })
-      }
-    }
-
-    return json({
-      failures,
-      provisioned: results,
-      requestId,
-      requestedBy: admin.context.username,
-    })
+    return errorJson('temporary_password_disabled', requestId, 410, 'Temporary passwords are no longer issued. Send the Sygilant activation link instead.')
   }
 
   if (url.pathname === '/api/v1/admin/users/login-emails') {
     if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
-
-    let targets: LoginEmailTarget[]
-    try {
-      targets = await callRpc<LoginEmailTarget[]>(
-        { serviceRoleKey: admin.config.serviceRoleKey, url: admin.config.url },
-        'service_get_employee_login_email_targets',
-        { target_include_existing: false },
-        admin.config.serviceRoleKey,
-      )
-      if (!Array.isArray(targets) || !targets.every(isLoginInstructionsTarget)) throw new Error('The employee login targets are invalid.')
-    } catch (error) {
-      throw loginInstructionsFailure('target_lookup', requestId, error)
-    }
-    const sent = []
-    const failures = []
-
-    for (const target of targets) {
-      try {
-        requireApprovedEmployeeEmail(environment, target)
-        await prepareAndSendLoginInstructions(environment, admin.config, target, generateTemporaryPassword(), getUsersByEmail, requestId)
-        sent.push({
-          displayName: target.displayName,
-          email: target.contactEmail,
-          username: target.username,
-        })
-      } catch (error) {
-        failures.push({
-          displayName: target?.displayName,
-          error: error instanceof Error ? error.message : 'Login email failed.',
-          username: target?.username,
-          ...(error instanceof LoginInstructionsError ? { code: error.code, requestId, stage: error.stage } : {}),
-        })
-      }
-    }
-
-    return json({
-      failures,
-      requestId,
-      requestedBy: admin.context.username,
-      sent,
-    })
+    return errorJson('temporary_password_disabled', requestId, 410, 'Temporary passwords are no longer issued. Send the Sygilant activation link instead.')
   }
 
   const emailMatch = /^\/api\/v1\/admin\/users\/([0-9a-f-]{36})\/login-email$/i.exec(url.pathname)
   if (emailMatch) {
     if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
-
-    let target: LoginEmailTarget
-    try {
-      target = await callRpc<LoginEmailTarget>(
-        { serviceRoleKey: admin.config.serviceRoleKey, url: admin.config.url },
-        'service_get_employee_login_email_target',
-        { target_employee_id: emailMatch[1] },
-        admin.config.serviceRoleKey,
-      )
-      if (target && (!isLoginInstructionsTarget(target) || target.employeeId !== emailMatch[1])) throw new Error('The employee login target is invalid.')
-    } catch (error) {
-      throw loginInstructionsFailure('target_lookup', requestId, error)
-    }
-    if (!target) throw new ApiError('employee_not_found', 404, 'The employee record was not found.')
-    requireApprovedEmployeeEmail(environment, target)
-
-    if ('temporaryPassword' in body && body.temporaryPassword !== null && typeof body.temporaryPassword !== 'string') {
-      throw new ApiError('invalid_temporary_password', 400, 'Temporary password must be text.')
-    }
-
-    const suppliedPassword = typeof body.temporaryPassword === 'string' ? body.temporaryPassword.trim() : ''
-    if (suppliedPassword) {
-      const passwordFailures = validateSuppliedTemporaryPassword(suppliedPassword, target.username)
-      if (passwordFailures.length > 0) {
-        throw new ApiError('temporary_password_rejected', 422, passwordFailures.join(' '))
-      }
-    }
-
-    const result = await prepareAndSendLoginInstructions(environment, admin.config, target, suppliedPassword || generateTemporaryPassword(), getUsersByEmail, requestId)
-
-    return json({
-      action: result.action,
-      displayName: target.displayName,
-      email: target.contactEmail,
-      requestId,
-      role: target.role,
-      username: target.username,
-    })
+    return errorJson('temporary_password_disabled', requestId, 410, 'Temporary passwords are no longer issued. Send the Sygilant activation link instead.')
   }
 
   const welcomeEmailMatch = /^\/api\/v1\/admin\/users\/([0-9a-f-]{36})\/welcome-email$/i.exec(url.pathname)
@@ -8654,7 +8311,7 @@ async function handleAdminUsersApi(request: Request, environment: Environment, r
       { target_employee_id: welcomeEmailMatch[1] },
       admin.config.serviceRoleKey,
     )
-    if (!target) throw new ApiError('employee_not_found', 404, 'The active employee record was not found.')
+    if (!target || target.employeeId !== welcomeEmailMatch[1] || target.status !== 'active') throw new ApiError('employee_not_found', 404, 'The active employee record was not found.')
 
     const delivery = await sendWelcomeEmail(environment, target)
 
@@ -8804,37 +8461,7 @@ async function handleAdminUsersApi(request: Request, environment: Environment, r
   if (!match) return errorJson('not_found', requestId, 404)
 
   if (request.method !== 'POST') return errorJson('method_not_allowed', requestId, 405)
-
-  const target = await callRpc<AuthTarget>(
-    { serviceRoleKey: admin.config.serviceRoleKey, url: admin.config.url },
-    'service_get_employee_auth_target',
-    { target_employee_id: match[1] },
-    admin.config.serviceRoleKey,
-  )
-
-  if ('temporaryPassword' in body && body.temporaryPassword !== null && typeof body.temporaryPassword !== 'string') {
-    throw new ApiError('invalid_temporary_password', 400, 'Temporary password must be text.')
-  }
-
-  const suppliedPassword = typeof body.temporaryPassword === 'string' ? body.temporaryPassword.trim() : ''
-  if (suppliedPassword) {
-    const passwordFailures = validateSuppliedTemporaryPassword(suppliedPassword, target.username)
-    if (passwordFailures.length > 0) {
-      throw new ApiError('temporary_password_rejected', 422, passwordFailures.join(' '))
-    }
-  }
-
-  const password = suppliedPassword || generateTemporaryPassword()
-  const result = await provisionOne(admin.config, target, password, await getUsersByEmail())
-
-  return json({
-    action: result.action,
-    displayName: target.displayName,
-    requestId,
-    role: target.role,
-    temporaryPassword: result.password,
-    username: target.username,
-  })
+  return errorJson('temporary_password_disabled', requestId, 410, 'Temporary passwords are no longer issued. Send the Sygilant activation link instead.')
 }
 
 function escapeHtml(value: string): string {
@@ -10559,9 +10186,7 @@ export default {
       try {
         response = await handleAdminUsersApi(request, environment, requestId)
       } catch (error) {
-        response = error instanceof LoginInstructionsError
-          ? json({ error: error.code, detail: error.message, requestId, stage: error.stage }, error.status)
-          : error instanceof ApiError
+        response = error instanceof ApiError
           ? errorJson(error.code, requestId, error.status, error.message)
           : errorJson('admin_user_request_failed', requestId, 500, 'The admin user request failed.')
       }

@@ -44,6 +44,7 @@ export function FireWatchHandoff() {
     <h1>Fire Watch</h1>
     {failed ? <div className="inline-alert" role="alert">
       We couldn’t open Fire Watch through your current session.{' '}
+      Clock in to the assigned shift first if Fire Watch says the duty changed, then try again.{' '}
       <a href={register}>Continue in Sygilant</a> or <a href="/">return to SygShift</a>.
     </div> : <p role="status">Opening Fire Watch in Sygilant…</p>}
   </main>

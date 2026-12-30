@@ -283,7 +283,7 @@ describe('User Accounts test account setup', () => {
     const ordinaryDialog = within(screen.getByRole('dialog'))
     fireEvent.click(ordinaryDialog.getByRole('button', { name: 'Onboarding' }))
     expect(ordinaryDialog.getByRole('button', { name: 'Send welcome email' })).toBeEnabled()
-    expect(ordinaryDialog.getByRole('button', { name: 'Email login instructions' })).toBeEnabled()
+    expect(ordinaryDialog.queryByRole('button', { name: 'Email login instructions' })).toBeNull()
     expect(api.send).not.toHaveBeenCalled()
   })
 

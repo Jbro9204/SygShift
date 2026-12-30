@@ -29,6 +29,7 @@ import {
   getSessionContextWithSignal,
   isExplicitSessionContextRevocationError,
   isSessionContextAccessDenied,
+  isTransientSessionContextError,
   recordCompletedSignInWithRetry,
   SESSION_CONTEXT_REFRESH_EVENT,
   signOut,
@@ -679,6 +680,7 @@ export function AppShell() {
     let sharedIdentityRefreshTimer: number | undefined
     let testWindow: { sessionId: string; stop: () => void } | null = null
     let sessionGeneration = 0
+    let verifiedPatrolScope: string | null = null
     let sessionLoadInFlight: {
       generation: number
       promise: Promise<void>
@@ -722,6 +724,7 @@ export function AppShell() {
     }
 
     function invalidateSessionLoads() {
+      verifiedPatrolScope = null
       testWindow?.stop()
       testWindow = null
       verifiedNativeSession = null
@@ -1027,6 +1030,7 @@ export function AppShell() {
       }
 
       const nativeScope = getSharedIdentitySessionScope() ? null : sessionScope(data.session, 'native')
+      const currentScope = sessionScope(data.session, getSharedIdentitySessionScope() ?? 'native')
       // Check cold restores before rendering a cached employee. Never interrupt a running shift or form.
       if ((accountMismatch || (restoreSharedSession && showLoading)) && getSharedIdentitySessionScope() !== 'sygsphere') {
         const mismatch = await workspaceMismatch(data.session.user?.id ?? '')
@@ -1082,6 +1086,7 @@ export function AppShell() {
         queryClient.setQueryData(['session-context'], context)
         bindViewDateSelectionOwner(context.employeeId)
         setSessionContext(context)
+        verifiedPatrolScope = !requiresSecurityCheckpoint(context, window.location.pathname, null) ? currentScope : null
         setAuthMessage(null)
         setAuthRecoveryRequired(false)
       } catch (error) {
@@ -1121,6 +1126,19 @@ export function AppShell() {
         // Central timeouts, rollout/version mismatches, and registry failures
         // close the workspace without destroying a still-valid Auth session.
         // Only a positive centralized revocation may take the destructive path.
+        // Preserve an open checkpoint through one offline retry only for
+        // the same verified session. Online denials and policy errors close it.
+        const keepCheckpoint = navigator.onLine === false && currentScope !== null
+          && currentScope === verifiedPatrolScope && !isSessionContextAccessDenied(error)
+          && (isTransientSessionContextError(error) || error instanceof TypeError)
+          && /^\/patrol(?:\/|$)/.test(window.location.pathname)
+          && document.querySelector('.patrol-hit-dialog[open]') !== null
+        verifiedPatrolScope = null
+        if (keepCheckpoint) {
+          scheduleSessionContextRecovery(wasShared)
+          setAuthMessage('Connection interrupted. The workspace stays open while SygShift reconnects.')
+          return
+        }
         clearSessionScopedQueryCaches(queryClient)
         setSessionContext(null)
         scheduleSessionContextRecovery(wasShared)

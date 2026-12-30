@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -109,6 +109,7 @@ export function HrisOnboardingPage() {
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionReason, setActionReason] = useState('')
   const [busy, setBusy] = useState(false)
+  const sendingPackage = useRef(false)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
 
   const sessionQuery = useQuery({
@@ -249,7 +250,8 @@ export function HrisOnboardingPage() {
   }
 
   async function sendWelcomePackage() {
-    if (!selectedCaseId) return
+    if (busy || sendingPackage.current || !canManage || !selectedCaseId || selectedCaseId !== caseQuery.data?.case.id) return
+    sendingPackage.current = true
     setBusy(true)
     setFeedback(null)
     try {
@@ -262,6 +264,7 @@ export function HrisOnboardingPage() {
     } catch (error) {
       setFeedback({ tone: 'error', message: error instanceof Error ? error.message : 'The welcome package could not be sent.' })
     } finally {
+      sendingPackage.current = false
       setBusy(false)
     }
   }
@@ -312,7 +315,7 @@ export function HrisOnboardingPage() {
       <section className="panel hr-onboarding-guide" aria-label="Onboarding safeguards">
         <div><ShieldCheck aria-hidden="true" size={20} /><strong>Controlled activation</strong><span>Ordinary HR work can be prepared without granting employment access.</span></div>
         <div><FileText aria-hidden="true" size={20} /><strong>Evidence required</strong><span>Document-required steps cannot be completed until the current file exists in the Document Vault.</span></div>
-        <div><Mail aria-hidden="true" size={20} /><strong>Separate communications</strong><span>The company welcome and secure login instructions are sent as separate approved messages.</span></div>
+        <div><Mail aria-hidden="true" size={20} /><strong>Separate communications</strong><span>The welcome and single-use activation link arrive in separate messages. To replace a link, use Resend activation link in Sygilant User Accounts.</span></div>
       </section>
 
       <section className="hr-stage-grid">
@@ -407,7 +410,7 @@ export function HrisOnboardingPage() {
                   <div><span>Active sessions</span><strong>{caseQuery.data.accountReadiness.activeSessionCount}</strong></div>
                 </div>
               </section>
-              <section className="hr-onboarding-delivery"><div><Mail aria-hidden="true" size={20} /><span>Company welcome</span><strong>{formatStatus(caseQuery.data.case.welcomeEmailStatus)}</strong></div><div><ShieldCheck aria-hidden="true" size={20} /><span>Account setup</span><strong>{formatStatus(caseQuery.data.case.accountSetupStatus)}</strong></div>{canManage ? <button className="secondary-button" onClick={sendWelcomePackage} type="button">Send welcome and login package</button> : null}</section>
+              <section className="hr-onboarding-delivery"><div><Mail aria-hidden="true" size={20} /><span>Company welcome</span><strong>{formatStatus(caseQuery.data.case.welcomeEmailStatus)}</strong></div><div><ShieldCheck aria-hidden="true" size={20} /><span>Account setup</span><strong>{formatStatus(caseQuery.data.case.accountSetupStatus)}</strong></div>{canManage ? <button className="secondary-button" disabled={busy || caseQuery.data.accountReadiness.accountState !== 'not_created' || (caseQuery.data.case.welcomeEmailStatus === 'sent' && caseQuery.data.case.accountSetupStatus === 'sent')} onClick={sendWelcomePackage} type="button">Send welcome and activation package</button> : null}</section>
               <section className="hr-onboarding-task-groups">
                 {Object.entries(taskGroups).map(([group, tasks]) => <div className="hr-onboarding-task-group" key={group}><div className="section-heading"><div><p className="eyebrow">Responsible group</p><h3>{group}</h3></div><span>{tasks.filter((task) => task.status === 'completed').length}/{tasks.length} complete</span></div>{tasks.map((task) => <article className={`hr-onboarding-task-card ${task.status === 'completed' ? 'is-complete' : ''}`} key={task.id}><div><strong>{task.title}</strong><span>{task.required ? 'Required' : 'Optional'} · {formatStatus(task.status)}</span>{task.resolutionReason ? <small>{task.resolutionReason}</small> : null}</div><div className="hr-onboarding-task-actions">{task.sourceRequirement.documentRequired && canOpenDocumentStudio ? <Link className="secondary-button secondary-button--small" to="/hr/documents"><FileText aria-hidden="true" size={16} />Document Vault</Link> : null}{canManage && !['completed', 'waived', 'not_applicable'].includes(task.status) ? <button className="primary-action" onClick={() => setPendingAction({ action: 'complete_task', payload: { taskId: task.id, evidence: task.evidence }, title: `Complete ${task.title}`, description: 'Confirm that the requirement has been satisfied. Required document steps are validated against the Document Vault.' })} type="button">Mark complete</button> : null}{canApprove && !task.required && !['completed', 'waived', 'not_applicable'].includes(task.status) ? <button className="secondary-button" onClick={() => setPendingAction({ action: 'waive_task', payload: { taskId: task.id, notApplicable: true }, title: `Mark ${task.title} not applicable`, description: 'This exception applies only to this employee and requires an approval reason.' })} type="button">Not applicable</button> : null}</div></article>)}</div>)}
               </section>

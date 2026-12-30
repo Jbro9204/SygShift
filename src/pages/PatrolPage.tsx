@@ -13,7 +13,7 @@ import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
   assignPatrolMakeup, formatPatrolDateTime, getPatrolReleaseReadiness, getPatrolWorkspace, linkPatrolRouteShift,
-  openPatrolEvidence, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, uploadPatrolEvidence,
+  openPatrolEvidence, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, unlinkPatrolRouteShift, uploadPatrolEvidence,
   type PatrolAssignment, type PatrolMakeupObligation, type PatrolObligation, type PatrolRoute, type PatrolRouteInput,
   type PatrolWorkspace, type SavePatrolHitInput,
 } from '../data/patrol'
@@ -56,6 +56,12 @@ function continuityReason(reason: NonNullable<PatrolWorkspace['continuityIssues'
     ambiguous_lineage: 'More than one earlier connection could apply. Review them instead of combining patrol work.',
   }
   return reasons[reason]
+}
+
+function canUnlinkFuturePatrol(assignment: PatrolAssignment): boolean {
+  return assignment.status === 'active' && Date.parse(assignment.startsAt) > Date.now()
+    && !assignment.hits.length && !assignment.makeupObligations.length
+    && assignment.obligations.every((item) => item.status === 'scheduled' && Date.parse(item.dueStartAt) > Date.now())
 }
 
 function percentComplete(assignment: PatrolAssignment): number {
@@ -419,9 +425,18 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
         <span>{selectedObligation?.requireEvidence ? 'Add required evidence' : 'Add optional evidence'}</span>
         <small>{[allowedPhotos ? 'JPEG, PNG or WebP up to 25 MiB' : '', allowedVideos ? 'MP4, MOV or WebM up to 500 MiB' : ''].filter(Boolean).join(' · ')}</small>
         <input name="proof" key={stopId} accept={accept} disabled={mutation.isPending} multiple onChange={(event) => {
-          setFiles(Array.from(event.target.files ?? []))
+          const selected = Array.from(event.target.files ?? [])
+          const issue = selected.map((file) => evidenceFileIssue(file)).find(Boolean)
           setPendingFile('')
           setProgress({})
+          if (issue) {
+            setValidation(issue)
+            setFiles([])
+            event.target.value = ''
+            return
+          }
+          setValidation('')
+          setFiles(selected)
         }} required={!draftReason && selectedObligation?.requireEvidence && !files.length && !verified.length} type="file" />
       </label> : <div className="patrol-verification-card patrol-verification-card--neutral"><Shield aria-hidden="true" size={20} /><div><strong>Evidence disabled for this stop</strong><span>The patrol note and outcome are still required.</span></div></div>}
 
@@ -793,6 +808,8 @@ export function PatrolPage() {
   const [makeupAssignment, setMakeupAssignment] = useState('')
   const [makeupTarget, setMakeupTarget] = useState<string | null>(null)
   const [makeupReason, setMakeupReason] = useState('Missed patrol hit assigned for documented makeup completion.')
+  const [unlinkTarget, setUnlinkTarget] = useState<PatrolAssignment | null>(null)
+  const [unlinkReason, setUnlinkReason] = useState('')
 
   const workspaceQuery = useQuery({ queryKey: ['patrol-workspace'], queryFn: getPatrolWorkspace, enabled: isSupabaseConfigured })
   const setRouteTarget = (target: PatrolRoute | null | undefined, deleting = false) => {
@@ -809,6 +826,18 @@ export function PatrolPage() {
       return linkPatrolRouteShift(linkRouteId, candidate.shiftId, candidate.employeeId)
     },
     onSuccess: async () => { setLinkCandidate(''); await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] }) },
+  })
+  const unlinkMutation = useMutation({
+    mutationFn: async () => {
+      if (!unlinkTarget || !canUnlinkFuturePatrol(unlinkTarget)) throw new Error('Choose an unused future patrol assignment to unlink.')
+      return unlinkPatrolRouteShift(unlinkTarget.id, unlinkTarget.shiftId, unlinkReason)
+    },
+    onSuccess: async () => {
+      setUnlinkTarget(null)
+      setUnlinkReason('')
+      setRouteNotice('The unused patrol route was unlinked. The published shift is unchanged.')
+      await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
+    },
   })
   const continuityMutation = useMutation({
     mutationFn: async () => {
@@ -972,11 +1001,11 @@ export function PatrolPage() {
         <form className="patrol-link-form" onSubmit={(event) => { event.preventDefault(); if (selectedLinkRoute && !needsRouteReconciliation) linkMutation.mutate() }}><label><span>Active route</span><select onChange={(event) => { setLinkRouteId(event.target.value); linkMutation.reset() }} required value={linkRouteId}><option value="">Choose route</option>{workspace.routes.filter((route) => route.status === 'active').map((route) => <option key={route.id} value={route.id}>{route.name}</option>)}</select></label><label><span>Published assigned shift</span><select onChange={(event) => { setLinkCandidate(event.target.value); linkMutation.reset() }} required value={linkCandidate}><option value="">Choose shift and employee</option>{workspace.scheduleCandidates.map((candidate) => { const value = patrolScheduleCandidateValue(candidate); return <option key={value} value={value}>{candidate.employeeName} · {candidate.siteName ?? candidate.postName ?? 'Scheduled shift'} · {formatPatrolDateTime(candidate.startsAt, candidate.timeZone)}</option> })}</select></label><button className="primary-action" disabled={linkMutation.isPending || !selectedLinkRoute || !linkCandidate || needsRouteReconciliation} type="submit">{linkMutation.isPending ? 'Connecting...' : 'Connect patrol'}</button></form>
         {selectedLinkRoute && workspace.actor.canManageRoutes ? <RouteSetupNotice locations={workspace.locations} route={selectedLinkRoute} /> : null}
         {selectedLinkCandidate && !existingCandidateAssignments.length ? <div className="inline-alert" role="status"><strong>No patrol route is connected to this employee and shift.</strong><p>{selectedLinkCandidate.employeeName} has a published schedule assignment, but that alone does not supply a patrol property list. Confirm the appropriate route, then connect it to this exact employee and shift. Unchanged schedule revisions retain verified connections; changed or unverified assignments need review. Do not grant broader site access to work around a missing route.</p></div> : null}
-        {existingCandidateAssignments.length ? <div className="inline-alert" role="status"><p>Existing patrol links for this employee and shift:</p><ul>{existingCandidateAssignments.map((assignment) => <li key={assignment.id}>{assignment.routeName} · {statusLabel(assignment.status)} · Version reference: {assignment.routeVersionId}</li>)}</ul><p>Saving a new route version does not replace these links or combine their properties.</p></div> : null}
+        {existingCandidateAssignments.length ? <div className="inline-alert" role="status"><p>Existing patrol links for this employee and shift:</p><ul>{existingCandidateAssignments.map((assignment) => <li key={assignment.id}>{assignment.routeName} · {statusLabel(assignment.status)} · Version reference: {assignment.routeVersionId}{canUnlinkFuturePatrol(assignment) ? <> · <button className="text-button" onClick={() => { setUnlinkTarget(assignment); setUnlinkReason(''); unlinkMutation.reset() }} type="button">Unlink route</button></> : null}</li>)}</ul><p>Saving a new route version does not replace these links or combine their properties. Unlink a route before End of Shift when this published shift should no longer require a patrol report.</p></div> : null}
         {needsRouteReconciliation ? <div className="inline-alert" role="alert">This shift retains an earlier version of the selected route. Operations must reconcile the existing assignment before connecting the newer version. Existing patrol history is preserved.</div> : null}
         {linkMutation.isError ? <div className="inline-alert" role="alert">{linkMutation.error.message}</div> : null}{linkMutation.isSuccess ? <div className="form-feedback form-feedback--success" role="status">Patrol requirements were generated from the active route version.</div> : null}
       </section> : null}
-      <section className="operations-panel patrol-operations-panel"><div className="patrol-section-heading"><div><p className="eyebrow">Live operations</p><h2>Patrol assignments</h2><p>Statuses reflect the schedule window and required-hit completion—not simply the absence of a missed hit.</p></div></div>{(visibleItems as PatrolAssignment[]).length === 0 ? <p className="patrol-empty-inline">No patrol assignments match the current search and status filters.</p> : (visibleItems as PatrolAssignment[]).map((assignment) => { const operationState = getPatrolOperationState(assignment, operationNow); return <div className="patrol-operation-row" key={assignment.id}><div><strong>{assignment.employeeName}</strong><span>{assignment.routeName} · {formatPatrolDateTime(assignment.startsAt, assignment.timeZone)}</span></div><div><strong>{assignment.obligations.filter((item) => item.status === 'completed').length}/{assignment.obligations.length}</strong><span>required hits</span></div><span className={`patrol-status patrol-status--${patrolOperationTones[operationState]}`}>{patrolOperationLabels[operationState]}</span></div> })}<Pagination page={page} pageSize={pageSize} setPage={setPage} total={operationsAssignments.length} /></section>
+      <section className="operations-panel patrol-operations-panel"><div className="patrol-section-heading"><div><p className="eyebrow">Live operations</p><h2>Patrol assignments</h2><p>Statuses reflect the schedule window and required-hit completion—not simply the absence of a missed hit.</p></div></div>{(visibleItems as PatrolAssignment[]).length === 0 ? <p className="patrol-empty-inline">No patrol assignments match the current search and status filters.</p> : (visibleItems as PatrolAssignment[]).map((assignment) => { const operationState = getPatrolOperationState(assignment, operationNow); return <div className="patrol-operation-row" key={assignment.id}><div><strong>{assignment.employeeName}</strong><span>{assignment.routeName} · {formatPatrolDateTime(assignment.startsAt, assignment.timeZone)}</span></div><div><strong>{assignment.obligations.filter((item) => item.status === 'completed').length}/{assignment.obligations.length}</strong><span>required hits</span></div><span className={`patrol-status patrol-status--${patrolOperationTones[operationState]}`}>{patrolOperationLabels[operationState]}</span>{workspace.actor.canManageAssignments && canUnlinkFuturePatrol(assignment) ? <button className="secondary-button" onClick={() => { setUnlinkTarget(assignment); setUnlinkReason(''); unlinkMutation.reset() }} type="button">Unlink route</button> : null}</div> })}<Pagination page={page} pageSize={pageSize} setPage={setPage} total={operationsAssignments.length} /></section>
       <PatrolMakeupPanel key={`makeup-${workspace.actor.employeeId}`} recent={makeupQueue.recent} older={makeupQueue.older} workspace={workspace} onAssign={(id) => { setMakeupTarget(id); setMakeupAssignment('') }} />
     </> : null}
 
@@ -1019,6 +1048,14 @@ export function PatrolPage() {
         : 'Route version saved and verified. Existing assignments and historical patrol records were not changed.')
       void queryClient.invalidateQueries({ queryKey: ['patrol-release-readiness'] })
     }} route={routeTarget} /> : null}
+    {unlinkTarget && workspace.actor.canManageAssignments ? <ModalDialog busy={unlinkMutation.isPending} busyLabel="Unlinking the patrol route..." description="Only unused future patrols can be unlinked. The shift stays published and the reason is recorded." onClose={() => { if (!unlinkMutation.isPending) setUnlinkTarget(null) }} title="Unlink patrol route">
+      <form className="patrol-form" onSubmit={(event) => { event.preventDefault(); unlinkMutation.mutate() }}>
+        <p>{unlinkTarget.employeeName} · {unlinkTarget.routeName} · {formatPatrolDateTime(unlinkTarget.startsAt, unlinkTarget.timeZone)}</p>
+        <label className="patrol-form--wide"><span>Unlink reason</span><textarea minLength={8} maxLength={1000} required disabled={unlinkMutation.isPending} value={unlinkReason} onChange={(event) => setUnlinkReason(event.target.value)} /></label>
+        {unlinkMutation.isError ? <div className="inline-alert" role="alert">{unlinkMutation.error.message}</div> : null}
+        <div className="modal-actions"><button className="primary-action" type="submit" disabled={unlinkMutation.isPending || unlinkReason.trim().length < 8}>{unlinkMutation.isPending ? 'Unlinking...' : 'Unlink route'}</button><button className="secondary-button" type="button" disabled={unlinkMutation.isPending} onClick={() => setUnlinkTarget(null)}>Cancel</button></div>
+      </form>
+    </ModalDialog> : null}
     {makeupTarget ? <ModalDialog busy={makeupMutation.isPending} description="Makeup work remains separate from the original missed requirement and does not rewrite compliance history." onClose={() => setMakeupTarget(null)} title="Assign makeup patrol hit"><form className="patrol-form" onSubmit={(event: FormEvent) => { event.preventDefault(); makeupMutation.mutate() }}><label className="patrol-form--wide"><span>Current or upcoming assignment on the same route</span><select onChange={(event) => setMakeupAssignment(event.target.value)} required value={makeupAssignment}><option value="">Choose assignment</option>{makeupEligibleAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>{assignment.employeeName} · {assignment.routeName} · {assignment.serviceDate}</option>)}</select><small>{makeupEligibleAssignments.length ? 'The guard will see a Complete Makeup action in My Patrol.' : 'Connect this route to a current or upcoming assigned shift before assigning makeup work.'}</small></label><label className="patrol-form--wide"><span>Reason</span><textarea minLength={5} onChange={(event) => setMakeupReason(event.target.value)} required rows={3} value={makeupReason} /></label>{makeupMutation.isError ? <div className="inline-alert patrol-form--wide" role="alert">{makeupMutation.error.message}</div> : null}<div className="modal-actions patrol-form--wide"><button className="primary-action" disabled={makeupMutation.isPending || makeupEligibleAssignments.length === 0} type="submit">Assign makeup</button><button className="secondary-button" onClick={() => setMakeupTarget(null)} type="button">Cancel</button></div></form></ModalDialog> : null}
   </div>
 }

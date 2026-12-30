@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getOpenOpportunities, submitOpportunityRequest } from './opportunities'
+import { getOpenOpportunities, submitOpportunityRequest, trainingOpportunityVisible, type Opportunity } from './opportunities'
 
 const supabase = vi.hoisted(() => ({ rpc: vi.fn() }))
 
@@ -25,6 +25,19 @@ const openShift = {
 beforeEach(() => supabase.rpc.mockReset())
 
 describe('guard openings fetch', () => {
+  it('limits training access to one designated site, never a client name or mixed assignment', () => {
+    const opportunity: Opportunity = { ...openShift, schedules: { status: 'published' } }
+    const post = { id: employeeId, name: 'Training', site: { id: employeeId, code: 'STET', name: 'Location' } }
+    const event = { ...post, location_name: 'Location', site: { ...post.site, code: 'TQTP2' } }
+    expect(trainingOpportunityVisible(opportunity, true)).toBe(false)
+    expect(trainingOpportunityVisible({ ...opportunity, post }, true)).toBe(true)
+    expect(trainingOpportunityVisible({ ...opportunity, event }, true)).toBe(true)
+    expect(trainingOpportunityVisible({ ...opportunity, post, event }, true)).toBe(false)
+    const live = { ...opportunity, post: { ...post, site: { ...post.site, code: 'LIVE', name: 'T.Client' } } }
+    expect(trainingOpportunityVisible(live, true)).toBe(false)
+    expect(trainingOpportunityVisible(live, false)).toBe(true)
+  })
+
   it('hides filled shifts but keeps a guard\'s existing request visible', async () => {
     supabase.rpc.mockResolvedValue({
       data: {

@@ -28,7 +28,7 @@ function installTransport(
 ) {
   const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     if (String(url).endsWith('/get_session_context_emergency')) return Response.json({
-      accessGeneration: 1, active: true, authSessionActive: true,
+      accessGeneration: 1, active: true, authSessionActive: true, must_change_password: false,
       employee_id: actorId, emergencyAccessEnforced: true, emergencyAccessState: 'active', has_mfa: true, role: 'admin',
       permissions: permitted ? ['documents.workspace.view', 'hr.documents.view'] : [],
     })
@@ -56,6 +56,21 @@ function installTransport(
 afterEach(() => vi.unstubAllGlobals())
 
 describe('employee signature receipts', () => {
+  it.each([true, undefined])('refuses a restricted or incomplete emergency session before self documents (%s)', async mustChange => {
+    const calls = vi.fn(async () => Response.json({
+      accessGeneration: 1, active: true, authSessionActive: true, employee_id: actorId,
+      emergencyAccessEnforced: true, emergencyAccessState: 'active', must_change_password: mustChange,
+      permissions: ['actions.self.view', 'documents.signatures.sign_own'],
+    }))
+    vi.stubGlobal('fetch', calls)
+    for (const route of ['mine','signatures/mine','signatures/count','access/' + 'a'.repeat(45)]) {
+      const result = await worker.fetch(request(route, null, true), env)
+      expect(result.status).toBe(403)
+      expect(await result.json()).toMatchObject({ error: 'password_change_required' })
+    }
+    expect(calls).toHaveBeenCalledTimes(4)
+  })
+
   const recipientId = '20000000-0000-4000-8000-000000000001'
   const envelopeId = '20000000-0000-4000-8000-000000000002'
   const eventId = '20000000-0000-4000-8000-000000000003'

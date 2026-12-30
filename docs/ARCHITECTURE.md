@@ -76,8 +76,9 @@ PostgreSQL is the final authorization boundary. Roles are Guard, Supervisor, and
 - The employee directory is the source of truth for names, roles, employment type, status, contact details, and permanent usernames.
 - Supabase Auth users are linked privately to employee records. The sign-in email is derived from the username and is never presented as a real employee email address.
 - Authorized employees manage employee records and account state from the User Accounts console through effective permissions and MFA.
-- `admin.users.invite` is the dedicated New User Invites permission for branded welcome and login-instruction email delivery. The Worker enforces it independently from account-security controls.
-- Auth-user creation and password resets run through the Worker because they require the service-role key. That key is never available to browser code.
+- `admin.users.invite` permits the separate, credential-free Welcome message. HR activation uses the onboarding release gate, recent HR verification and `hr.onboarding.manage`; the Worker resolves the current case and recipient, stores a one-use token digest through a service RPC and returns only delivery receipts.
+- Sygilant handles creation and binding at verified activation. Existing accounts use the protected recovery workflow. Never expose a service-role key or activation token to an operator.
+- At database revision 662, Sygilant owns onboarding identity checks. SygShift 143000 applies them only to existing service-only personal document routes. Assignment and signature access stays tied to the authenticated actor, while ordinary workforce and staff administration remain separate.
 - Disabled accounts and separated employees are blocked at the database authorization boundary even if an Auth session exists.
 - The workbook people import promotes only clear person records automatically; ambiguous source rows remain held for review.
 - The protected Employee File is the authoritative index for one permanent employee identity. Start/hire and separation/termination dates are maintained directly in its Employment section by MFA-verified users with `hr.people.manage`.

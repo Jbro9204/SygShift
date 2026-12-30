@@ -5,6 +5,7 @@ import { CalendarClock, DatabaseZap, MapPin, Search, ShieldAlert, UsersRound } f
 import { DataStatePanel } from '../components/DataStatePanel'
 import {
   getOpenOpportunities,
+  trainingOpportunityVisible,
   opportunityAvailability,
   opportunityCoverageLabel,
   opportunityDescription,
@@ -160,14 +161,16 @@ export function EventsPage() {
   })
   const mutation = useOpportunityMutation()
   const opportunities = useMemo(() => {
+    if (!session.data || opportunitiesQuery.data?.employeeId !== session.data.employeeId) return []
     const term = search.trim().toLocaleLowerCase()
     return (opportunitiesQuery.data?.opportunities ?? []).filter((opportunity) => {
+      if (!trainingOpportunityVisible(opportunity, Boolean(session.data?.trainingWindow))) return false
       const searchable = [opportunityTitle(opportunity), opportunityLocation(opportunity)]
         .join(' ')
         .toLocaleLowerCase()
       return !term || searchable.includes(term)
     })
-  }, [opportunitiesQuery.data, search])
+  }, [opportunitiesQuery.data, search, session.data])
 
   return (
     <div className="page page--workforce">
