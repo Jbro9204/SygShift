@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -71,6 +72,51 @@ const rehearsal = [
 ].join('\n')
 assert.deepEqual(rehearsal.match(/^\s*(?:begin|commit|rollback);/gimu)?.map(s => s.trim()), ['begin;', 'rollback;'])
 
+// Each client owns a fresh psql session to this test-only database.
+async function duplicateSends() {
+  const proposal = read('supabase/proposals/20261230020000_communication_duplicate_guard.sql')
+  const setup = [read('supabase/tests/announcement_sla_fixture.sql'),schema,insertNotice,
+    read('supabase/tests/communication_duplicate_fixture.sql'),
+    migration('20261223221000_announcement_expiration_validation'),
+    readProjection('20260906133034_employee_notification_center','send_employee_notification('),
+    readProjection('20260829120000_communications_workspaces','publish_announcement_work_item(')].join('\n')
+  sql(setup)
+  assert.deepEqual(proposal.match(/^(?:begin|commit|rollback);$/gmu),['begin;','commit;'])
+  sql(proposal.replace(/^commit;$/mu,'rollback;'))
+  assert.equal(sql("select to_regclass('private.communication_send_reservations') is null"),'t')
+  sql(proposal)
+  assert.equal(sql(`select bool_and(not has_table_privilege(r,'private.communication_send_reservations','SELECT,UPDATE,DELETE,INSERT')
+    and not has_function_privilege(r,'private.reserve_communication_send_v1(jsonb)','EXECUTE'))
+    from unnest(array['anon','authenticated','service_role']) r`),'t')
+  async function race(commands) {
+    const results = await Promise.allSettled(commands.map(q => promisify(execFile)(join(bin,'psql'+extension),
+      ['-X','--no-password','-h','127.0.0.1','-p',String(port),'-U','postgres','-d',db,'-qAt','-v','ON_ERROR_STOP=1',
+        '-c','begin; '+q+'; select pg_sleep(0.2); commit;'], {env:environment,windowsHide:true,timeout:15000})))
+    for (const result of results) if (result.status==='rejected') assert.match(result.reason.stderr,/An identical send was already recorded/)
+    assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+  }
+  const ids = sql('select id from public.announcement_work_items').split(/\s+/u)
+  const publish = id => "select public.publish_announcement_work_item('"+id+"')"
+  assert.equal(ids.length,12)
+  await race(ids.map(publish))
+  assert.equal(sql('select count(*) from public.announcements'),'1')
+  assert.equal(sql('select count(*) from private.announcement_recipient_snapshots'),'2')
+  assert.equal(JSON.parse(sql(publish(sql('select work_item_id from public.announcements')))).alreadyPublished,true)
+  const send = (params={}) => "select public.send_employee_notification('"+JSON.stringify({title:'Fixture',body:'A test only message',everyone:true,emailEnabled:false,...params})+"')"
+  await race(Array.from({length:12},()=>send()))
+  assert.equal(sql('select count(*) from public.employee_notification_campaigns'),'1')
+  assert.equal(sql('select count(*) from public.employee_notifications'),'2')
+  assert.equal(sql('select count(*) from public.employee_notification_email_deliveries'),'0')
+  sql(send({body:'Distinct message'}))
+  sql(send({actionPath:'/other'}))
+  sql(send({everyone:false,employeeIds:[sql('select private.current_employee_id()')]}))
+  sql("update private.communication_send_reservations set reserved_at=now()-interval '61 seconds'")
+  sql('begin; '+send()+'; rollback;')
+  sql(send())
+  assert.equal(sql('select count(*) from public.employee_notification_campaigns'),'5')
+  console.log('Two 12-client concurrent publication races: one send each. Replay, audience, action, changed text, rollback and expiry passed; disposable cluster only.')
+}
+
 let started = false, priorError
 try {
   run('initdb', ['-D', data, '-U', 'postgres', '--auth-local=trust', '--auth-host=trust', '--encoding=UTF8', '--locale=C'])
@@ -80,4 +126,5 @@ try {
   sql(rehearsal)
   assert.equal(sql("select to_regclass('public.support_tickets') is null and to_regclass('private.support_first_response_overdue_receipts') is null;"), 't')
   console.log('Finite banner windows, announcement deadlines, response notices, scoped ticket targets and active-only employee counts passed in isolated PostgreSQL. All fixture data rolled back.')
+  await duplicateSends()
 } catch (error) { priorError = error; throw error } finally { stopIsolatedPostgres({ data, run, started, priorError }) }

@@ -36,6 +36,8 @@ export function requireCurrentStop(workspace: PatrolWorkspace, original: PatrolA
   const current = workspace.assignments.find(item => item.id === original.id)
   if (!current || !openPatrol(current) || current.employeeId !== workspace.actor.employeeId
     || current.employeeId !== original.employeeId || current.shiftId !== original.shiftId
+    || current.startsAt !== original.startsAt || current.endsAt !== original.endsAt
+    || current.serviceDate !== original.serviceDate || current.timeZone !== original.timeZone
     || current.routeId !== original.routeId || current.routeVersionId !== original.routeVersionId) {
     throw new Error('Your patrol assignment changed or closed. Refresh My Patrol and ask Operations to verify the assigned route.')
   }
@@ -44,6 +46,7 @@ export function requireCurrentStop(workspace: PatrolWorkspace, original: PatrolA
       && item.assignmentId === current.id && item.status === 'assigned')
     : current.obligations.find(item => item.stopId === expectedStop.stopId && (!obligation || (item.id === obligation.id && outstanding(item))))
   if (!stop || stop.stopId !== expectedStop.stopId || stop.allowPhotos !== expectedStop.allowPhotos
+    || (obligation && (stop.requirementId !== obligation.requirementId || stop.hitNumber !== obligation.hitNumber))
     || stop.allowVideos !== expectedStop.allowVideos || stop.requireEvidence !== expectedStop.requireEvidence
     || stop.locationConfigured !== expectedStop.locationConfigured) {
     throw new Error('The assigned stop changed or is no longer available. Refresh My Patrol or contact Dispatch. No other stop was substituted.')

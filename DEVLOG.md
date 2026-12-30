@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/29/2026 - Patrol observations and notice confirmation
+
+Revalidate the active patrol and check announcement receipts. [Tests, database rehearsal and limits](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_OBSERVATION_AND_DELIVERY.md).
+
 ## 12/29/2026 - Employee receipts and recovery
 
 Protect uncertain signing results and isolate independent notice responses. [Scope and release checks](docs/changelogs/CHANGELOG_2026-12-29_SYGSHIFT_EMPLOYEE_RECEIPTS.md).

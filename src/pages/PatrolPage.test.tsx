@@ -633,7 +633,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
       expect.objectContaining({ obligationId: stop.id, submit: true, hitId: nextId, clientRecordedAt: opening }),
     ])
   })
-  it.each(['scheduled', 'server behind', 'changed opening', 'missing opening'])('honors fresh %s even after an eligible cached view', async change => {
+  it.each(['scheduled', 'server behind', 'changed opening', 'missing opening', 'earlier opening', 'changed deadline'])('honors fresh %s even after an eligible cached view', async change => {
     const { fixture } = windowFixture(opening)
     const fresh = structuredClone(fixture)
     const stop = fresh.assignments[0].obligations[0]
@@ -641,6 +641,8 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     if (change === 'server behind') fresh.serverTimestamp = oneMinuteEarly
     if (change === 'changed opening') stop.dueStartAt = '2026-09-07T04:01:00.000Z'
     if (change === 'missing opening') stop.dueStartAt = ''
+    if (change === 'earlier opening') stop.dueStartAt = oneMinuteEarly
+    if (change === 'changed deadline') stop.dueEndAt = '2026-09-07T05:30:00.000Z'
     dataMocks.getPatrolWorkspace.mockResolvedValue(fresh)
     renderOperations('/patrol/my-patrol', fixture)
     fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
@@ -866,6 +868,47 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(new Set(calls.map(input => input.clientRecordedAt)).size).toBe(1)
     expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(3)
   })
+
+  it('keeps the first observation for this extra visit, never the previous stop, stop selection or later submission', async () => {
+    const { fixture, active, stop, clock } = windowFixture(oneMinuteEarly)
+    const next = { ...stop, id: crypto.randomUUID(), stopId: crypto.randomUUID(), locationLabel: 'Second stop', requireEvidence: false }
+    active.obligations.push(next)
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Record extra hit' }))
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
+    expect(screen.getByText(/Original observation:/)).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Patrol stop'), { target: { value: next.stopId } })
+    fireEvent.click(screen.getByRole('button', { name: 'Switch and clear entries' }))
+    expect(screen.queryByText(/Original observation:/)).toBeNull()
+    clock.mockReturnValue(Date.parse(opening))
+    enterObservation()
+    clock.mockReturnValue(Date.parse(opening) + 60_000)
+    fireEvent.change(screen.getByLabelText(/Reason for extra hit/), { target: { value: 'Dispatch requested this visit' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(2))
+    for (const [input] of dataMocks.savePatrolHit.mock.calls) {
+      expect(input).toMatchObject({ classification: 'extra', stopId: next.stopId, obligationId: null, clientRecordedAt: opening })
+    }
+  })
+
+  it.each(['requirementId', 'hitNumber', 'endsAt'] as const)(
+    'rejects a changed assigned %s even when the stop and obligation ids are unchanged', async field => {
+      const { fixture, active, stop } = windowFixture(opening)
+      stop.requireEvidence = false
+      renderOperations('/patrol/my-patrol', fixture)
+      fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+      enterObservation()
+      const revised = structuredClone(active)
+      if (field === 'endsAt') revised.endsAt = opening
+      else if (field === 'hitNumber') revised.obligations[0].hitNumber++
+      else revised.obligations[0].requirementId = crypto.randomUUID()
+      dataMocks.getPatrolWorkspace.mockResolvedValueOnce({ ...fixture, assignments: [revised] })
+      fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+      expect(await screen.findByText(/assignment changed or closed|assigned stop changed/)).toBeVisible()
+      expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+      expect(dataMocks.uploadPatrolEvidence).not.toHaveBeenCalled()
+    },
+  )
 
   function visibility(state: DocumentVisibilityState) {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)

@@ -345,7 +345,14 @@ export async function saveAnnouncementWorkItem(input: AnnouncementWorkItemInput)
     target_work_item_id: input.id || null,
   })
   if (error) throw new Error(error.message || 'The announcement work item could not be saved.')
-  return savedWorkItemSchema.parse(data)
+  const saved = savedWorkItemSchema.parse(data)
+  if ((input.id && saved.id !== input.id) || saved.status !== input.status
+    || (input.status === 'scheduled'
+      ? Date.parse(saved.scheduledFor ?? '') !== Date.parse(input.scheduledFor ?? '')
+      : saved.scheduledFor !== null)) {
+    throw new Error('The saved announcement did not match your request. Check the queue before trying again.')
+  }
+  return saved
 }
 
 export async function publishAnnouncementWorkItem(workItemId: string) {
@@ -354,8 +361,9 @@ export async function publishAnnouncementWorkItem(workItemId: string) {
   })
   if (error) throw new Error(error.message || 'The announcement could not be published.')
   return z.union([
-    z.object({ id: z.uuid(), alreadyPublished: z.literal(true) }),
-    z.object({ id: z.uuid(), recipientCount: z.number().int().positive() }).passthrough(),
+    z.strictObject({ id: z.uuid(), alreadyPublished: z.literal(true) }),
+    z.object({ id: z.uuid(), workItemId: z.literal(workItemId), recipientCount: z.number().int().positive(),
+      title: z.string(), body: z.string(), alreadyPublished: z.never().optional() }).passthrough(),
   ]).parse(data)
 }
 

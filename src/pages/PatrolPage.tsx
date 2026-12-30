@@ -144,12 +144,14 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
   const existingDraft = obligation && !repeat ? checkpointDraft(assignment, obligation) : undefined
   const [checkpoint, setCheckpoint] = useState(obligation && !('makeupAssignmentId' in obligation)
     ? { stop: obligation, serverTimestamp } : null)
-  const [observedAt, setObservedAt] = useState(checkpoint && existingDraft ? existingDraft.clientRecordedAt ?? null : undefined)
+  const [observedAt, setObservedAt] = useState(existingDraft ? existingDraft.clientRecordedAt ?? null : undefined)
   const [serverIssue, setServerIssue] = useState('')
   const draftReason = checkpoint ? serverIssue || checkpointDraftReason(checkpoint.stop, checkpoint.serverTimestamp, observedAt) : ''
   const [draftSaved, setDraftSaved] = useState(false)
   const recordObservation = () => {
-    if (checkpoint && observedAt === undefined) setObservedAt(new Date(Date.now()).toISOString())
+    // First field observation, not the later save, upload or reconnect time.
+    // A restored draft with no visible time keeps its server-owned original.
+    if (observedAt === undefined) setObservedAt(new Date(Date.now()).toISOString())
   }
   const verified = existingDraft?.evidence.filter((file) => file.status === 'stored') ?? []
   const [outcome, setOutcome] = useState<Outcome | ''>(existingDraft?.outcome ?? '')
@@ -227,8 +229,11 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
       const stop = requireCurrentStop(current, assignment, obligation, selectedObligation)
       // Recheck the exact published obligation before writing. Never upgrade a
       // draft-only action to completion during a delayed request or reconnect.
+      const revisedWindow = checkpoint && !('makeupAssignmentId' in stop)
+        && (stop.dueStartAt !== checkpoint.stop.dueStartAt || stop.dueEndAt !== checkpoint.stop.dueEndAt)
+      if (revisedWindow) setServerIssue('The assigned visit window changed. Verify the revised time before completing this visit.')
       const freshBlock = checkpoint && !('makeupAssignmentId' in stop)
-        && checkpointDraftReason(stop, current.serverTimestamp, observedAt ?? null)
+        && (revisedWindow || checkpointDraftReason(stop, current.serverTimestamp, observedAt ?? null))
       if (freshBlock) setCheckpoint({ stop, serverTimestamp: current.serverTimestamp })
       if (!draftHitId && !requestId.current && location && (document.visibilityState !== 'visible'
         || dutyEvent(await getTimekeepingDashboard(), assignment) !== location.dutyId
@@ -240,7 +245,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
       requestId.current ??= crypto.randomUUID()
       observation.current ??= {
         accuracyMeters: location?.accuracy ?? null,
-        clientRecordedAt: checkpoint ? observedAt ?? null : new Date().toISOString(),
+        clientRecordedAt: observedAt ?? null,
         latitude: location?.latitude ?? null,
         locationStatus: selectedObligation.locationConfigured ? gps.reading.status === 'declined' ? 'declined' : 'unavailable' : 'not_configured',
         longitude: location?.longitude ?? null,
@@ -342,6 +347,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
     abandonRetry()
     gps.reset()
     observation.current = null
+    setObservedAt(undefined)
     setStopId(next)
     setSwitchTo('')
     setOutcome('')
@@ -359,7 +365,12 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
   const accept = [allowedPhotos ? 'image/jpeg,image/png,image/webp' : '', allowedVideos ? 'video/mp4,video/webm,video/quicktime' : ''].filter(Boolean).join(',')
 
   return <ModalDialog busy={mutation.isPending} busyLabel="Saving patrol record and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
-    <form className="patrol-form" ref={form} noValidate onChange={() => { recordObservation(); abandonRetry(); setValidation(''); setDraftSaved(false) }} onSubmit={(event) => { event.preventDefault(); submit(false) }}>
+    <form className="patrol-form" ref={form} noValidate onChange={(event) => {
+      if ((event.target as HTMLElement).getAttribute('name') !== 'patrolStop') recordObservation()
+      abandonRetry()
+      setValidation('')
+      setDraftSaved(false)
+    }} onSubmit={(event) => { event.preventDefault(); submit(false) }}>
       {checkpoint && <section className="patrol-form--wide" role="status">
         <strong>{checkpoint.stop.requirementLabel} · {statusLabel(checkpoint.stop.status)} · Site time ({assignment.timeZone})</strong>
         <div>Opens {checkpointTime(checkpoint.stop.dueStartAt, assignment.timeZone)} · Due {checkpointTime(checkpoint.stop.dueEndAt, assignment.timeZone)}</div>
@@ -369,7 +380,10 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, onClose }:
         {draftSaved && <strong>Draft saved. No completion credit recorded.</strong>}
       </section>}
       {existingDraft ? <div className="patrol-form--wide" role="status">Draft restored. {verified.length} verified attachments. Keep the original file for any pending uploads.</div> : null}
-      {isExtra && <label><span>Patrol stop</span><select disabled={!!draftHitId || mutation.isPending || !!requestId.current || !!switchTo}
+      {!checkpoint && observedAt && <div className="patrol-form--wide" role="status">
+        Original observation: {checkpointTime(observedAt, assignment.timeZone)} · {assignment.timeZone}
+      </div>}
+      {isExtra && <label><span>Patrol stop</span><select name="patrolStop" disabled={!!draftHitId || mutation.isPending || !!requestId.current || !!switchTo}
         onChange={(event) => {
           if (note || extraReason || outcome || files.length || gps.reading.status !== 'idle') setSwitchTo(event.target.value)
           else switchStop(event.target.value)

@@ -12,6 +12,15 @@ describe('employee-facing announcement banner payload', () => {
     supabase.rpc.mockReset()
   })
 
+  it('binds each receipt to the exact draft and rejects mixed replay responses', async () => {
+    const data = { id: '10000000-0000-4000-8000-000000000001', workItemId: 'one', recipientCount: 1, title: 'Test', body: 'Fixture' }
+    supabase.rpc.mockResolvedValue({ data })
+    await expect(publishAnnouncementWorkItem('one')).resolves.toEqual(data)
+    await expect(publishAnnouncementWorkItem('other')).rejects.toThrow()
+    supabase.rpc.mockResolvedValue({ data: { ...data, alreadyPublished: true } })
+    await expect(publishAnnouncementWorkItem('one')).rejects.toThrow()
+  })
+
   it('recognizes the locked already-published receipt without fabricating delivery counts', async () => {
     const receipt = { id: '10000000-0000-4000-8000-000000000001', alreadyPublished: true }
     supabase.rpc.mockResolvedValueOnce({ data: receipt })

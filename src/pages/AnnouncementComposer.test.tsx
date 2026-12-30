@@ -50,7 +50,7 @@ describe('announcement composer timing', () => {
 
   it('recovers one publication after a lost receipt without creating a second draft or selecting email', async () => {
     calls.preview.mockResolvedValue({ title: 'Isolated preview', body: 'Fixture', recipientCount: 1 })
-    calls.save.mockResolvedValue({ id: 'synthetic-draft' })
+    calls.save.mockResolvedValue({ id: 'synthetic-draft', recipientCount: 1 })
     const receipts = new Set<string>()
     calls.publish.mockImplementation(async (draftId: string) => {
       if (receipts.has(draftId)) return { id: 'synthetic-announcement', alreadyPublished: true }
@@ -69,6 +69,16 @@ describe('announcement composer timing', () => {
     expect(calls.save).toHaveBeenCalledTimes(1)
     expect(calls.save).toHaveBeenCalledWith(expect.objectContaining({ deliveryChannels: ['employee_home'] }))
     expect(receipts.size).toBe(1)
+  })
+
+  it('refuses to publish when the saved audience no longer matches the preview', async () => {
+    calls.preview.mockResolvedValue({ title: 'Preview', body: 'Fixture', recipientCount: 1 })
+    calls.save.mockResolvedValue({ id: 'isolated-draft', recipientCount: 2 })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Preview audience' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish now' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The audience changed')
+    expect(calls.publish).not.toHaveBeenCalled()
   })
 
   it('blocks Continue and direct navigation for stale or equal expiry, but accepts an open-ended notice', async () => {

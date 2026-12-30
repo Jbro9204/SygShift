@@ -110,12 +110,21 @@ export function ComposerModal({ workspace, item, onClose }: { workspace: Communi
     mutationFn: async () => {
       // A published draft has a locked, idempotent server identity. Never
       // create a second one to recover a lost publish response.
+      if (!preview?.recipientCount) throw new Error('Preview an audience with at least one recipient.')
       if (!draftId.current || pendingPreview.current !== preview) {
         const saved = await saveAnnouncementWorkItem(payload('draft'))
         draftId.current = saved.id
+        if (saved.recipientCount !== preview.recipientCount) {
+          throw new Error('The audience changed. Go back and preview the recipients again.')
+        }
         pendingPreview.current = preview
       }
-      return publishAnnouncementWorkItem(draftId.current)
+      const result = await publishAnnouncementWorkItem(draftId.current)
+      if (result.alreadyPublished !== true && (result.recipientCount !== preview.recipientCount
+        || result.title !== preview.title || result.body !== preview.body)) {
+        throw new Error('Check the saved publication in history before continuing.')
+      }
+      return result
     },
     onSuccess: async () => { await refresh(); onClose() },
     onError: async () => { await refresh(); publishing.current = false },
