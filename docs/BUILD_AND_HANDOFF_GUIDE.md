@@ -259,7 +259,8 @@ Do not add a client-side wrapper around a database error and call the workflow f
 
 ### Database
 
-- The 12/30/2026 ownership snapshots record 654 applied migrations after the first five and 662 after the next eight (seven Sygilant migrations from 20261230110000 through 20261230124000 and SygShift 20261230143000). Use docs/reliability/migration-ownership-2026-12-30-elliot-662.json as the reviewed release baseline. Apply none from this guide. SygShift 143000 depends on the Sygilant first-login permission helper; verify both service contracts together before promotion. Never bulk-push a shared ledger.
+- The 12/30/2026 ownership snapshots record 654 applied migrations after the first five and 662 after the next eight (seven Sygilant migrations from 20261230110000 through 20261230124000 and SygShift 20261230143000). Apply none from this guide. SygShift 143000 depends on the Sygilant first-login permission helper; verify both service contracts together before promotion. Never bulk-push a shared ledger.
+- After Sygilant independent patrol filing (20261230173959), use docs/reliability/migration-ownership-2026-12-30-elliot-663.json as the reviewed release baseline. The 662 predecessor remains historical evidence. Compare against both owning repositories and the live ledger before any new release.
 - Never edit an applied migration. Create a new timestamped migration.
 - Prefer transactional database functions for multi-record operational changes.
 - Make retries safe with idempotency or deterministic conflict handling.
