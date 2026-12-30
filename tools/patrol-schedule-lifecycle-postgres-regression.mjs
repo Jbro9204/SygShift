@@ -121,11 +121,21 @@ insert into public.posts values('${postA}','${siteA}','Post A',true,false),('${p
 let checks = 0
 const check = (actual, expected, label) => { assert.deepEqual(actual, expected, label); checks += 1 }
 const rejected = (statement, state) => { sql(`do $test$ begin begin ${statement} raise exception 'Expected rejection did not occur'; exception when sqlstate '${state}' then null; end; end $test$;`); checks += 1 }
-const seed = ({ completed = false, started = false, secondClient = false, recorded = true, punchedEvening = false } = {}) => {
+const seed = ({ completed = false, started = false, secondClient = false, recorded = true, punchedEvening = false, routeStart = null } = {}) => {
+  // Reconciliation edits the start by 15 minutes; floating patrol adds one.
+  // Pin both to Tuesday in the upcoming Denver week, not the UTC runner clock.
+  const week = routeStart
+    ? "date_trunc('week',now() at time zone 'America/Denver')::date + 6"
+    : 'current_date-extract(dow from current_date)::integer'
+  const start = routeStart
+    ? `((week_starts_on + 2 + time '${routeStart}') at time zone 'America/Denver')`
+    : `now()+interval '${started || completed ? '-2' : '1'} hours'`
+  const end = routeStart ? `${start} + interval '5 hours'` : `now()+interval '${completed ? '-1' : '6'} hours'`
   sql(`truncate public.schedules,public.patrol_routes,public.time_events,private.payroll_rows,public.sygilant_reports,public.sygilant_report_versions,public.sygilant_report_evidence,private.audit_events restart identity cascade;
     ${context()}
-    insert into public.schedules(id,week_starts_on,revision,status,created_by,published_at) values('${sourceSchedule}',current_date-extract(dow from current_date)::integer,1,'published','${actor}',now()-interval '2 days');
-    insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,created_by) values('${sourceShift}','${sourceSchedule}','${postA}',now()+interval '${started || completed ? '-2' : '1'} hours',now()+interval '${completed ? '-1' : '6'} hours','America/Denver','${actor}');
+    insert into public.schedules(id,week_starts_on,revision,status,created_by,published_at) values('${sourceSchedule}',${week},1,'published','${actor}',now()-interval '2 days');
+    insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,created_by)
+      select '${sourceShift}',id,'${postA}',${start},${end},'America/Denver','${actor}' from public.schedules where id='${sourceSchedule}';
     insert into public.shift_assignments(shift_id,employee_id,status,assigned_by) values('${sourceShift}','${guard}','${completed ? 'completed' : 'confirmed'}','${actor}');
     insert into public.patrol_routes(id,code,name,status,created_by,updated_by) values('${routeA}','client-a','Client A route','active','${actor}','${actor}'),('${routeB}','client-b','Client B route','active','${actor}','${actor}');
     insert into public.patrol_route_versions(id,route_id,version_number,change_reason,created_by) values('${versionA}','${routeA}',1,'Synthetic fixture','${actor}'),('${versionB}','${routeB}',1,'Synthetic fixture','${actor}');
@@ -176,8 +186,8 @@ const retained = (shift, employee = guard, assignment = patrolA) => sql(`select 
 const hitExpression = (hitId = null, key = id(121)) => `public.save_patrol_hit(${hitId ? `'${hitId}'::uuid` : 'null'},'${patrolA}','${stopA}','${obligationA}',null,'required','secure','Preserved original patrol evidence',null,'not_configured',null,null,null,null,'${key}',false)`
 const resolutionExpression = (issue, employee = guard, reason = 'Verified current schedule change') => `public.reconcile_patrol_schedule_connection_v1('${issue}',${employee ? `'${employee}'::uuid` : 'null'},'${reason}')`
 const reconcile = (issue, employee = guard, reason) => JSON.parse(sql(context() + `select ${resolutionExpression(issue, employee, reason)};`))
-const unusedIssue = ({ removed = false } = {}) => {
-  seed({ recorded: false })
+const unusedIssue = ({ removed = false, crossMidnight = false } = {}) => {
+  seed({ recorded: false, routeStart: crossMidnight ? '23:50' : '23:30' })
   const draft = materialize(), copied = newShiftFor(draft)
   sql(removed ? `update public.shifts set canceled_at=now() where id='${copied}';` : `update public.shifts set starts_at=starts_at+interval '15 minutes' where id='${copied}';`)
   publish(draft)
@@ -602,6 +612,22 @@ try {
   rejected('delete from private.patrol_schedule_resolution_receipts;', '42501')
   check(nonWorkSnapshot(), nonWorkBefore, 'Reconciliation preserves source shifts, employee assignments, route definitions, payroll, reports and evidence')
 
+  // A Tuesday-only route must not silently acquire Wednesday work after a
+  // 23:50 -> 00:05 edit, even though both timestamps fall on Wednesday UTC.
+  const overnight = unusedIssue({ crossMidnight: true })
+  const overnightBefore = protectedSnapshot()
+  check(sql(`select (s.starts_at at time zone r.time_zone)::date - a.service_date
+    from public.shifts s, public.patrol_assignments a join public.patrol_routes r on r.id=a.route_id
+    where s.id='${overnight.copied}' and a.id='${patrolA}'`), '1', 'Edited start crosses one route-local calendar day')
+  sql(context() + `do $test$ begin
+    perform ${resolutionExpression(overnight.issue)};
+    raise exception 'A route without a next-day requirement was reconnected';
+  exception when invalid_parameter_value then
+    if sqlerrm <> 'This route has no active hit requirements for the selected shift weekday.' then raise; end if;
+  end $test$;`)
+  check(protectedSnapshot(), overnightBefore, 'Wrong-weekday rejection preserves the original assignment and obligations')
+  check(sql('select count(*) from private.patrol_schedule_resolution_receipts'), '0', 'Wrong-weekday rejection creates no receipt')
+
   const closed = unusedIssue({ removed: true })
   rejected(context() + `perform ${resolutionExpression(closed.issue)};`, '22023')
   check(reconcile(closed.issue, null), { assignmentId: null, status: 'closed' }, 'Removed future shift can close unused work without inventing a replacement')
@@ -658,7 +684,7 @@ try {
     check(protectedSnapshot(), before, `${reference}: busy failure and lock-holder rollback preserve all records`)
   }
 
-  seed()
+  seed({ routeStart: '23:30' })
   sql("create schema if not exists supabase_migrations; create table if not exists supabase_migrations.schema_migrations(version text primary key,name text,statements text[]); insert into supabase_migrations.schema_migrations values('20000101000000','synthetic_prior',array['select 1']) on conflict do nothing;")
   const ledgerMd5 = sql("select md5(coalesce(jsonb_agg(to_jsonb(m) order by version)::text,'[]')) from supabase_migrations.schema_migrations m")
   const preservationTarget = { version: '20990101000000', changed: [], added: [], relations: [], triggers: [] }

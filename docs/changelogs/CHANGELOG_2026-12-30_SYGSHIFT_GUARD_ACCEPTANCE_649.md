@@ -11,6 +11,8 @@
 
 Local tests cover shared identity, training-only opportunities, active patrol ownership, checkpoint evidence, Fire Watch, reconnect and invitation boundaries. The mandatory disposable PostgreSQL 17 test (`node tools/guard-acceptance-649-postgres-regression.mjs`) covers unlink denial and replay, unique and ambiguous occurrences, training reads and requests, and the onboarding document boundary. The transaction rolls back. No production connections or employee notifications.
 
+The required patrol lifecycle test now distinguishes a same-day time change from a change across Denver midnight. It verifies that a route with no next-day requirement cannot be linked, that the original work is preserved and that no receipt is issued. This fixes a wall-clock-dependent fixture; it changes no scheduling rules.
+
 ## Release status and limits
 
 The incoming label 649 describes the earlier source, not the current ledger. The 12/30 read-only ownership snapshot records 654 migrations, including ticket follow-through, duplicate communication protection, patrol cycles, patrol handoff notes and licensing write receipts. Seven Sygilant migrations and SygShift 20261230143000 passed the rollback-only rehearsal and the installation readback at 662. No historical data repair, real punch, payroll entry or staff notification was part of that installation. Application deployment requires independent confirmation for each revision.
