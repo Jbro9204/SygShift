@@ -141,3 +141,49 @@ begin
   assert not exists(select * from submitted_before_window_checks except select * from public.patrol_hits);
 end
 $checks$;
+
+-- A single stop has four planned visits. An unfinished first draft must
+-- not hide the others, but a single submission cannot earn four credits.
+do $field$
+declare
+  a uuid := (select id from public.patrol_assignments);
+  stop uuid := (select id from public.patrol_route_stops);
+  rule uuid := gen_random_uuid();
+  slots uuid[] := array[gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
+  drafts uuid[] := '{}';
+  receipt jsonb;
+  audits_before int := (select count(*) from private.audit_events where operation='submit');
+begin
+  update public.patrol_route_stops set require_evidence=true where id=stop;
+  insert into public.patrol_stop_requirements(id,stop_id,minimum_spacing_minutes,required_hits)
+    values(rule,stop,30,4);
+  for i in 1..4 loop
+    insert into public.patrol_hit_obligations(id,requirement_id,stop_id,assignment_id,status,hit_number,due_start_at)
+      values(slots[i],rule,stop,a,'due',i,now()-interval '1 hour');
+    drafts[i]:=pg_temp.required_hit(slots[i],now(),false);
+    perform pg_temp.expect_rejection(format('select pg_temp.required_hit(%L,now(),true,%L)',slots[i],drafts[i]),
+      '22023','This stop requires a photo or video before submission.');
+  end loop;
+  assert (select count(*)=4 from jsonb_array_elements(public.get_patrol_workspace()#>'{assignments,0,hits}') h
+    where (h->>'id')::uuid=any(drafts) and h->>'status'='draft');
+  -- Reselect files in a different visit order. A pending receipt is not
+  -- evidence, and a receipt for another draft cannot satisfy this one.
+  for i in reverse 4..1 loop
+    receipt:=pg_temp.authorize('photo','image/jpeg',512,null,gen_random_uuid(),drafts[i]);
+    perform pg_temp.expect_rejection(format('select pg_temp.required_hit(%L,now(),true,%L)',slots[i],drafts[i]),
+      '22023','This stop requires a photo or video before submission.');
+    perform public.service_complete_patrol_evidence_upload(private.current_employee_id(),
+      (receipt->>'evidenceId')::uuid,512,'image/jpeg','receipt');
+  end loop;
+  assert pg_temp.required_hit(slots[2],null,true,drafts[2])=drafts[2];
+  for i in 1..4 loop
+    continue when i=2;
+    perform pg_temp.expect_rejection(format('select pg_temp.required_hit(%L,now(),true,%L)',slots[i],drafts[i]),
+      '22023','Wait until the configured 30-minute spacing%');
+    assert exists(select from public.patrol_hits h join public.patrol_hit_evidence e on e.hit_id=h.id
+      where h.id=drafts[i] and h.status='draft' and h.obligation_id=slots[i] and e.status='stored');
+  end loop;
+  assert (select count(*)=1 from public.patrol_hit_obligations where requirement_id=rule and completed_hit_id is not null);
+  assert (select count(*)=audits_before+1 from private.audit_events where operation='submit');
+end
+$field$;

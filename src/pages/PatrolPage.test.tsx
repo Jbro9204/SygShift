@@ -557,6 +557,86 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
     fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: note } })
   }
+  it.each(['required', 'makeup', 'extra'] as const)('saves %s without missing evidence credit, then restores and attaches to the exact visit', async kind => {
+    const { fixture, active, stop } = windowFixture(opening)
+    const extraReason = 'Requested by Dispatch'
+    stop.requireEvidence = true
+    const makeup = { ...stop, id: crypto.randomUUID(), makeupAssignmentId: crypto.randomUUID(), assignmentId: active.id,
+      originalServiceDate: '09/06/2026', originalEmployeeName: 'Sample Guard', reason: 'Follow up', status: 'assigned' as const }
+    if (kind === 'makeup') active.makeupObligations.push(makeup)
+    const obligationId = kind === 'extra' ? null : kind === 'makeup' ? makeup.id : stop.id
+    const button = kind === 'required' ? 'Complete hit' : kind === 'makeup' ? 'Complete makeup' : 'Record extra hit'
+    const saved = structuredClone(fixture)
+    saved.assignments[0].hits.push({ id: hitId, classification: kind, clientRecordedAt: kind === 'required' ? opening : null,
+      extraReason: kind === 'extra' ? extraReason : null, evidence: [], locationLabel: stop.locationLabel,
+      locationStatus: 'not_configured', note, obligationId, outcome: 'secure', status: 'draft', stopId: stop.stopId, submittedAt: null })
+    dataMocks.savePatrolHit.mockImplementationOnce(async () => {
+      dataMocks.getPatrolWorkspace.mockResolvedValue(saved)
+      return hitId
+    })
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: button }))
+    enterObservation()
+    if (kind === 'extra') fireEvent.change(screen.getByLabelText(/Reason for extra hit/), { target: { value: extraReason } })
+    const save = screen.getByRole('button', { name: 'Save checkpoint draft' })
+    fireEvent.click(save)
+    fireEvent.click(save)
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      classification: kind, submit: false, note, obligationId, hitId: null,
+    }))
+    expect(dataMocks.uploadPatrolEvidence).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.getByText('Saved draft · not submitted')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: kind === 'extra' ? 'Resume extra visit' : button }))
+    expect(screen.getByLabelText(/Patrol note/)).toHaveValue(note)
+    if (kind === 'extra') {
+      expect(screen.getByLabelText(/Reason for extra hit/)).toHaveValue(extraReason)
+      expect(screen.getByLabelText('Patrol stop')).toBeDisabled()
+    }
+    const submit = screen.getByRole('button', { name: 'Submit patrol hit' })
+    fireEvent.click(submit)
+    expect(screen.getByRole('alert')).toHaveTextContent('requires a stored photo or video')
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('proof')] } })
+    fireEvent.click(submit)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledExactlyOnceWith(hitId, expect.any(File), expect.any(Function))
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => [input.hitId, input.submit, input.obligationId]))
+      .toEqual([[null, false, obligationId], [hitId, false, obligationId], [hitId, true, obligationId]])
+  })
+  it('never edits an extra visit that was already submitted on another device', async () => {
+    const { fixture, active, stop } = windowFixture(opening)
+    active.hits.push({ id: hitId, classification: 'extra', evidence: [], extraReason: 'Requested by Dispatch',
+      locationLabel: stop.locationLabel, locationStatus: 'not_configured', note, obligationId: null,
+      outcome: 'secure', status: 'draft', stopId: stop.stopId, submittedAt: null })
+    const fresh = structuredClone(fixture)
+    fresh.assignments[0].hits[0].status = 'submitted'
+    dataMocks.getPatrolWorkspace.mockResolvedValue(fresh)
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume extra visit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    expect(await screen.findByText(/checkpoint draft changed/)).toBeVisible()
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+  })
+  it('refuses a second draft when another tab has already saved the same visit', async () => {
+    const { fixture, stop } = windowFixture(opening)
+    const fresh = structuredClone(fixture)
+    fresh.assignments[0].hits.push({ id: hitId, classification: 'required', clientRecordedAt: opening, evidence: [],
+      extraReason: null, locationLabel: stop.locationLabel, locationStatus: 'not_configured', note, obligationId: stop.id,
+      outcome: 'secure', status: 'draft', stopId: stop.stopId, submittedAt: null })
+    dataMocks.getPatrolWorkspace.mockResolvedValue(fresh)
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('proof')] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    expect(await screen.findByText(/checkpoint draft changed/)).toBeVisible()
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+    expect(dataMocks.uploadPatrolEvidence).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByText('Saved draft · not submitted')).toBeVisible()
+  })
   it('protects an early scheduled observation and evidence across the boundary and an upload retry', async () => {
     const { fixture, stop, clock } = windowFixture(oneMinuteEarly, 'scheduled')
     const fresh = structuredClone(fixture)

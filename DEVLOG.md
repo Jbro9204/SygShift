@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/30/2026 - Patrol field drafts and evidence
+
+[Guard draft recovery and four-visit checks](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_PATROL_FIELD_DRAFTS.md). Save an incomplete visit without awarding credit, reopen it to attach evidence and keep other eligible stops accessible. No clock, schedule or migration changes.
+
 ## 12/30/2026 - Guard follow-up retest
 
 [Personal schedule search, training codes and frontend build identification](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_GUARD_RETEST_662.md). The local retest covers the original narrow-width failure in both browser projects. No migration or scheduling policy change. Confirm the deployed source and live service separately.

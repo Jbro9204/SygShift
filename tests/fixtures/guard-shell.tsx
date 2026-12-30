@@ -1,6 +1,6 @@
 // Served only by clock-vite.config.ts, which aliases Supabase to clock-data.ts.
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PeopleHandoff } from '../../src/components/PeopleHandoff'
 import { isPeopleHandoff } from '../../src/lib/peopleHandoff'
@@ -10,6 +10,7 @@ import { SygSphereMobileLauncher } from '../../src/components/SygSphereLauncher'
 import { ActionCenterPage } from '../../src/pages/ActionCenterPage'
 import { EventsPage } from '../../src/pages/EventsPage'
 import { OverviewPage } from '../../src/pages/OverviewPage'
+import { PatrolPage } from '../../src/pages/PatrolPage'
 import { SchedulePage } from '../../src/pages/SchedulePage'
 import { TimeWorkspace } from '../../src/time/TimeWorkspace'
 import '../../src/index.css'
@@ -76,6 +77,7 @@ createRoot(document.getElementById('root')!).render(
         <OperationalTimeHeader accountControls={accountControls} employeeTimeZone="America/New_York" serverTimestamp="2026-09-06T16:00:00Z" mobileAction={<SygSphereMobileLauncher employeeId={employeeId} />} />
         <main id="main-content">
           {isPeopleHandoff(path) ? <PeopleHandoff /> : path === '/time/my-time' || path === '/time/team' ? <TimeWorkspace /> : path === '/actions' ? <ActionCenterPage />
+            : path === '/patrol/my-patrol' ? <Routes><Route path="/patrol/:patrolTab" element={<PatrolPage />} /></Routes>
             : path === '/schedule' ? <SchedulePage /> : path === '/events' ? <EventsPage /> : <OverviewPage />}
         </main>
       </div>

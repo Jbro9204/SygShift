@@ -1,4 +1,5 @@
 // Real components and data parsers; isolated RPC transport. Never uses live accounts.
+import { patrolFieldRpc } from './patrol-field-rpc'
 export const isSupabaseConfigured = true
 // The fixture client is already isolated; shared-session switching is intentionally a no-op.
 export async function activateSharedIdentitySupabaseSession(_accessToken: string, _refreshToken: string) {}
@@ -38,6 +39,12 @@ function eligibleShifts() {
 }
 export function getSupabaseClient() {
   return {
+    auth: {
+      async getSession() {
+        if (params.get('path') !== '/patrol/my-patrol') throw new Error('Unexpected session request in fixture')
+        return { data: { session: { access_token: 'local-fixture-only' } }, error: null }
+      },
+    },
     // The Guard schedule subscribes once the trusted clock selects a week.
     // Record only a local subscription; never connect to realtime or write.
     channel(name: string) {
@@ -58,6 +65,7 @@ export function getSupabaseClient() {
     },
     async rpc(name: string, input?: { target_kind?: string; target_shift_id?: string; target_week_starts_on?: string }) {
       await delay()
+      if (params.get('path') === '/patrol/my-patrol') return patrolFieldRpc(name, input)
       if (params.get('path') === '/schedule') {
         if (name === 'get_published_weekly_schedule_payload' && scenario === 'training-schedule' && input?.target_week_starts_on === '2026-12-20') {
           const trainingShift = {

@@ -4,6 +4,73 @@ const fixture = 'http://127.0.0.1:' + (4186 + Number(process.env.PLAYWRIGHT_PORT
 const viewports = [{ width: 320, height: 700 }, { width: 360, height: 800 }, { width: 390, height: 844 }, { width: 412, height: 915 }]
 test.use({ timezoneId: 'America/Denver' })
 
+test('Guard patrol saves Hit 1 without credit, files other visits and resumes the same gallery upload', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  const requests: string[] = []
+  const camera: string[] = []
+  await page.exposeFunction('unexpectedCamera', () => camera.push('used'))
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', { value: {
+      getUserMedia: async () => {
+        await (window as unknown as { unexpectedCamera(): Promise<void> }).unexpectedCamera()
+        throw new Error('Camera denied')
+      },
+    } })
+  })
+  await page.route('**/api/v1/patrol/hits/*/evidence/upload-url', async route => {
+    const request = route.request()
+    requests.push(request.url() + ':' + request.postDataJSON().idempotencyKey)
+    if (requests.length === 1) return route.fulfill({ status: 503, json: { detail: 'Transfer interrupted' } })
+    await route.fulfill({ json: { evidenceId: '10000000-0000-4000-8000-000000000055', status: 'stored' } })
+  })
+  await page.goto(fixture + '?path=/patrol/my-patrol')
+  const rows = page.locator('.patrol-obligation-row')
+  const dialog = page.getByRole('dialog')
+  const fill = async (n: number) => {
+    await rows.nth(n - 1).getByRole('button').click()
+    await dialog.getByLabel('Outcome').selectOption('secure')
+    await dialog.getByLabel(/Patrol note/).fill('All entries secured on visit ' + n)
+  }
+  const saveDraft = async () => {
+    await dialog.getByRole('button', { name: 'Save checkpoint draft' }).click()
+    await expect(dialog.getByText('Draft saved. No completion credit recorded.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  }
+  await expect(rows).toHaveCount(4)
+  await fill(1)
+  await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('requires a stored photo')
+  await saveDraft()
+  await expect(rows.first()).toContainText('Saved draft · not submitted')
+  for (const n of [2, 3]) {
+    await fill(n)
+    await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
+    await expect(rows.nth(n - 1)).toContainText('Completed and recorded')
+  }
+  await fill(4)
+  await expect(dialog.getByRole('button', { name: 'Submit patrol hit' })).toHaveCount(0)
+  await saveDraft()
+  await expect(page.locator('.patrol-progress')).toContainText('50%')
+  for (const retry of [false, true]) {
+    await rows.first().getByRole('button').click()
+    await expect(dialog.getByLabel(/Patrol note/)).toHaveValue('All entries secured on visit 1')
+    const picker = dialog.locator('input[type="file"]')
+    expect(await picker.getAttribute('capture')).toBeNull()
+    await picker.setInputFiles({ name: 'gallery.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic photo') })
+    await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
+    if (!retry) {
+      await expect(dialog.getByRole('alert')).toContainText('Draft saved. gallery.jpg pending')
+      await dialog.getByRole('button', { name: 'Cancel' }).click()
+    }
+  }
+  await expect(rows.first()).toContainText('Completed and recorded')
+  await expect(page.locator('.patrol-progress')).toContainText('75%')
+  await expect(page.locator('body')).toHaveAttribute('data-visit-count', '4')
+  expect(requests).toHaveLength(2)
+  expect(requests[0]).toBe(requests[1])
+  expect(camera).toEqual([])
+})
+
 async function openMissingShiftHome(page: Page, theme: string) {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
