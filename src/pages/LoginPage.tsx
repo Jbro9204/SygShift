@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Eye, EyeOff, KeyRound, LockKeyhole, MailCheck, ShieldCheck } from 'lucide-react'
+import { BuildLabel } from '../components/BuildLabel'
 import {
   getSessionContext,
   isTransientSessionContextError,
@@ -353,6 +354,7 @@ export function LoginPage() {
             </>
           ) : null}
         </form>
+        <BuildLabel />
       </section>
     </main>
   )

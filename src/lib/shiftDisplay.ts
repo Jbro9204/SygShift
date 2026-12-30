@@ -2,6 +2,13 @@ import type { ScheduleShift } from '../data/schedule'
 import { formatDualTime, formatTimeZoneClock } from './time'
 import { isContinentalUsTimeZone } from './usTimeZones'
 
+// Use only the exact site attached to one post or event, never a client name.
+export function trainingSiteCode({ post, event }: Pick<ScheduleShift, 'post' | 'event'>) {
+  if (post && event) return null
+  const code = post?.site.code ?? event?.site?.code
+  return code === 'STET' || code === 'TQTP2' ? code : null
+}
+
 // Display only: use both stored instants, including the actual end date and
 // the offset on each side of a daylight-saving change.
 export function formatPersonalShiftRange(

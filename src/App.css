@@ -13837,6 +13837,14 @@ html {
     linear-gradient(135deg, #11110f 0%, #1b1a17 48%, #0d0d0c 100%);
 }
 
+.app-build {
+  display: block;
+  margin-bottom: 16px;
+  text-align: center;
+  color: light-dark(#665f55, #b9b2a7);
+  font-variant-numeric: tabular-nums;
+}
+
 .login-card,
 .security-card {
   width: min(720px, 100%);
@@ -17288,6 +17296,7 @@ html {
 }
 
 .employee-schedule-panel {
+  container: personal-schedule / inline-size;
   display: grid;
   gap: 16px;
   padding: 0 0 20px;
@@ -17380,9 +17389,15 @@ html {
   margin-right: auto;
 }
 
-.employee-schedule-search {
+.employee-schedule-controls .employee-schedule-search {
   flex: 1 1 290px;
+  min-width: 0;
   max-width: 480px;
+}
+
+.employee-schedule-controls .employee-schedule-search input {
+  flex: 1;
+  min-width: 0;
 }
 
 .employee-schedule-days {
@@ -17409,9 +17424,17 @@ html {
   border-radius: 999px;
 }
 
+/* Keep seven days across when each has room for its date, count and details. */
+@container personal-schedule (width < 1484px) {
+  .employee-schedule-days {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 216px), 1fr));
+  }
+}
+
 .employee-schedule-day {
   display: grid;
   align-content: start;
+  overflow-wrap: anywhere;
   min-height: 210px;
   overflow: hidden;
   background: light-dark(#fffdf8, #171b1f);
@@ -17491,6 +17514,7 @@ html {
 
 .employee-shift-card__time {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -36701,9 +36725,13 @@ button.patrol-overview-row:focus-visible {
 
   .employee-schedule-week-controls,
   .employee-schedule-range,
-  .employee-schedule-search {
+  .employee-schedule-controls .employee-schedule-search {
     width: 100%;
     max-width: none;
+  }
+
+  .employee-schedule-controls .employee-schedule-search {
+    flex-basis: 100%;
   }
 
   .employee-schedule-week-controls {

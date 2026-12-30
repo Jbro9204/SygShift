@@ -56,9 +56,25 @@ export function getSupabaseClient() {
         delete document.documentElement.dataset.scheduleSubscription
       }
     },
-    async rpc(name: string, input?: { target_kind?: string; target_shift_id?: string }) {
+    async rpc(name: string, input?: { target_kind?: string; target_shift_id?: string; target_week_starts_on?: string }) {
       await delay()
       if (params.get('path') === '/schedule') {
+        if (name === 'get_published_weekly_schedule_payload' && scenario === 'training-schedule' && input?.target_week_starts_on === '2026-12-20') {
+          const trainingShift = {
+            id: shiftId, starts_at: '2026-12-24T15:00:00Z', ends_at: '2026-12-24T23:00:00Z',
+            time_zone: 'America/New_York', assignment_type: 'standard', work_type: 'post', payrollCategory: 'regular',
+            headcount_required: 1, is_open: false, requires_armed: false, is_overtime: false, coverage: null,
+            assignments: [{ id: shiftId, status: 'assigned', employee: { id: employeeId, first_name: 'Test', last_name: 'McTester', preferred_name: null, employee_number: null } }],
+          }
+          return { error: null, data: {
+            id: shiftId, week_starts_on: input.target_week_starts_on, revision: 1, status: 'published', published_at: '2026-12-19T15:00:00Z',
+            shifts: [
+              { ...trainingShift, notes: 'Lobby check', post: { id: shiftId, name: 'Front desk', site: { id: shiftId, code: 'STET', name: 'Site T' } }, event: null },
+              { ...trainingShift, id: secondId, starts_at: '2026-12-25T15:00:00Z', ends_at: '2026-12-25T23:00:00Z',
+                notes: null, post: null, event: { id: secondId, name: 'Gate', location_name: null, site: { id: secondId, code: 'TQTP2', name: 'Second site' } } },
+            ],
+          } }
+        }
         if (name === 'get_published_weekly_schedule_payload') return { error: null, data: null }
         if (name === 'get_employee_action_center') return { error: null, data: {
           serverTimestamp: '2026-12-24T16:00:00Z', announcements: [], schedules: [], training: [],

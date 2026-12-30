@@ -42,6 +42,40 @@ test('wide headers keep one clock and no duplicate mobile shortcut', async ({ pa
 })
 
 for (const theme of ['light', 'dark']) {
+  test('Guard schedule search fits and finds both training codes in ' + theme, async ({ page }) => {
+    await page.goto(fixture + '?theme=' + theme + '&scenario=training-schedule&path=/schedule')
+    const search = page.getByRole('searchbox', { name: 'Search your schedule' })
+    const cards = page.locator('.employee-shift-card')
+    await expect(cards).toHaveCount(2)
+    await page.evaluate(() => document.fonts.ready)
+    for (const width of [320, 360, 390, 412, 640, 768, 900, 901, 1024, 1280, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 700 })
+      const metrics = await search.evaluate((input: HTMLInputElement) => {
+        const style = getComputedStyle(input, '::placeholder')
+        const ctx = document.createElement('canvas').getContext('2d')!
+        ctx.font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(' ')
+        const available = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        return {
+          fits: Boolean(input.placeholder) && ctx.measureText(input.placeholder).width <= available,
+          inside: input.getBoundingClientRect().right <= innerWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1,
+          clipped: [...document.querySelectorAll<HTMLElement>('.employee-schedule-days, .employee-schedule-day, .employee-shift-card, .employee-shift-card__tags, .employee-schedule-controls')]
+            .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.className),
+        }
+      })
+      expect(metrics, 'Schedule at ' + width + 'px').toEqual({ fits: true, inside: true, clipped: [] })
+    }
+    await expect(search).toHaveAccessibleDescription(/site.*post.*notes/i)
+    await expect(cards).toHaveText([/Training site · STET/, /Training site · TQTP2/])
+    await expect(cards.getByText('Paid training')).toHaveCount(0)
+    for (const [query, site] of [['stet', 'Site T'], ['tqtp2', 'Second site'], ['front desk', 'Site T'], ['lobby', 'Site T']]) {
+      await search.fill(query)
+      await expect(cards).toHaveCount(1)
+      await expect(cards).toContainText(site)
+    }
+    await search.fill('')
+    await expect(cards).toHaveCount(2)
+  })
+
   for (const width of [320, 390]) {
     test('My Time at ' + width + 'px shows the full shift and a disabled future assignment in ' + theme, async ({ page }) => {
       await page.setViewportSize({ width, height: 700 })

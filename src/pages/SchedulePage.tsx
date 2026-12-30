@@ -58,7 +58,7 @@ import {
   type VacancyPatrolRecoveryMapItem,
 } from '../data/vacancyPatrolRecovery'
 import { parseImportedScheduleNote, restoreShiftNoteReferences, visibleShiftNotes } from '../data/sourceNotes'
-import { formatPersonalShiftRange, isClosedPublishedVacancy, shiftDisplayTitle, shiftRequirementLabel } from '../lib/shiftDisplay'
+import { formatPersonalShiftRange, isClosedPublishedVacancy, shiftDisplayTitle, shiftRequirementLabel, trainingSiteCode } from '../lib/shiftDisplay'
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase'
 import { formatDualClockTime, formatDualTime, operationalToday } from '../lib/time'
 import { continentalUsTimeZoneLabel, continentalUsTimeZones, personalDisplayTimeZone } from '../lib/usTimeZones'
@@ -610,6 +610,7 @@ function employeeScheduleMatchesSearch(shift: ScheduleShift, query: string): boo
 
   const searchable = [
     shiftSiteLabel(shift),
+    trainingSiteCode(shift),
     shiftPostLabel(shift),
     shift.event?.location_name,
     shift.requires_armed ? 'armed' : 'unarmed',
@@ -708,6 +709,7 @@ function ShiftCard({
   selected?: boolean
 }) {
   const title = shiftPostLabel(shift)
+  const trainingCode = trainingSiteCode(shift)
   const location = shift.post?.site.name ?? shift.event?.location_name ?? shift.event?.site?.name ?? null
   const closedVacancy = publishedView && isClosedPublishedVacancy(shift)
   const openSlots = closedVacancy ? 0 : operationalOpenSlots(shift)
@@ -756,7 +758,7 @@ function ShiftCard({
       <div className="shift-card__footer">
         {shift.coverage?.marker === 'call_off' && !shift.coverage.replacementEmployeeName ? <span className="shift-tag shift-tag--open">Replacement needed</span> : null}
         {shift.work_type === 'training' ? <span className="shift-tag shift-tag--training">Paid training</span> : null}
-        {shift.post?.site.code === 'STET' || shift.post?.site.code === 'TQTP2' || shift.event?.site?.code === 'STET' || shift.event?.site?.code === 'TQTP2' ? <span className="shift-tag shift-tag--training">Training site</span> : null}
+        {trainingCode ? <span className="shift-tag shift-tag--training">Training site · {trainingCode}</span> : null}
         {source.reviewNeeded ? <span className="shift-tag shift-tag--review">Review needed</span> : null}
         <span className={shift.requires_armed ? 'shift-tag shift-tag--armed' : 'shift-tag'}>
           {shiftRequirementLabel(shift.requires_armed)}
@@ -930,12 +932,14 @@ function EmployeePersonalSchedulePanel({
           <Search aria-hidden="true" size={20} />
           <span className="visually-hidden">Search your schedule</span>
           <input
+            aria-describedby="employee-schedule-search-hint"
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search your sites, posts, or shift notes"
+            placeholder="Sites, posts or notes"
             type="search"
             value={search}
           />
         </label>
+        <span className="visually-hidden" id="employee-schedule-search-hint">Search by site, training site code, post or shift notes.</span>
       </div>
 
       {loading ? (
@@ -966,6 +970,7 @@ function EmployeePersonalSchedulePanel({
                   <div className="employee-schedule-day__shifts">
                     {dayShifts.map((shift) => {
                       const notes = cleanOperationalShiftNotes(shift.notes)
+                      const trainingCode = trainingSiteCode(shift)
                       return (
                         <article className="employee-shift-card" key={shift.id}>
                           <div className="employee-shift-card__time">
@@ -982,7 +987,7 @@ function EmployeePersonalSchedulePanel({
                           {notes ? <p className="employee-shift-card__notes">{notes}</p> : null}
                           <div className="employee-shift-card__tags">
                             {shift.work_type === 'training' ? <span>Paid training</span> : null}
-                            {shift.post?.site.code === 'STET' || shift.post?.site.code === 'TQTP2' || shift.event?.site?.code === 'STET' || shift.event?.site?.code === 'TQTP2' ? <span>Training site</span> : null}
+                            {trainingCode ? <span>Training site · {trainingCode}</span> : null}
                             {shift.payrollCategory !== 'regular' ? <span>{payrollCategoryLabel(shift.payrollCategory)}</span> : null}
                             <span>{shift.requires_armed ? 'Armed' : 'Unarmed'}</span>
                             <span>Assigned to you</span>

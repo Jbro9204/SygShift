@@ -75,7 +75,12 @@ export function validateStaticAssetContract(root = process.cwd()) {
     if (!isFile(builtIndexPath)) {
       failures.push(`Vite client entrypoint ${viteClientOutputDirectory}/index.html is missing.`)
     } else {
-      const builtEntrypoints = moduleScriptSources(readFileSync(builtIndexPath, 'utf8'))
+      const builtIndex = readFileSync(builtIndexPath, 'utf8')
+      const buildTags = builtIndex.match(/<meta\b[^>]*\bname=["']sygshift-build["'][^>]*>/gi) ?? []
+      if (buildTags.length !== 1 || !/\bcontent=["'][0-9a-f]{12}["']/.test(buildTags[0])) {
+        failures.push('Vite client index.html must identify exactly one SygShift build.')
+      }
+      const builtEntrypoints = moduleScriptSources(builtIndex)
       const entrypoint = builtEntrypoints.find((source) => source.startsWith('/assets/'))
       if (!entrypoint) {
         failures.push('Vite client index.html does not reference a built /assets/ module entrypoint.')

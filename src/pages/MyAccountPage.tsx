@@ -19,6 +19,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { canAccessRoute } from '../app/accessPolicy'
+import { BuildLabel } from '../components/BuildLabel'
 import {
   confirmPersonalEmailVerification,
   getMyAccount,
@@ -857,6 +858,7 @@ export function MyAccountPage() {
           {activeTab === 'security' ? <SecurityTab account={account} refreshAccount={loadAccount} /> : null}
           {activeTab === 'notifications' ? <NotificationsTab account={account} refreshAccount={loadAccount} /> : null}
         </div>
+        <BuildLabel />
       </div>
     </section>
   )

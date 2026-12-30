@@ -29,6 +29,26 @@ vi.mock('../lib/supabase', () => ({
 }))
 
 describe('LoginPage', () => {
+  it('identifies only the build loaded with the page, never URL-supplied values', async () => {
+    const build = document.createElement('meta')
+    build.name = 'sygshift-build'
+    build.content = 'abcd1234ef56'
+    document.head.append(build)
+    try {
+      const ui = <MemoryRouter initialEntries={['/login?build=998877665544']}><LoginPage /></MemoryRouter>
+      const { unmount } = render(ui)
+      expect(screen.getByText('SygShift build abcd1234ef56')).toBeVisible()
+      expect(screen.queryByText(/998877665544/)).toBeNull()
+      unmount()
+      build.content = 'invalid'
+      render(ui)
+      expect(screen.queryByText(/SygShift build/)).toBeNull()
+      await waitFor(() => expect(screen.getByLabelText('Username')).toBeEnabled())
+    } finally {
+      build.remove()
+    }
+  })
+
   it('does not auto-enter with a retained provider session after explicit sign-out', () => {
     localStorage.setItem('sygshift:browser-sign-out:v1', 'out:manual')
     try {

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { eventDateDisplayText } from '../lib/announcementDisplay'
-import { shiftDisplayTitle } from '../lib/shiftDisplay'
+import { shiftDisplayTitle, trainingSiteCode } from '../lib/shiftDisplay'
 import { getSupabaseClient } from '../lib/supabase'
 import { parseImportedScheduleNote, visibleShiftNotes } from './sourceNotes'
 
@@ -93,10 +93,7 @@ export async function submitOpportunityRequest(shiftId: string): Promise<string>
 }
 
 export function trainingOpportunityVisible(opportunity: Opportunity, training: boolean): boolean {
-  if (!training) return true
-  if (opportunity.post && opportunity.event) return false
-  const code = opportunity.post?.site.code ?? opportunity.event?.site?.code ?? ''
-  return code === 'STET' || code === 'TQTP2'
+  return !training || trainingSiteCode(opportunity) !== null
 }
 
 export function opportunityAvailability(opportunity: Opportunity, now = Date.now()): 'open' | 'full' | 'started' {

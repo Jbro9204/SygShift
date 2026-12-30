@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/30/2026 - Guard follow-up retest
+
+[Personal schedule search, training codes and frontend build identification](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_GUARD_RETEST_662.md). The local retest covers the original narrow-width failure in both browser projects. No migration or scheduling policy change. Confirm the deployed source and live service separately.
+
 ## 12/30/2026 - Guard acceptance and onboarding activation candidate
 
 Reviewed the supplied changes against the current SygShift branch. [Guard sign-in, patrol continuity and training isolation](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_GUARD_ACCEPTANCE_649.md) and [verified onboarding, activation and assigned documents](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_ONBOARDING_ACTIVATION.md). After the initial five changes (654), the eight reviewed migrations passed a rollback rehearsal and were installed together. Readback verified 662 ledger entries. Both release gates and a separate production receipt are required before claiming an application deployment.
