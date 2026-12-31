@@ -9,6 +9,8 @@
 
 ## Verification and release
 
+- The first release stopped before upload on an intermittent supplied-bytes PDF test. Reproduced the test observing render start before the canvas became visible. Both preview tests now wait for the visible page and require exactly one render and buffer copy. All four viewer cases passed in each of 20 uncached repetitions. This changes verification only, not the viewer or database.
+
 - Tests cover two-session retries against isolated PostgreSQL, missing proof, assignment and permission boundaries, supervisor scope, Worker storage replay, app lifecycle, automatic note recovery and the desktop/mobile Guard browser fixture. Local verification passed 3,744 unit tests, 92 Scheduler browser cases and 130 Guard/time-clock browser cases. One optional HR document corpus test was skipped. The dedicated database and retry-safety suite passed 25 tests. These checks do not replace iPhone and Android field acceptance.
 - The rollback rehearsal projected 675 entries from 667 in the requested order: Field First (020000-023000), the guarded coverage lookup (031000), then Night (032000-034000), all dated 20261231. SygShift owns 022000, 023000 and 034000. Do not repeat the one-time coverage change.
 - Verified live database install: the eight changes committed together in the reviewed order. Follow-up reads matched the rehearsed database structure, all 675 migration entries and 807 owning sources. [Reviewed release baseline](../reliability/migration-ownership-2026-12-31-elliot-675.json).

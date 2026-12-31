@@ -47,11 +47,11 @@ describe('SecurePdfViewer', () => {
     render(<SecurePdfViewer title="Test file" url="blob:test-file" />)
 
     expect(screen.getByText('Opening PDF…')).toBeInTheDocument()
-    await waitFor(() => expect(pdf.render).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.queryByText('Rendering page 1…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByLabelText('Test file, page 1')).not.toHaveAttribute('hidden'))
 
+    expect(pdf.render).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Rendering page 1…')).not.toBeInTheDocument()
     expect(pdf.getDocument).toHaveBeenCalledWith({ data: new Uint8Array([37, 80, 68, 70]) })
-    expect(screen.getByLabelText('Test file, page 1')).not.toHaveAttribute('hidden')
     expect(canvasContext.drawImage).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
@@ -61,10 +61,12 @@ describe('SecurePdfViewer', () => {
     const supplied = new Uint8Array([37, 80, 68, 70, 45, 49])
     render(<SecurePdfViewer bytes={supplied} title="Completed form" />)
 
-    await waitFor(() => expect(pdf.render).toHaveBeenCalledTimes(1))
+    // Starting the PDF.js render does not mean React has revealed the painted canvas yet.
+    await waitFor(() => expect(screen.getByLabelText('Completed form, page 1')).not.toHaveAttribute('hidden'))
+    expect(pdf.render).toHaveBeenCalledTimes(1)
+    expect(canvasContext.drawImage).toHaveBeenCalledTimes(1)
     expect(fetch).not.toHaveBeenCalled()
     expect(pdf.getDocument).toHaveBeenCalledWith({ data: supplied })
-    expect(screen.getByLabelText('Completed form, page 1')).not.toHaveAttribute('hidden')
   })
 
   it('keeps the last completed page visible while a replacement frame renders', async () => {
