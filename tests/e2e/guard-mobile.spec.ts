@@ -38,8 +38,7 @@ test('Guard patrol saves Hit 1 without credit, files other visits and resumes th
   }
   await expect(rows).toHaveCount(4)
   await fill(1)
-  await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
-  await expect(dialog.getByRole('alert')).toContainText('requires a stored photo')
+  await expect(dialog.getByText(/Submitting without verified proof/)).toBeVisible()
   await saveDraft()
   await expect(rows.first()).toContainText('Saved draft · not submitted')
   for (const n of [2, 3]) {
@@ -48,8 +47,9 @@ test('Guard patrol saves Hit 1 without credit, files other visits and resumes th
     await expect(rows.nth(n - 1)).toContainText('Completed and recorded')
   }
   await fill(4)
-  await expect(dialog.getByRole('button', { name: 'Submit patrol hit' })).toHaveCount(0)
-  await saveDraft()
+  await expect(dialog.getByText(/submit this observation for review/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
+  await expect(rows.nth(3)).toContainText('Observation filed · no completion credit')
   await expect(page.locator('.patrol-progress')).toContainText('50%')
   for (const retry of [false, true]) {
     await rows.first().getByRole('button').click()

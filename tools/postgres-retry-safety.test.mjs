@@ -3,7 +3,31 @@ import test from 'node:test'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { findRetryRaises, applyReviewedRetryRepairs, assertRuntimeRetrySafety, assertReviewedFunctionFingerprints, checkMigrationRetrySafety, sha256 } from './postgres-retry-safety.mjs'
+import { findRetryRaises, applyReviewedRetryRepairs, assertRuntimeRetrySafety, assertReviewedFunctionFingerprints, checkMigrationRetrySafety, reviewedEvidenceBoundary, sha256 } from './postgres-retry-safety.mjs'
+
+test('only the reviewed Field First evidence boundary may succeed a private definition', () => {
+  const identity = 'private.sygilant_block_report_boundary_with_pending_evidence()'
+  const migration = {
+    migrationPath: 'supabase/migrations/20261231021000_patrol_field_first_review_flags.sql',
+    migrationSha256: 'dab281efa404061e764c5a888d7ff7ff8c7451a12eafc8bb4f9fa686ea05cbcd',
+    orderedStatementsSha256: '0b5a52e10c20f8e4b2baae909a47a68d392f7dd629b828ae0ae6c9ec40a23a04',
+  }
+  const previous = { afterMd5: 'd0ea67efd09622f27306254bb43014ba', metadataMd5: '889aeea89e7c3f7eea0e7755d32699b8' }
+  const replacement = { ...previous, afterMd5: 'db930136bf8f6dc4896f46f715ba8c92' }
+  const accepts = (old, next) => reviewedEvidenceBoundary('Sygilant', migration, identity, old, next)
+  assert.equal(accepts(previous, replacement), true)
+  assert.equal(accepts(undefined, replacement), false)
+  assert.equal(accepts(previous, undefined), false)
+  for (const key of Object.keys(previous)) {
+    assert.equal(accepts({ ...previous, [key]: 'a'.repeat(32) }, replacement), false)
+    assert.equal(accepts(previous, { ...replacement, [key]: 'a'.repeat(32) }), false)
+  }
+  for (const key of Object.keys(migration)) {
+    assert.equal(reviewedEvidenceBoundary('Sygilant', { ...migration, [key]: 'changed' }, identity, previous, replacement), false)
+  }
+  assert.equal(reviewedEvidenceBoundary('SygShift', migration, identity, previous, replacement), false)
+  assert.equal(reviewedEvidenceBoundary('Sygilant', migration, 'private.other()', previous, replacement), false)
+})
 
 test('finds all explicit SQLSTATE forms without treating handler rethrows as new errors', () => {
   const source = `begin

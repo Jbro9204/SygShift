@@ -41,11 +41,12 @@ export function patrolFieldRpc(name: string, input: Record<string, unknown> = {}
     throw new Error('Draft was replaced or assigned to the wrong visit')
   }
   if (input.target_submit) {
-    if (stop.status === 'scheduled') throw new Error('Future hit submitted')
     hit.status = 'submitted'
     hit.submittedAt = now
-    stop.status = 'completed'
-    stop.completedHitId = hit.id
+    if (stop.status !== 'scheduled') {
+      stop.status = 'completed'
+      stop.completedHitId = hit.id
+    }
   }
   document.body.dataset.visitCount = String(assignment.hits.length)
   return { data: hit.id, error: null }

@@ -76,7 +76,13 @@ const rehearsal = [
   migrationBody('migrations/20261231012853_patrol_supplemental_video.sql'),
   read('tests/patrol_evidence_recovery.sql'), read('tests/patrol_checkpoint_facts.sql'),
   read('tests/patrol_required_window.sql'),
-  read('tests/tamara_time_zone_rehearsal.sql'), 'rollback;',
+  read('tests/tamara_time_zone_rehearsal.sql'),
+  read('tests/patrol_field_first_fixture.sql'),
+  migrationBody('migrations/20261231013141_checkpoint_review.sql'),
+  migrationBody('migrations/20261231022000_guard_workflow_flags_and_conflict_reviews.sql'),
+  migrationBody('migrations/20261231023000_patrol_field_first_save_and_flag.sql'),
+  migrationBody('migrations/20261231034000_patrol_hit_submit_replay_idempotency.sql'),
+  read('tests/patrol_field_first.sql'), 'rollback;',
 ].join('\n')
 for (const [keyword, expected] of [['begin;',1], ['commit;',0], ['rollback;',1]]) {
   assert.equal(rehearsal.split('\n').filter(line => line.trim().toLowerCase() === keyword).length, expected, keyword)
@@ -88,6 +94,8 @@ try {
   startIsolatedPostgres({ data, directory, port, run, utc:true })
   started = true
   assert.equal(sql(rehearsal), '')
+  assert.equal(sql("select to_regclass('private.guard_workflow_exceptions') is null"), 't')
+  console.log('Field-first checkpoints: exception credit isolation, exact retries, verified proof and scoped supervisor review passed.')
   assert.equal(sql(['begin;', 'set local plpgsql.check_asserts=on;',
     read('tests/checkpoint_review_fixture.sql'),
     migrationBody('migrations/20261231013141_checkpoint_review.sql'),

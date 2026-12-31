@@ -217,6 +217,21 @@ function requireAppliedSuccession(owner, root, succession, appliedByVersion) {
 
 // The release gate supplies fresh entries only after their ledger and owning
 // source inventory have matched the committed baseline.
+// The only private replacement reviewed for Field First is the existing evidence
+// trigger. Bind both definitions, the unchanged ACL/owner/configuration and the
+// exact migration. Other private identities still cannot be superseded.
+export function reviewedEvidenceBoundary(owner, succession, identity, previous, replacement) {
+  return owner === 'Sygilant'
+    && identity === 'private.sygilant_block_report_boundary_with_pending_evidence()'
+    && succession.migrationPath === 'supabase/migrations/20261231021000_patrol_field_first_review_flags.sql'
+    && succession.migrationSha256 === 'dab281efa404061e764c5a888d7ff7ff8c7451a12eafc8bb4f9fa686ea05cbcd'
+    && succession.orderedStatementsSha256 === '0b5a52e10c20f8e4b2baae909a47a68d392f7dd629b828ae0ae6c9ec40a23a04'
+    && previous?.afterMd5 === 'd0ea67efd09622f27306254bb43014ba'
+    && previous.metadataMd5 === '889aeea89e7c3f7eea0e7755d32699b8'
+    && replacement?.afterMd5 === 'db930136bf8f6dc4896f46f715ba8c92'
+    && replacement.metadataMd5 === previous.metadataMd5
+}
+
 export function resolveReviewedFunctionFingerprints(owningManifests, appliedEntries) {
   const appliedByVersion = new Map(appliedEntries.map((entry) => [entry.version, entry]))
   const current = new Map()
@@ -245,7 +260,8 @@ export function resolveReviewedFunctionFingerprints(owningManifests, appliedEntr
       const supersedes = new Set(succession.supersedes)
       if (supersedes.size !== succession.supersedes.length) throw new Error('Duplicate superseded retry-safety identity')
       for (const identity of supersedes) {
-        if (typeof identity !== 'string' || !identity.startsWith('public.')
+        if (typeof identity !== 'string' || (!identity.startsWith('public.')
+          && !reviewedEvidenceBoundary(owner, succession, identity, current.get(identity), replacements.get(identity)))
           || originalOwners.get(identity) !== owner || replacedIdentities.has(identity) || !replacements.has(identity)) {
           throw new Error('Reviewed retry-safety succession must replace each tracked identity with its exact counterpart')
         }

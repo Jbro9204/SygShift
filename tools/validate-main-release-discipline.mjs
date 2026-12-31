@@ -171,11 +171,26 @@ if (!packageJson.scripts.check.split(' && ').includes('node tools/patrol-evidenc
 }
 for (const path of [
   'src/data/checkpointEvidence.test.ts', 'src/patrol/CheckpointReview.test.tsx', 'src/pages/PatrolPage.test.tsx',
+  'src/worker.test.ts', 'src/components/AppShellLifecycle.test.tsx', 'src/lib/patrolCheckpointLocalDraft.test.ts',
+  'tests/e2e/guard-mobile.spec.ts', 'tests/fixtures/patrol-field-rpc.ts',
   'src/pages/SchedulerRoster.test.tsx', 'src/pages/SchedulePage.dateSelection.test.tsx', 'src/pages/TimePage.assignments.test.tsx',
   'src/components/DirectoryOnboardingMatches.test.tsx', 'src/components/ModalDialog.scroll.test.tsx',
   'supabase/tests/checkpoint_review.sql', 'supabase/tests/patrol_evidence_recovery.sql', 'supabase/tests/scheduler_site_coverage_regression.sql',
 ]) {
   if (!(await read(path)).trim()) failures.push('Missing mandatory field regression: ' + path)
+}
+const evidenceRehearsal = await read('tools/patrol-evidence-postgres-regression.mjs')
+for (const path of [
+  'tests/patrol_field_first_fixture.sql',
+  'migrations/20261231022000_guard_workflow_flags_and_conflict_reviews.sql',
+  'migrations/20261231023000_patrol_field_first_save_and_flag.sql',
+  'migrations/20261231034000_patrol_hit_submit_replay_idempotency.sql',
+  'tests/patrol_field_first.sql',
+]) {
+  const loader = path.startsWith('tests/') ? 'read' : 'migrationBody'
+  if (!(await read('supabase/' + path)).trim() || !evidenceRehearsal.includes(`${loader}('${path}')`)) {
+    failures.push(`Missing mandatory field-first PostgreSQL rehearsal input: ${path}`)
+  }
 }
 for (const path of ['tests/scheduler/test-account.spec.ts', 'src/trainingAccount.test.ts', 'src/pages/UserAdminPage.testAccount.test.tsx']) {
   if (!(await read(path)).trim()) failures.push('Missing Test Account regression: ' + path)

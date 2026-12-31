@@ -230,6 +230,66 @@ describe('Cloudflare Worker boundary', () => {
   })
 
   it.each([
+    ['valid', 200], ['absent', 201], ['failed HEAD', 502], ['HEAD network loss', 502],
+    ['wrong size', 502], ['wrong type', 502], ['failed prefix', 502], ['truncated prefix', 502],
+    ['wrong range', 502], ['bad signature', 400], ['wrong receipt', 502],
+  ] as const)('reconciles checkpoint evidence on replay without destructive fallback: %s', async (scenario, expected) => {
+    const evidenceId = crypto.randomUUID()
+    const target = { bucket: 'patrol-evidence', objectKey: 'guard/hit/original.jpg', evidenceId, replay: true, status: 'pending_upload' }
+    const mock = withClearMaintenanceStatus(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/rpc/service_begin_patrol_evidence_upload')) return Response.json(target)
+      if (url.includes('/rpc/service_has_required_action_checkpoint')) return Response.json(false)
+      if (url.includes('/rpc/service_complete_patrol_evidence_upload')) {
+        return Response.json({ evidenceId: scenario === 'wrong receipt' ? crypto.randomUUID() : evidenceId, status: 'stored' })
+      }
+      if (url.includes('/storage/v1/object/upload/sign/')) return Response.json({ token: 'create-only-token' })
+      if (url.includes('/storage/v1/object/')) {
+        if (init?.method === 'HEAD') {
+          if (scenario === 'HEAD network loss') throw new TypeError('network')
+          if (scenario === 'absent') return new Response(null, { status: 404 })
+          if (scenario === 'failed HEAD') return new Response(null, { status: 500 })
+          return new Response(null, { headers: {
+            'content-type': scenario === 'wrong type' ? 'image/png' : 'image/jpeg',
+            'content-length': scenario === 'wrong size' ? '2' : '4',
+          } })
+        }
+        if (scenario === 'failed prefix') return new Response(null, { status: 503 })
+        if (scenario === 'truncated prefix') return new Response(new Uint8Array([255]))
+        if (scenario === 'bad signature') return new Response(new Uint8Array(4))
+        return new Response(new Uint8Array([255,216,255,1]), {
+          status: 206, headers: { 'content-range': scenario === 'wrong range' ? 'bytes 0-3/8' : 'bytes 0-3/4' },
+        })
+      }
+      return Response.json({ ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000002',
+        username: 'fixture', display_name: 'Test Guard', role: 'guard', has_mfa: false, permissions: ['patrol.evidence.upload'] })
+    })
+    vi.stubGlobal('fetch', mock)
+    try {
+      const url = 'https://app.sygshift.example/api/v1/patrol/hits/' + crypto.randomUUID() + '/evidence/upload-url'
+      const response = await worker.fetch(new Request(url, {
+        method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), filename: 'original.jpg', mediaKind: 'photo', mimeType: 'image/jpeg', byteSize: 4 }),
+      }), environment(new Response('asset'), configuredEnvironment))
+      expect(response.status).toBe(expected)
+      const calls = mock.mock.calls
+      expect(calls.some(([input, init]) => init?.method === 'DELETE' || String(input).includes('service_fail_patrol_evidence_upload'))).toBe(false)
+      const sign = calls.filter(([input]) => String(input).includes('/object/upload/sign/'))
+      expect(sign).toHaveLength(scenario === 'absent' ? 1 : 0)
+      expect(calls.filter(([input]) => String(input).includes('/rpc/service_complete_patrol_evidence_upload')))
+        .toHaveLength(scenario === 'valid' || scenario === 'wrong receipt' ? 1 : 0)
+      if (scenario === 'absent') {
+        expect(new Headers(sign[0][1]?.headers).has('x-upsert')).toBe(false)
+        expect(JSON.parse(String(sign[0][1]?.body))).toEqual({ upsert: false })
+        expect(await response.json()).toMatchObject({ evidenceId, replay: true, signedUploadToken: 'create-only-token' })
+      }
+      if (scenario === 'valid') expect(await response.json()).toMatchObject({ evidenceId, status: 'stored' })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each([
     ['support_ticket_opened', 'New ticket', 'Requester: Robin & Co'],
     ['support_ticket_received', 'Ticket received', 'Requester: Robin & Co'],
     ['support_ticket_queue_alert', 'New ticket in your queue', 'Requester: Robin & Co'],

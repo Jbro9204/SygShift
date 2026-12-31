@@ -4142,7 +4142,11 @@ async function readPrivateStoragePrefix(
       range: 'bytes=0-63',
     },
   })
-  if (!response.ok || !response.body) throw new Error('The stored evidence prefix could not be read.')
+  const end = Math.min(64, byteSize) - 1
+  if (!response.body || (response.status !== 200 && (response.status !== 206
+    || response.headers.get('content-range') !== `bytes 0-${end}/${byteSize}`))) {
+    throw new ApiError('patrol_evidence_unverifiable', 502, 'The stored evidence prefix could not be verified.')
+  }
   const reader = response.body.getReader()
   const prefix = new Uint8Array(Math.min(64, byteSize))
   try {
@@ -4215,11 +4219,26 @@ async function handlePatrolEvidenceUploadAuthorization(
     },
     session.config.serviceRoleKey,
   )
+  if (operation.bucket !== 'patrol-evidence' || !validUuid(operation.evidenceId)
+    || !operation.objectKey || operation.objectKey.includes('..')) {
+    throw new ApiError('invalid_patrol_storage_target', 502, 'The evidence storage target could not be confirmed.')
+  }
   if (operation.status === 'stored') {
     return json({ evidenceId: operation.evidenceId, status: 'stored', requestId }, 200)
   }
+  if (operation.status !== 'pending_upload' || typeof operation.replay !== 'boolean') {
+    throw new ApiError('patrol_evidence_unverifiable', 502, 'The evidence authorization could not be verified.')
+  }
+  const serviceConfig = { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url }
+  if (operation.replay) {
+    // The original upload may have finished before its response was lost.
+    // Only a definite absence can authorize another create-only transfer.
+    const receipt = await verifyPatrolEvidence(serviceConfig, operation, session.context.employee_id,
+      requestId, { byteSize, mimeType })
+    if (receipt) return receipt
+  }
   const signed = await createPrivateSignedUpload(
-    { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
+    serviceConfig,
     operation.bucket,
     operation.objectKey,
   )
@@ -4254,49 +4273,58 @@ async function handlePatrolEvidenceUploadCompletion(
     { target_actor_id: session.context.employee_id, target_evidence_id: evidenceId },
     session.config.serviceRoleKey,
   )
-  if (bucket !== authorizedTarget.bucket || objectKey !== authorizedTarget.objectKey || bucket !== 'patrol-evidence' || objectKey.includes('..')) {
+  if (evidenceId !== authorizedTarget.evidenceId || bucket !== authorizedTarget.bucket || objectKey !== authorizedTarget.objectKey || bucket !== 'patrol-evidence' || objectKey.includes('..')) {
     throw new ApiError('invalid_patrol_storage_target', 422, 'The evidence storage target does not match this protected upload.')
   }
-  const stored = await fetch(privateStorageObjectUrl(session.config, bucket, objectKey), {
+  const receipt = await verifyPatrolEvidence(serviceConfig, authorizedTarget, session.context.employee_id, requestId)
+  if (!receipt) throw new ApiError('patrol_evidence_not_stored', 409, 'The upload has not finished. Wait for it to complete and try again.')
+  return receipt
+}
+
+async function verifyPatrolEvidence(
+  serviceConfig: { serviceRoleKey: string, url: string },
+  { bucket, objectKey, evidenceId }: PatrolEvidenceUploadOperation,
+  actorId: string,
+  requestId: string,
+  expected?: { byteSize: number, mimeType: string },
+): Promise<Response | null> {
+  const stored = await fetch(privateStorageObjectUrl(serviceConfig, bucket, objectKey), {
     headers: {
-      apikey: session.config.serviceRoleKey,
-      authorization: `Bearer ${session.config.serviceRoleKey}`,
+      apikey: serviceConfig.serviceRoleKey,
+      authorization: `Bearer ${serviceConfig.serviceRoleKey}`,
     },
     method: 'HEAD',
-  })
-  if (stored.status === 404) throw new ApiError('patrol_evidence_not_stored', 409, 'The upload has not finished. Wait for it to complete and try again.')
-  if (!stored.ok) throw new ApiError('patrol_evidence_unverifiable', 502, 'Storage is unavailable. Retry verification.')
-  const byteSize = Number(stored.headers.get('content-length'))
+    redirect: 'error',
+  }).catch(() => null)
+  if (stored?.status === 404) return null
+  if (stored?.status !== 200) throw new ApiError('patrol_evidence_unverifiable', 502, 'Storage is unavailable. Retry verification.')
+  const length = stored.headers.get('content-length') ?? ''
+  const byteSize = Number(length)
   const mimeType = normalizedMimeType(stored.headers.get('content-type') ?? '')
-  if (!Number.isSafeInteger(byteSize) || byteSize < 1 || !mimeType) throw new ApiError('patrol_evidence_unverifiable', 502, 'The stored evidence could not be verified.')
-  const prefix = await readPrivateStoragePrefix(serviceConfig, bucket, objectKey, byteSize)
+  if (!/^\d+$/.test(length) || byteSize < 1 || byteSize > 524_288_000 || !mimeType
+    || (expected && (byteSize !== expected.byteSize || mimeType !== expected.mimeType))) {
+    throw new ApiError('patrol_evidence_unverifiable', 502, 'The stored evidence could not be verified. Keep the original file and contact Dispatch if this continues.')
+  }
+  const prefix = await readPrivateStoragePrefix(serviceConfig, bucket, objectKey, byteSize).catch(() => null)
+  if (!prefix) throw new ApiError('patrol_evidence_unverifiable', 502, 'Evidence verification was interrupted. Retry verification.')
   if (!patrolEvidenceSignatureMatches(prefix, mimeType)) {
-    await deletePrivateStorageObject(serviceConfig, bucket, objectKey).catch(() => undefined)
-    await callRpc(
-      serviceConfig,
-      'service_fail_patrol_evidence_upload',
-      {
-        target_actor_id: session.context.employee_id,
-        target_evidence_id: evidenceId,
-        target_failure_code: 'invalid_media_signature',
-        target_request_id: requestId,
-      },
-      session.config.serviceRoleKey,
-    ).catch(() => undefined)
-    throw new ApiError('invalid_patrol_media_signature', 400, 'The uploaded file content does not match its approved photo or video type.')
+    throw new ApiError('invalid_patrol_media_signature', 400, 'The uploaded file content does not match its approved photo or video type. Keep the original and contact Dispatch.')
   }
   const result = await callRpc<Record<string, unknown>>(
     serviceConfig,
     'service_complete_patrol_evidence_upload',
     {
-      target_actor_id: session.context.employee_id,
+      target_actor_id: actorId,
       target_evidence_id: evidenceId,
       target_observed_byte_size: byteSize,
       target_observed_mime_type: mimeType,
       target_request_id: requestId,
     },
-    session.config.serviceRoleKey,
+    serviceConfig.serviceRoleKey,
   )
+  if (result?.status !== 'stored' || result.evidenceId !== evidenceId) {
+    throw new ApiError('patrol_evidence_unverifiable', 502, 'The evidence receipt did not match. Retry verification.')
+  }
   return json({ ...result, requestId })
 }
 

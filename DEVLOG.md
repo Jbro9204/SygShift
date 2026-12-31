@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/31/2026 - Field First and Night patrol updates
+
+Recover a checkpoint after reconnect, prevent duplicate submissions and separate documented observations from service credit. [Checks and release notes](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_NIGHT_FIELD.md).
+
 ## 12/30/2026 - Evening field verification
 
 [Patrol, scheduler, account and timecard safeguards](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_EVENING_FIELD.md). Keep unverified evidence separate from service credit, retain draft intent on retry and inspect conflicts without overriding approved leave.

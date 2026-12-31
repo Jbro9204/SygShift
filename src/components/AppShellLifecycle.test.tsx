@@ -1621,11 +1621,36 @@ describe('AppShell shared-session lifecycle', () => {
       await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
       expect(await screen.findByText(/workspace stays open while SygShift reconnects/)).toBeVisible()
       expect(screen.getByText('Open checkpoint')).toBeVisible()
+      await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
+      expect(screen.getByText('Open checkpoint')).toBeVisible()
       shared.testAccessDenied = true
       await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
       expect(await screen.findByRole('heading', { name: 'Secure access is temporarily unavailable' })).toBeVisible()
       expect(screen.queryByText('Open checkpoint')).toBeNull()
     } finally {
+      online.mockRestore()
+    }
+  })
+
+  it('cannot continually renew the offline checkpoint grace period with retries', async () => {
+    prepareNativeSession()
+    shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
+    renderShell('/patrol')
+    await screen.findByText('Open checkpoint')
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+    try {
+      shared.sessionContextError = new TypeError('Failed to fetch')
+      for (const elapsed of [0, 51_000, 60_001]) {
+        now.mockReturnValue(start + elapsed)
+        await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
+        if (elapsed < 60_000) expect(screen.getByText('Open checkpoint')).toBeVisible()
+      }
+      expect(screen.queryByText('Open checkpoint')).toBeNull()
+      expect(await screen.findByRole('heading', { name: 'Secure access is temporarily unavailable' })).toBeVisible()
+    } finally {
+      now.mockRestore()
       online.mockRestore()
     }
   })

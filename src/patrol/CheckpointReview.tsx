@@ -13,6 +13,13 @@ const labels = {
   missing_media: 'Required evidence missing',
   pending_upload: 'Upload pending',
   video_length: 'Supporting video only — length unavailable',
+  checkpoint_not_open_yet: 'Submitted before opening',
+  checkpoint_early_observation: 'Original visit time missing or early',
+  checkpoint_future_observation: 'Visit time ahead of server',
+  checkpoint_spacing: 'Minimum spacing not met',
+  checkpoint_sequence: 'Visit out of sequence',
+  patrol_schedule_reconciliation: 'Schedule connection needs review',
+  required_media_missing: 'No verified proof at submission',
 }
 const rows = z.array(z.object({
   assignmentId: z.string().uuid(),

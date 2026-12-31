@@ -2,7 +2,7 @@ import type { PatrolAssignment, PatrolMakeupObligation, PatrolObligation, Patrol
 import type { TimekeepingDashboard } from '../data/timekeeping'
 
 export function openPatrol(assignment: PatrolAssignment) {
-  return assignment.status === 'active' && assignment.continuityStatus !== 'review_required'
+  return assignment.status === 'active'
 }
 
 export function outstanding(obligation: PatrolObligation) {

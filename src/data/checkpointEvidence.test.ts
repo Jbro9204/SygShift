@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { uploadPatrolEvidence } from './patrol'
 
 const start = vi.hoisted(() => vi.fn())
+const previous = vi.hoisted(() => vi.fn().mockResolvedValue([]))
+const resume = vi.hoisted(() => vi.fn())
 vi.mock('tus-js-client', () => ({
   Upload: class {
     file: File
@@ -11,8 +13,9 @@ vi.mock('tus-js-client', () => ({
       this.file = file
       this.settings = settings
     }
-    findPreviousUploads() { return Promise.resolve([]) }
-    start() { start(); this.settings.onProgress(this.file.size, this.file.size); this.settings.onSuccess() }
+    findPreviousUploads() { return previous() }
+    resumeFromPreviousUpload(item: unknown) { resume(item) }
+    start() { start(this.settings); this.settings.onProgress(this.file.size, this.file.size); this.settings.onSuccess() }
   },
 }))
 vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({
@@ -58,12 +61,30 @@ describe('Tamarac / ZW checkpoint evidence transport', () => {
   })
 
   it('resumes only after the server confirms pending bytes', async () => {
+    const original = {
+      size: photo.size, uploadUrl: 'https://storage.invalid/upload/original',
+      metadata: { bucketName: 'patrol-evidence', objectName: 'guard/hit/object.jpg', contentType: photo.type, filename: photo.name },
+    }
+    previous.mockResolvedValueOnce([
+      { ...original, uploadUrl: 'https://other.invalid/upload/wrong' },
+      { ...original, metadata: { ...original.metadata, objectName: 'different' } },
+      { ...original, uploadUrl: 'https://storage.invalid/unrelated' },
+      original,
+    ])
     const fetcher = vi.fn().mockResolvedValueOnce(authorization(true))
       .mockResolvedValueOnce(Response.json({ error: 'patrol_evidence_not_stored' }, { status: 409 }))
       .mockResolvedValueOnce(receipt())
     vi.stubGlobal('fetch', fetcher)
     await run()
     expect(start).toHaveBeenCalledTimes(1)
+    expect(resume).toHaveBeenCalledExactlyOnceWith(original)
+    const settings = start.mock.calls[0][0]
+    expect(settings.headers).toEqual({ 'x-signature': 'fixture' })
+    const head = (status: number) => settings.onAfterResponse({ getMethod: () => 'HEAD' }, { getStatus: () => status })
+    expect(() => head(500)).toThrow(/could not be verified/)
+    expect(() => head(403)).toThrow(/could not be verified/)
+    expect(() => head(404)).not.toThrow()
+    expect(() => head(200)).not.toThrow()
     expect(progress).toHaveBeenLastCalledWith(100)
   })
 

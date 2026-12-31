@@ -681,6 +681,7 @@ export function AppShell() {
     let testWindow: { sessionId: string; stop: () => void } | null = null
     let sessionGeneration = 0
     let verifiedPatrolScope: string | null = null
+    let checkpointGraceUntil: number | null = null
     let sessionLoadInFlight: {
       generation: number
       promise: Promise<void>
@@ -725,6 +726,7 @@ export function AppShell() {
 
     function invalidateSessionLoads() {
       verifiedPatrolScope = null
+      checkpointGraceUntil = null
       testWindow?.stop()
       testWindow = null
       verifiedNativeSession = null
@@ -1087,6 +1089,7 @@ export function AppShell() {
         bindViewDateSelectionOwner(context.employeeId)
         setSessionContext(context)
         verifiedPatrolScope = !requiresSecurityCheckpoint(context, window.location.pathname, null) ? currentScope : null
+        checkpointGraceUntil = null
         setAuthMessage(null)
         setAuthRecoveryRequired(false)
       } catch (error) {
@@ -1126,19 +1129,24 @@ export function AppShell() {
         // Central timeouts, rollout/version mismatches, and registry failures
         // close the workspace without destroying a still-valid Auth session.
         // Only a positive centralized revocation may take the destructive path.
-        // Preserve an open checkpoint through one offline retry only for
-        // the same verified session. Online denials and policy errors close it.
+        // Only the open checkpoint gets a brief grace period. Retries cannot
+        // renew it, extend token lifetime or keep the rest of Patrol open.
+        const now = Date.now()
+        const deadline = checkpointGraceUntil ?? now + 60_000
         const keepCheckpoint = navigator.onLine === false && currentScope !== null
+          && now < deadline && (data.session.expires_at == null || now < data.session.expires_at * 1000)
           && currentScope === verifiedPatrolScope && !isSessionContextAccessDenied(error)
           && (isTransientSessionContextError(error) || error instanceof TypeError)
           && /^\/patrol(?:\/|$)/.test(window.location.pathname)
           && document.querySelector('.patrol-hit-dialog[open]') !== null
-        verifiedPatrolScope = null
         if (keepCheckpoint) {
+          checkpointGraceUntil = deadline
           scheduleSessionContextRecovery(wasShared)
           setAuthMessage('Connection interrupted. The workspace stays open while SygShift reconnects.')
           return
         }
+        verifiedPatrolScope = null
+        checkpointGraceUntil = null
         clearSessionScopedQueryCaches(queryClient)
         setSessionContext(null)
         scheduleSessionContextRecovery(wasShared)

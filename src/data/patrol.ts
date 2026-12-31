@@ -501,6 +501,15 @@ export async function uploadPatrolEvidence(hitId: string, file: File, onProgress
       chunkSize: 6 * 1024 * 1024, endpoint: target.resumableEndpoint, headers: { 'x-signature': target.signedUploadToken },
       metadata: { bucketName: target.bucket, cacheControl: '3600', contentType: file.type, filename: file.name, objectName: target.objectKey },
       fingerprint: async () => `patrol:${hitId}:${target.evidenceId}:${idempotencyKey}`,
+      // tus normally starts another upload after a failed offset check.
+      // Don't replace a resumable transfer on an ambiguous or denied HEAD.
+      onAfterResponse: (request, response) => {
+        if (request.getMethod() !== 'HEAD') return
+        const status = response.getStatus()
+        if (status !== 404 && status !== 410 && (status < 200 || status >= 300)) {
+          throw new Error('The existing transfer could not be verified.')
+        }
+      },
       onError: () => reject(new Error('Evidence transfer was interrupted. Retry to check the existing upload.')),
       onProgress: (uploaded, total) => {
         const prepared = mediaKind === 'video' ? 15 : 0
@@ -508,7 +517,23 @@ export async function uploadPatrolEvidence(hitId: string, file: File, onProgress
       },
       onSuccess: () => resolve(), removeFingerprintOnSuccess: true, retryDelays: [0, 3000, 5000, 10000, 20000], uploadDataDuringCreation: true,
     })
-    void upload.findPreviousUploads().then((previous) => { if (previous[0]) upload.resumeFromPreviousUpload(previous[0]); upload.start() }).catch(reject)
+    void upload.findPreviousUploads().then((previous) => {
+      // A browser resume record isn't authority to send a signature or bytes
+      // to another destination. Only reuse this operation's own transfer.
+      const endpoint = new URL(target.resumableEndpoint)
+      const prior = target.replay && previous.find(item => {
+        if (item.size !== file.size || !item.uploadUrl || item.parallelUploadUrls?.length
+          || item.metadata?.bucketName !== target.bucket || item.metadata.objectName !== target.objectKey
+          || item.metadata.contentType !== file.type || item.metadata.filename !== file.name) return false
+        try {
+          const url = new URL(item.uploadUrl)
+          return url.origin === endpoint.origin && !url.username && !url.password
+            && url.pathname.startsWith(endpoint.pathname.replace(/\/sign$/, '') + '/')
+        } catch { return false }
+      })
+      if (prior) upload.resumeFromPreviousUpload(prior)
+      upload.start()
+    }).catch(reject)
   })
 
   await verify(false)
