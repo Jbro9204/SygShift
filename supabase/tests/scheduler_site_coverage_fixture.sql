@@ -49,8 +49,8 @@ create table private.time_off_request_early_returns(request_id uuid,original_win
 create table public.employee_availability(id uuid default gen_random_uuid(),employee_id uuid,approval_status text,
   starts_on date,ends_on date,availability_status text default 'unavailable',
   day_of_week int,start_time time,end_time time,created_at timestamptz default now());
-create type public.credential_kind as enum ('armed_guard');
-create table public.employee_credentials(employee_id uuid,kind public.credential_kind,status text,valid_from date,expires_on date);
+create type public.credential_kind as enum ('armed_guard','guard_license');
+create table public.employee_credentials(employee_id uuid,kind public.credential_kind,status text,valid_from date,expires_on date,credential_number text);
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
 $$;
@@ -61,7 +61,9 @@ create function public.has_mfa() returns boolean language sql stable as $$
   select current_setting('request.jwt.claims',true)::jsonb->>'aal'='aal2'
 $$;
 create function public.has_effective_permission(text) returns boolean language sql stable as $$
-  select e.role='admin' from public.employees e where e.id=private.current_employee_id()
+  select e.role='admin' and not ($1 in ('directory.view','licensing.view')
+    and coalesce(current_setting('fixture.roster_only',true),'')='yes')
+  from public.employees e where e.id=private.current_employee_id()
 $$;
 create function public.has_any_effective_permission(text[]) returns boolean language sql stable as $$
   select bool_or(public.has_effective_permission(p)) from unnest($1) p

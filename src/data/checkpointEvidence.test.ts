@@ -128,8 +128,12 @@ describe('Tamarac / ZW checkpoint evidence transport', () => {
     header.setUint32(version ? 44 : 32, 9100)
     const fetcher = vi.fn().mockResolvedValueOnce(authorization(false)).mockResolvedValueOnce(receipt())
     vi.stubGlobal('fetch', fetcher)
-    await run(new File([header.buffer], 'test.mp4', { type: 'video/mp4' }))
+    const ftyp = new Uint8Array([0,0,0,12,102,116,121,112,109,112,52,50])
+    await run(new File([ftyp, header.buffer], 'test.mp4', { type: 'video/mp4' }))
     expect(JSON.parse(String(fetcher.mock.calls[0][1].body)).durationSeconds).toBe(10)
+    header.setUint32(version ? 44 : 32, 3600001)
+    await expect(run(new File([ftyp, header.buffer], 'long.mp4', { type: 'video/mp4' }))).rejects.toThrow(/60 minutes/)
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
   it('rejects an unreadable recording or a renamed file before authorization', async () => {
@@ -138,6 +142,18 @@ describe('Tamarac / ZW checkpoint evidence transport', () => {
     await expect(run(new File(['invalid'], 'test.mp4', { type: 'video/mp4' }))).rejects.toThrow(/duration could not/)
     await expect(run(new File(['bad'], 'test.jpg', { type: 'text/html' }))).rejects.toThrow(/JPEG/)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('preserves an unreadable-length phone recording as supplemental, including replay', async () => {
+    videoMetadata(NaN)
+    const file = new File([new Uint8Array([0,0,0,12,102,116,121,112,109,112,52,50])], 'mobile.mp4', { type: 'video/mp4' })
+    const fetcher = vi.fn().mockResolvedValueOnce(authorization(false)).mockResolvedValueOnce(receipt()).mockResolvedValueOnce(receipt())
+    vi.stubGlobal('fetch', fetcher)
+    await expect(run(file)).resolves.toBe('supplemental')
+    await expect(run(file)).resolves.toBe('supplemental')
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).durationSeconds).toBeNull()
+    expect(uploadKey(fetcher.mock.calls[0][1])).toBe(uploadKey(fetcher.mock.calls[2][1]))
+    expect(start).toHaveBeenCalledOnce()
   })
 
   it('reuses a stored receipt without uploading bytes again', async () => {
@@ -155,6 +171,17 @@ describe('Tamarac / ZW checkpoint evidence transport', () => {
     await expect(run()).rejects.toThrow()
     expect(start).not.toHaveBeenCalled()
     expect(progress).not.toHaveBeenCalledWith(100)
+  })
+
+  it('retains the declared duration on reconnect after a decoder becomes available', async () => {
+    videoMetadata(NaN)
+    const file = new File([new Uint8Array([0,0,0,12,102,116,121,112,109,112,52,50])], 'phone.mp4', { type: 'video/mp4' })
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce(receipt())
+    vi.stubGlobal('fetch', fetcher)
+    await expect(run(file)).rejects.toThrow()
+    videoMetadata(12)
+    await expect(run(file)).resolves.toBe('supplemental')
+    expect(fetcher.mock.calls[1][1].body).toBe(fetcher.mock.calls[0][1].body)
   })
 
   it('rejects empty, unsupported or oversize files before transfer', async () => {

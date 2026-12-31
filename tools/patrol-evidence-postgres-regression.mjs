@@ -43,6 +43,13 @@ const windowProposal = read('migrations/20261229160000_patrol_required_window.sq
 assert.match(windowProposal, /^begin;[\s\S]*\bcommit;\s*$/iu)
 assert.match(facts, /^begin;[\s\S]*\bcommit;\s*$/iu)
 assert.match(migration, /^begin;[\s\S]*\bcommit;\s*$/iu)
+function migrationBody(path) {
+  const source = read(path)
+  assert.match(source, /^begin;[\s\S]*\bcommit;\s*$/iu)
+  const body = source.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, '')
+  assert.doesNotMatch(body, /^\s*(?:begin|commit|rollback)\s*;/imu)
+  return body
+}
 const rehearsal = [
   'begin;', 'set local plpgsql.check_asserts=on;',
   read('tests/patrol_evidence_fixture.sql'),
@@ -66,6 +73,7 @@ const rehearsal = [
   between('create or replace function public.get_patrol_workspace()', '-- Match the exact site', posts),
   read('tests/patrol_required_window_before.sql'),
   windowProposal.replace(/^begin;/iu, '').replace(/\bcommit;\s*$/iu, ''),
+  migrationBody('migrations/20261231012853_patrol_supplemental_video.sql'),
   read('tests/patrol_evidence_recovery.sql'), read('tests/patrol_checkpoint_facts.sql'),
   read('tests/patrol_required_window.sql'),
   read('tests/tamara_time_zone_rehearsal.sql'), 'rollback;',
@@ -80,6 +88,11 @@ try {
   startIsolatedPostgres({ data, directory, port, run, utc:true })
   started = true
   assert.equal(sql(rehearsal), '')
+  assert.equal(sql(['begin;', 'set local plpgsql.check_asserts=on;',
+    read('tests/checkpoint_review_fixture.sql'),
+    migrationBody('migrations/20261231013141_checkpoint_review.sql'),
+    read('tests/checkpoint_review.sql'), 'rollback;'].join('\n')), '')
+  assert.equal(sql("select to_regprocedure('public.patrol_checkpoint_review_v1(uuid[],boolean)') is null"), 't')
   assert.equal(sql("select to_regclass('public.patrol_hit_evidence') is null and to_regprocedure('public.get_patrol_workspace()') is null"), 't')
   console.log('Patrol evidence: valid photos, existing video, size limits, replay, rejection, ownership, stored receipts, duty checks, required window proposal and temporary TAMARA zone proposal passed; rolled back; no production connections.')
 } catch (error) {

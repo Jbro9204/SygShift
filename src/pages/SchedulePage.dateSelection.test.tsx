@@ -343,6 +343,41 @@ describe('Schedule date retention', () => {
     expect(mocks.getSchedulerWeek).not.toHaveBeenCalled()
   })
 
+  it.each(['published&revision=31', 'published&revision=30', 'draft&revision=31'])(
+    'opens only the exact conflicting week, shift and revision, read-only for a viewer: %s', async selection => {
+      mocks.sessionPermissions = ['schedule.view', 'scheduler.view']
+      const shift = '44444444-4444-4444-8444-444444444444'
+      mocks.getSchedulerWeek.mockImplementation(async (week: string) => ({
+        id: '22222222-2222-4222-8222-222222222222', week_starts_on: week, revision: 31, status: 'published',
+        published_at: '2026-12-19T12:00:00Z', shifts: [{
+          id: shift, starts_at: '2027-01-01T06:00:00Z', ends_at: '2027-01-01T14:00:00Z',
+          time_zone: 'America/Denver', headcount_required: 1, is_open: false, is_overtime: false,
+          requires_armed: false, payrollCategory: 'regular', notes: null, event: null,
+          assignments: [{ id: '33333333-3333-4333-8333-333333333333',
+            employee: { id: mocks.sessionEmployeeId, first_name: 'Sample', last_name: 'One' } }],
+          post: { name: 'Gate', site: { id: '66666666-6666-4666-8666-666666666666', code: 'QA', name: 'Fixture Site' } },
+        }],
+      }))
+      render(<QueryClientProvider client={createQueryClient()}>
+        <MemoryRouter initialEntries={['/scheduler?week=2026-12-27&conflict=' + shift + '&state=' + selection]}>
+          <LocationProbe />
+          <SchedulePage mode="scheduler" />
+        </MemoryRouter>
+      </QueryClientProvider>)
+      const region = within(await screen.findByRole('region', { name: 'Conflicting assignment' }))
+      if (selection === 'published&revision=31') {
+        expect(await region.findByText(/Fixture Site.*Gate.*published revision 31/)).toBeVisible()
+        expect(region.getByText(/12\/31\/2026.*01\/01\/2027.*MST/)).toBeVisible()
+      } else {
+        expect(await region.findByRole('alert')).toHaveTextContent('no longer available')
+      }
+      expect(region.queryByRole('button', { name: 'Review assignment' })).toBeNull()
+      expect(mocks.getSchedulerWeek).toHaveBeenCalledWith('2026-12-27')
+      fireEvent.click(screen.getByRole('button', { name: 'Next week' }))
+      await waitFor(() => expect(screen.getByTestId('location')).not.toHaveTextContent('conflict='))
+    },
+  )
+
   it('keeps Schedule and Scheduler week selections independent across route remounts', async () => {
     mocks.sessionPermissions = ['schedule.view', 'scheduler.view']
     const queryClient = createQueryClient()

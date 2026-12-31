@@ -12,6 +12,7 @@ import { formatUsDateKey } from './timeRules'
 interface Props {
   assignments: Assignment[]
   groups: TimeMaintenanceEvent[][]
+  voidedEvents?: TimeMaintenanceEvent[]
   day: string
   managerId: string
   employeeName: string
@@ -48,6 +49,9 @@ function ScheduledCard(props: Props & { shift: Assignment; staleFocus: boolean }
   const { shift, groups, day, zone, managerId, focus, busy } = props
   const [editing, setEditing] = useState<{ snapshot: ShiftRepair; zone: string; original: TimeMaintenanceEvent[] } | null>(null)
   const group = groups.filter(events => timecardShiftId(events[0]) === shift.shiftId).flat()
+  // Evidence only: never mix voids into the current ledger or repair preview.
+  const voids = props.voidedEvents?.filter(event => event.voided && event.operationalDate === day
+    && event.employeeId === shift.employeeId && timecardShiftId(event) === shift.shiftId) ?? []
   const mismatched = groups.some(events => events.some(p =>
     (p.shiftId === shift.shiftId || timecardShiftId(p) === shift.shiftId)
     && (p.shiftId !== timecardShiftId(p) || p.operationalDate !== day)))
@@ -75,13 +79,13 @@ function ScheduledCard(props: Props & { shift: Assignment; staleFocus: boolean }
   })
   const current = check.data
   const disabled = issue || (check.isError ? 'Could not verify this assignment. Review the schedule and reload the timecard.'
-    : !current ? 'Checking the assignment, punches and payroll locks…' : repairBlocker(shift, day, group, current))
+    : !current ? 'Checking the assignment, punches and payroll locks…' : repairBlocker(shift, day, group, current, voids))
   const label = pair ? 'Add missing shift' : missing[0] === 'clock_in' ? 'Add missing clock-in' : 'Add missing clock-out'
   return <article>
     <div className="timecard-timeline__title">
       <strong>{shift.location} · #{shift.shiftId.slice(0, 8)}</strong>
       <span className={'payroll-status payroll-status--' + (minutes === null ? 'hold' : 'ready')}>
-        {pair ? 'No punches' : minutes === null ? 'Review sequence' : duration(minutes) + ' worked'}
+        {pair ? (voids.length ? 'No effective punches' : 'No punches') : minutes === null ? 'Review sequence' : duration(minutes) + ' worked'}
       </span>
     </div>
     <span>Scheduled · {assignmentWindow(shift)}</span>
@@ -92,6 +96,13 @@ function ScheduledCard(props: Props & { shift: Assignment; staleFocus: boolean }
           if (current && !disabled && zone) setEditing({ snapshot: current, zone, original: group })
         }}>{label}</button> : null}
     </div>
+    {voids.length > 0 && <details>
+      <summary>Voided punches · {voids.length} excluded from worked time</summary>
+      <p>Verify the original and check for a replacement before restoring. Do not add the same time twice.</p>
+      <div className="timecard-timeline__actions">
+        {voids.map(event => <PunchButton key={event.id} event={event} busy={busy} onCorrect={props.onCorrect} />)}
+      </div>
+    </details>}
     {missing.length ? (pair || disabled ? <small>{pair ? 'Missing clock-in and clock-out. ' : ''}{disabled}</small> : null)
       : mismatched || minutes === null ? <small>Review the assignment and original punch sequence before correcting time.</small> : null}
     {editing ? <AssignmentRepairDialog shift={shift} group={editing.original} groups={groups}

@@ -3,6 +3,7 @@ import { fetchWithIdentityVerification } from '../lib/identityVerificationCoordi
 import { getSupabaseClient } from '../lib/supabase'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
 import { employeeLegalDisplayName } from '../lib/employeeName'
+import type { SessionContext } from './auth'
 import { securityKeySchema, type SecurityKeySummary } from './securityKeys'
 
 const appRoleSchema = z.enum(['guard', 'dispatcher', 'scheduler', 'recruiting_licensing', 'supervisor', 'admin'])
@@ -472,6 +473,12 @@ async function parseApiResponse(response: Response): Promise<unknown> {
     throw new Error(message)
   }
   return payload
+}
+
+export function onboardingViewer(session?: Pick<SessionContext, 'employeeId' | 'hasMfa' | 'permissions'> | null) {
+  return session?.hasMfa && session.permissions.some(permission =>
+    ['admin.users.view', 'admin.users.basic', 'admin.users.manage'].includes(permission))
+    ? session.employeeId : null
 }
 
 export async function getAdminUserDirectory(includeTrainingScope = false): Promise<AdminUserDirectory> {

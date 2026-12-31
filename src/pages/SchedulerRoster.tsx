@@ -5,6 +5,7 @@ import { Search, ShieldCheck } from 'lucide-react'
 import { compareScheduleBuilderEmployeesByFirstName, scheduleEmployeeName, type ScheduleBuilderEmployee } from '../data/schedule'
 import { useSaveClearance, type RosterData, type RosterEmployee, type RosterQuery } from '../data/schedulerRoster'
 import { hourLabel } from '../lib/schedulerCheck'
+import { formatPersonalShiftRange } from '../lib/shiftDisplay'
 import './SchedulerRoster.css'
 
 const badge = { default: 'Site default', approved: 'Approved', preferred: 'Preferred', restricted: 'Blocked' }
@@ -37,17 +38,30 @@ function hourSummary(row: RosterEmployee, weekKey: string) {
 
 function siteDetails(row: RosterEmployee) {
   return [
+    row.guardLicenseNumber === null ? 'No BFN on file' : row.guardLicenseNumber && 'BFN ' + row.guardLicenseNumber,
     row.status !== 'default' && badge[row.status],
     row.trained && 'Site trained',
     row.expiresOn && (row.expired ? 'Expired ' : 'Through ') + usDate(row.expiresOn),
     row.hasWorkedHere && 'Previously scheduled here',
-    !row.fieldStaff && row.status === 'default' && 'Non-field role',
+    !row.fieldStaff && 'Non-field role',
   ].filter(Boolean).join(' · ')
 }
 
 function eligible(row: RosterEmployee) {
-  const approved = !row.expired && (row.status === 'approved' || row.status === 'preferred')
-  return (row.fieldStaff || approved) && row.qualified && !row.blockers.length
+  return row.qualified && !row.blockers.length
+}
+
+function ConflictLinks({ row, name }: { row: RosterEmployee; name: string }) {
+  return row.overlaps?.map(item => {
+    const query = new URLSearchParams({
+      week: item.week, conflict: item.shiftId, revision: String(item.revision), state: item.status,
+    })
+    return <div key={item.shiftId}>
+      <strong>{name} · {item.location}</strong>
+      <p>{formatPersonalShiftRange(item.startsAt, item.endsAt, item.timeZone, item.timeZone)} · {item.status} revision {item.revision}</p>
+      <a href={'/scheduler?' + query} target="_blank" rel="noopener noreferrer">Review conflicting shift in Scheduler (new tab)</a>
+    </div>
+  })
 }
 
 function orderedRows(roster: RosterQuery, employees: ScheduleBuilderEmployee[], selectedId?: string) {
@@ -130,6 +144,9 @@ export function RosterStatus({ roster, selectedId, employees, leaveTarget, savin
     ? (employees ?? []).filter(employee => employee.id !== review.viewerId &&
         hasLeaveConflict(roster.byId.get(employee.id)?.blockers ?? []))
     : []
+  const conflicts = !roster.isFetching && roster.hasShift && roster.data
+    ? (employees ?? []).filter(person => roster.byId.get(person.id)?.overlaps?.length)
+    : []
   return (
     <div className="roster-picker">
       <RosterFeedback roster={roster} />
@@ -141,7 +158,7 @@ export function RosterStatus({ roster, selectedId, employees, leaveTarget, savin
       ) : null}
       {blocked.length > 0 && (
         <div className="roster-line">
-          <span className="scheduler-muted">Approved time off · {blocked.length} blocked</span>
+          <span className="scheduler-muted">Approved time off · {blocked.map(person => scheduleEmployeeName(person)).join(', ')}</span>
           {blocked.map(employee => {
             if (!roster.showAll && employee.id !== selectedId && blocked.length > 1) return null
             const target = leaveTarget?.(employee)
@@ -150,6 +167,12 @@ export function RosterStatus({ roster, selectedId, employees, leaveTarget, savin
           {!roster.showAll && blocked.length > 1 && <span className="scheduler-muted">Choose Show all to manage time off.</span>}
         </div>
       )}
+      {conflicts.length > 0 && <details>
+        <summary>Overlapping assignments · {conflicts.map(person => scheduleEmployeeName(person)).join(', ')}</summary>
+        <p>Review the other shift before moving or replacing coverage. Recheck this roster after any change.</p>
+        {conflicts.map(person => <ConflictLinks key={person.id} name={scheduleEmployeeName(person)} row={roster.byId.get(person.id)!} />)}
+        <button type="button" className={smallButton} disabled={saving} onClick={() => void roster.refetch()}>Recheck roster</button>
+      </details>}
       {row ? (
         <div aria-live="polite">
           <strong>{hourSummary(row, roster.weekKey)}</strong>
@@ -277,7 +300,7 @@ function GuardList({ roster, employees, onAssign, disabled, view, onViewChange, 
   const active = roster.hasShift ? filters : filters.filter(filter => filter !== 'Available')
   const needle = search.trim().toLowerCase()
   const rows = orderedRows(roster, employees).filter(({ row, employee }) => {
-    const text = [scheduleEmployeeName(employee), employee.first_name, employee.employee_number, employee.role].join(' ')
+    const text = [scheduleEmployeeName(employee), employee.first_name, employee.last_name, employee.employee_number, employee.role, row.guardLicenseNumber].join(' ')
     return text.toLowerCase().includes(needle) && active.every((filter) => matches(filter, row, employee))
   })
   return (
@@ -286,7 +309,7 @@ function GuardList({ roster, employees, onAssign, disabled, view, onViewChange, 
         <label className="scheduler-employee-search scheduler-employee-search--inline">
           <Search aria-hidden="true" size={17} />
           <input aria-label="Search eligible guards" onChange={(event) => onViewChange({ ...view, search: event.target.value, limit: 5 })}
-            placeholder="Name, number or role" type="search" value={search} />
+            placeholder="Name, number, BFN or role" type="search" value={search} />
         </label>
         <div className="segmented-control" role="group" aria-label="Roster filters">
           {rosterFilters.map((filter) => {
@@ -321,6 +344,7 @@ function GuardList({ roster, employees, onAssign, disabled, view, onViewChange, 
                     row.qualified && 'Qualified', roster.hasShift && row.available && 'Available', siteDetails(row)].filter(Boolean).join(' · ')}
                 </p>
                 {blocked ? <p className="roster-blocked">{row.blockers.join(' · ')}</p> : null}
+                {!roster.isFetching && <ConflictLinks row={row} name={name} />}
                 {opening && hasLeaveConflict(row.blockers) && <ManageTimeOff
                   target={{ employee, shift: opening, windows: [shiftWindow(opening)] }} disabled={disabled || roster.isFetching} />}
                 {row.warnings.length ? <p className="roster-warning">{row.warnings.join(' · ')}</p> : null}

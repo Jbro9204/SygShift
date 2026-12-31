@@ -338,11 +338,13 @@ function sessionHasAnyPermission(session: SessionContext | null | undefined, per
   return permissions.some((permission) => session?.permissions.includes(permission))
 }
 
-function builderEmployeeMatchesSearch(employee: ScheduleBuilderEmployee, query: string): boolean {
+function builderEmployeeMatchesSearch(employee: ScheduleBuilderEmployee, query: string, roster: RosterQuery): boolean {
   const term = query.trim().toLocaleLowerCase()
   if (!term) return true
   const searchable = [
     builderEmployeeName(employee),
+    employee.first_name, employee.last_name, employee.employee_number,
+    roster.byId.get(employee.id)?.guardLicenseNumber,
     employee.role.replaceAll('_', ' '),
     employee.employment_type,
     employee.has_armed_guard_credential ? 'armed credential armed guard' : 'unarmed no armed credential',
@@ -354,8 +356,9 @@ function filterBuilderEmployees(
   employees: ScheduleBuilderEmployee[],
   query: string,
   selectedEmployeeId: string | null | undefined,
+  roster: RosterQuery,
 ): ScheduleBuilderEmployee[] {
-  const matches = employees.filter((employee) => builderEmployeeMatchesSearch(employee, query))
+  const matches = employees.filter((employee) => builderEmployeeMatchesSearch(employee, query, roster))
   const selected = selectedBuilderEmployee(employees, selectedEmployeeId)
   if (!selected || matches.some((employee) => employee.id === selected.id)) return matches
   return [selected, ...matches]
@@ -1682,10 +1685,7 @@ function SchedulerShiftModal({
   const [dispatchOverlapAcknowledged, setDispatchOverlapAcknowledged] = useState(false)
   const [credentialConfirmedKnown, setCredentialConfirmedKnown] = useState(false)
   const [credentialConfirmedResponsibility, setCredentialConfirmedResponsibility] = useState(false)
-  const visibleManualEmployees = useMemo(
-    () => filterBuilderEmployees(employees, manualEmployeeSearch, manualEmployeeId),
-    [employees, manualEmployeeId, manualEmployeeSearch],
-  )
+  const visibleManualEmployees = filterBuilderEmployees(employees, manualEmployeeSearch, manualEmployeeId, roster)
   const manualConflict = findAvailabilityConflict(
     availabilityRecords,
     manualEmployeeId,
@@ -1884,7 +1884,7 @@ function SchedulerShiftModal({
               <Search aria-hidden="true" size={17} />
               <input
                 onChange={(event) => setManualEmployeeSearch(event.target.value)}
-                placeholder="Search name, role, employment, or armed status"
+                placeholder="Search name, number, BFN, role or armed status"
                 type="search"
                 value={manualEmployeeSearch}
               />
@@ -1913,7 +1913,7 @@ function SchedulerShiftModal({
           <RosterStatus roster={roster} selectedId={manualEmployeeId} employees={visibleManualEmployees} saving={isSaving}
             leaveTarget={employee => ({ employee, shift, windows: [shiftWindow(shift)] })} />
           {visibleManualEmployees.length === 0 ? (
-            <p className="scheduler-select-empty">No active guards match that search.</p>
+            <p className="scheduler-select-empty">No active employees match that search.</p>
           ) : null}
           {manualConflict ? (
             <div className="availability-override-card availability-override-card--compact">
@@ -2879,10 +2879,6 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
   const openShiftTimeBasisDescription = useEmployeeLocalTime && openShiftEmployee
     ? `Enter the date and times exactly as ${builderEmployeeName(openShiftEmployee)} should see them. SygShift saves the matching UTC instant while the work location remains unchanged.`
     : 'Open and multi-person coverage uses Site Time. Employee or browser time zones do not change the saved meaning of these fields.'
-  const visibleOpenShiftEmployees = useMemo(
-    () => filterBuilderEmployees(builderOptionsQuery.data?.employees ?? [], openShiftEmployeeSearch, openShiftForm.employeeId),
-    [builderOptionsQuery.data?.employees, openShiftEmployeeSearch, openShiftForm.employeeId],
-  )
   const openRoster = useSchedulerRoster({
     ownerId: rosterScope, weekKey, enabled: builderOpen && canEditScheduler && !missingCoverage,
     siteId: openShiftForm.mode === 'post' ? selectedPost?.site.id ?? null : selectedEventSite?.id ?? null,
@@ -2891,6 +2887,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     useEmployeeTimeZone: openShiftHeadcount === 1, requiresArmed: openShiftAssignmentRequiresArmed, training: openShiftForm.workType === 'training',
     dates: openShiftDateKeys, startTime: openShiftForm.startTime, endTime: openShiftForm.endTime, dispatchMode: openShiftForm.dispatchMode,
   })
+  const visibleOpenShiftEmployees = filterBuilderEmployees(builderOptionsQuery.data?.employees ?? [], openShiftEmployeeSearch, openShiftForm.employeeId, openRoster)
   const selectedCandidate = openRoster.byId.get(openShiftForm.employeeId)
   const openShiftCredentialOverrideRequired = needsArmedCredentialOverride(openShiftAssignmentRequiresArmed, openShiftEmployee, selectedCandidate)
   // Only clear a proposed assignment after a successful check for this exact
@@ -3659,6 +3656,12 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
     if (!selectedPlannerShiftId) return null
     return scheduleQuery.data?.shifts.find((shift) => shift.id === selectedPlannerShiftId) ?? null
   }, [scheduleQuery.data?.shifts, selectedPlannerShiftId])
+  const requestedConflict = canUseScheduler && selectionReady && searchParams.get('conflict')
+  const conflictShift = requestedConflict && scheduleQuery.isSuccess && !scheduleQuery.isFetching
+    && scheduleQuery.data?.week_starts_on === requestedWeekKey
+    && scheduleQuery.data?.status === searchParams.get('state')
+    && String(scheduleQuery.data?.revision) === searchParams.get('revision')
+    ? scheduleQuery.data?.shifts.find(shift => shift.id === requestedConflict) : null
   const selectedSchedulerDay = useMemo(() => {
     if (!selectedSchedulerDayKey) return null
     return schedulerDayBuckets.find((bucket) => bucket.dayKey === selectedSchedulerDayKey) ?? null
@@ -3796,6 +3799,11 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
       })
       const nextParams = new URLSearchParams(searchParams)
       nextParams.set('week', nextWeekKey)
+      if (nextParams.has('conflict')) {
+        nextParams.delete('conflict')
+        nextParams.delete('revision')
+        nextParams.delete('state')
+      }
       if (isSchedulerHome) nextParams.delete('range')
       else nextParams.set('range', employeeScheduleRange)
       setSearchParams(nextParams, { replace: true })
@@ -3998,6 +4006,14 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
         ) : null}
       </section>
 
+      {requestedConflict && <section className="roster-picker" aria-label="Conflicting assignment">
+        {scheduleQuery.isFetching ? <p role="status">Checking this schedule revision…</p> : conflictShift ? <>
+          <strong>{shiftSiteLabel(conflictShift)} / {shiftPostLabel(conflictShift)} · {scheduleQuery.data?.status} revision {scheduleQuery.data?.revision}</strong>
+          <span>{formatPersonalShiftRange(conflictShift.starts_at, conflictShift.ends_at, conflictShift.time_zone, conflictShift.time_zone)}</span>
+          {canEditScheduler && !isHistoricalSchedulerWeek && <button className="secondary-button" type="button"
+            onClick={() => { setScheduleView('site'); setRosterChoice(null); setSelectedPlannerShiftId(conflictShift.id) }}>Review assignment</button>}
+        </> : <p role="alert">This shift or revision is no longer available. Recheck the roster before changing coverage.</p>}
+      </section>}
       <StaffingAdvisories status={staffingNotices} />
       {canUseScheduler ? (
         <div className="scheduler-display-tools" role="group" aria-label="Scheduler display">
@@ -4600,7 +4616,7 @@ export function SchedulePage({ mode = 'master' }: { mode?: 'master' | 'scheduler
                   <RosterOptions roster={openRoster} employees={visibleOpenShiftEmployees} selectedId={openShiftForm.employeeId} label={builderEmployeeOptionLabel} />
                 </select>
                 {visibleOpenShiftEmployees.length === 0 ? (
-                  <small>No active guards match that search.</small>
+                  <small>No active employees match that search.</small>
                 ) : null}
               </label>
               {openShiftForm.selectionNotice && (

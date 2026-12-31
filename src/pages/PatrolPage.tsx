@@ -9,6 +9,7 @@ import {
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { hasAnyEffectivePermission, patrolActivityReportPermissions } from '../app/accessPolicy'
 import { getSessionContext } from '../data/auth'
+import { CheckpointReview } from '../patrol/CheckpointReview'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
@@ -146,6 +147,8 @@ type HitTarget = {
   extraDraft?: PatrolHit
 }
 
+const missingVideoProof = 'Add a photo or a video with a readable length to complete this checkpoint.'
+
 function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft, onClose }: HitTarget & {
   serverTimestamp?: string
   onClose: () => void
@@ -164,7 +167,13 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     // A restored draft with no visible time keeps its server-owned original.
     if (observedAt === undefined) setObservedAt(new Date(Date.now()).toISOString())
   }
-  const verified = existingDraft?.evidence.filter((file) => file.status === 'stored') ?? []
+  const supplemental = useRef(new WeakSet<File>())
+  const stored = existingDraft?.evidence.filter((file) => file.status === 'stored') ?? []
+  const verified = stored.filter(file => file.kind !== 'video' || file.durationSeconds !== null)
+  // Replacing a failed selection must not discard receipts for earlier files
+  // already stored on this draft or turn an unreadable clip into proof.
+  const [proofStored, setProofStored] = useState(verified.length > 0)
+  const [supportStored, setSupportStored] = useState(stored.length > verified.length)
   const [outcome, setOutcome] = useState<Outcome | ''>(existingDraft?.outcome ?? '')
   const [note, setNote] = useState(existingDraft?.note ?? '')
   const [extraReason, setExtraReason] = useState(existingDraft?.extraReason ?? '')
@@ -173,7 +182,9 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
   const [switchTo, setSwitchTo] = useState('')
   const [validation, setValidation] = useState('')
   const selectedObligation = obligation ?? assignment.obligations.find((item) => item.stopId === stopId) ?? null
-  const needsEvidence = selectedObligation?.requireEvidence && !files.length && !verified.length
+  const needsEvidence = selectedObligation?.requireEvidence && !files.length && !proofStored
+  const supportingOnly = selectedObligation?.requireEvidence && supportStored && !proofStored
+    && files.every(file => supplemental.current.has(file))
   const gps = useCheckpointLocation(assignment, obligation, selectedObligation)
   const location = gps.reading.position
   const isExtra = obligation === null
@@ -185,6 +196,9 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
   const uncertainSubmit = useRef(false)
   const [draftHitId, setDraftHitId] = useState<string | null>(existingDraft?.id ?? null)
   const [pendingFile, setPendingFile] = useState('')
+  // A retry by button, Enter or reconnect must retain the user's original
+  // intent, even if a complete note and usable proof are now available.
+  const retryAsDraft = useRef(false)
   const resume = useRef<'waiting-for-network' | 'reconnected' | null>(null)
   const revision = useRef(0)
   const form = useRef<HTMLFormElement>(null)
@@ -298,11 +312,19 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       })
       if (draftHitId && draftId !== draftHitId) throw new Error('The checkpoint did not match. Contact Dispatch.')
       setDraftHitId(draftId)
+      let hasProof = proofStored
       for (const [index, file] of files.entries()) {
         if (action === 'skip' || progress[index] === 100) continue
         requireOpenVisit()
         try {
-          await uploadPatrolEvidence(draftId, file, (value) => setProgress((current) => ({ ...current, [index]: value })))
+          const result = await uploadPatrolEvidence(draftId, file, (value) => setProgress((current) => ({ ...current, [index]: value })))
+          if (result === 'supplemental') {
+            supplemental.current.add(file)
+            setSupportStored(true)
+          } else {
+            hasProof = true
+            setProofStored(true)
+          }
         } catch (error) {
           setPendingFile(file.name)
           if (revision.current === version && error instanceof Error && /network|offline|failed to fetch|transfer was interrupted/i.test(error.message)) {
@@ -313,6 +335,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       }
       requireOpenVisit()
       setPendingFile('')
+      if (selectedObligation?.requireEvidence && !hasProof) return 'draft'
       if (action === 'draft' || draftReason || freshBlock) return 'draft'
       uncertainSubmit.current = true
       try {
@@ -328,6 +351,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       }
     },
     onSuccess: async (result) => {
+      retryAsDraft.current = false
       await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
       if (result === 'draft') {
         setDraftSaved(true)
@@ -366,14 +390,16 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     }
     setValidation('')
     resume.current = null
+    retryAsDraft.current = action === 'draft' || Boolean(draftReason)
     writing.current = true
     setPendingFile('')
-    mutation.mutate({ action, choice: outcome, version: revision.current })
+    mutation.mutate({ action: retryAsDraft.current ? 'draft' : action, choice: outcome, version: revision.current })
   }
 
   const switchStop = (next: string) => {
     if (requestId.current || draftHitId || writing.current) return
     abandonRetry()
+    retryAsDraft.current = false
     gps.reset()
     observation.current = null
     setObservedAt(undefined)
@@ -391,6 +417,8 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
 
   const allowedPhotos = selectedObligation?.allowPhotos ?? true
   const allowedVideos = selectedObligation?.allowVideos ?? true
+  const retryingDraft = mutation.isError && mutation.variables?.action === 'draft'
+  const draftOnly = Boolean(draftReason || supportingOnly)
   const accept = [allowedPhotos ? 'image/jpeg,image/png,image/webp' : '', allowedVideos ? 'video/mp4,video/webm,video/quicktime' : ''].filter(Boolean).join(',')
 
   return <ModalDialog busy={mutation.isPending} busyLabel="Saving patrol record and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
@@ -399,7 +427,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       abandonRetry()
       setValidation('')
       setDraftSaved(false)
-    }} onSubmit={(event) => { event.preventDefault(); submit('submit') }}>
+    }} onSubmit={(event) => { event.preventDefault(); submit(retryAsDraft.current || draftOnly ? 'draft' : 'submit') }}>
       {checkpoint && <section className="patrol-form--wide" role="status">
         <strong>{checkpoint.stop.requirementLabel} · {statusLabel(checkpoint.stop.status)} · Site time ({assignment.timeZone})</strong>
         <div>Opens {checkpointTime(checkpoint.stop.dueStartAt, assignment.timeZone)} · Due {checkpointTime(checkpoint.stop.dueEndAt, assignment.timeZone)}</div>
@@ -407,6 +435,9 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         {repeat && <p>This is a separate visit. The earlier draft and its evidence stay on the original record.</p>}
         {draftReason && <p className="inline-alert"><strong>Draft only.</strong> {draftReason} This does not complete the hit. Refresh My Patrol and repeat the visit at or after opening, or contact Dispatch to report an exception.</p>}
       </section>}
+      {supportStored &&
+          <p className="patrol-form--wide" role="status">Video saved as supporting evidence. Its length could not be read, so it does not satisfy a required attachment.</p>}
+      {supportingOnly && <p className="inline-alert patrol-form--wide"><strong>Draft only.</strong> {missingVideoProof} Attach it here. Reopen the draft in My Patrol if you leave this screen.</p>}
       {draftSaved && <strong className="patrol-form--wide" role="status">Draft saved. No completion credit recorded.</strong>}
       {existingDraft ? <div className="patrol-form--wide" role="status">Draft restored. {verified.length} verified attachments. Keep the original file for any pending uploads.</div> : null}
       {!checkpoint && observedAt && <div className="patrol-form--wide" role="status">
@@ -461,22 +492,22 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
           }
           setValidation('')
           setFiles(selected)
-        }} required={!draftReason && selectedObligation?.requireEvidence && !files.length && !verified.length} type="file" />
+        }} required={!draftReason && needsEvidence} type="file" />
       </label> : <div className="patrol-verification-card patrol-verification-card--neutral"><Shield aria-hidden="true" size={20} /><div><strong>Evidence disabled for this stop</strong><span>The patrol note and outcome are still required.</span></div></div>}
 
       {selectedObligation?.evidenceInstructions && <p className="patrol-form--wide">Evidence instructions: {selectedObligation.evidenceInstructions}</p>}
       {needsEvidence && !draftReason && <small className="patrol-form--wide">No file yet? Save a draft and reopen it in My Patrol while the assignment is active. Only a submitted hit counts.</small>}
       {validation && <p className="inline-alert patrol-form--wide" role="alert">{validation}</p>}
-      {files.length ? <div className="patrol-upload-list">{files.map((file, index) => <div key={index}><span>{file.type.startsWith('video/') ? <Video aria-hidden="true" size={17} /> : <Camera aria-hidden="true" size={17} />}{file.name}</span><strong>{progress[index] === 100 ? 'Verified' : progress[index] >= 95 ? 'Verifying' : progress[index] ? `${progress[index]}%` : `${(file.size / 1_048_576).toFixed(1)} MB`}</strong></div>)}</div> : null}
+      {files.length ? <div className="patrol-upload-list">{files.map((file, index) => <div key={index}><span>{file.type.startsWith('video/') ? <Video aria-hidden="true" size={17} /> : <Camera aria-hidden="true" size={17} />}{file.name}</span><strong>{supplemental.current.has(file) ? 'Supporting only' : progress[index] === 100 ? 'Verified' : progress[index] >= 95 ? 'Verifying' : progress[index] ? `${progress[index]}%` : `${(file.size / 1_048_576).toFixed(1)} MB`}</strong></div>)}</div> : null}
       {mutation.isError ? <div className="inline-alert" role="alert">
         {pendingFile ? `Draft saved. ${pendingFile} pending. Checkpoint not submitted. ` : uncertainSubmit.current ? 'Completion not confirmed. ' : 'Draft changes not confirmed. '}
         {/failed to fetch|network|offline/i.test(mutation.error.message) ? 'Connection interrupted. Keep this screen open and retry when connected.' : mutation.error.message}
-        {pendingFile && (draftReason ? ' Keep the original and retry the upload or contact Dispatch.' : selectedObligation?.requireEvidence ? ' Evidence is required. Retry or contact Dispatch.' : ' Keep the original for Dispatch if you finish without it.')}
+        {pendingFile && (retryingDraft || draftOnly ? ' Keep the original and retry the upload or contact Dispatch.' : selectedObligation?.requireEvidence ? ' Evidence is required. Retry or contact Dispatch.' : ' Keep the original for Dispatch if you finish without it.')}
       </div> : null}
       <div className="modal-actions">
-        <button className="primary-action" disabled={mutation.isPending || !!switchTo || !stopId || draftSaved} type="submit"><ClipboardCheck aria-hidden="true" size={18} />{pendingFile ? 'Retry upload' : mutation.isError ? 'Check and retry' : draftReason ? 'Save checkpoint draft' : 'Submit patrol hit'}</button>
-        {needsEvidence && !draftReason && !uncertainSubmit.current && <button className="secondary-button" disabled={mutation.isPending || !!switchTo || !stopId || draftSaved} type="button" onClick={() => submit('draft')}>Save checkpoint draft</button>}
-        {pendingFile && !draftReason && !selectedObligation?.requireEvidence ? <button className="secondary-button" disabled={mutation.isPending} type="button" onClick={() => { if (form.current?.reportValidity()) submit('skip') }}>Complete without pending files</button> : null}
+        <button className="primary-action" disabled={mutation.isPending || !!switchTo || !stopId || draftSaved} type="submit"><ClipboardCheck aria-hidden="true" size={18} />{retryingDraft ? 'Retry saving draft' : pendingFile ? 'Retry upload' : mutation.isError ? 'Check and retry' : draftOnly ? 'Save checkpoint draft' : 'Submit patrol hit'}</button>
+        {!draftOnly && !retryingDraft && !uncertainSubmit.current && <button className="secondary-button" disabled={mutation.isPending || !!switchTo || !stopId || draftSaved} type="button" onClick={() => submit('draft')}>Save checkpoint draft</button>}
+        {pendingFile && !retryingDraft && !draftOnly && !selectedObligation?.requireEvidence ? <button className="secondary-button" disabled={mutation.isPending} type="button" onClick={() => { if (form.current?.reportValidity()) submit('skip') }}>Complete without pending files</button> : null}
         <button className="secondary-button" disabled={mutation.isPending} onClick={close} type="button">{draftSaved ? 'Close' : 'Cancel'}</button>
       </div>
     </form>
@@ -1026,6 +1057,9 @@ export function PatrolPage() {
     </section> : null}
 
     {tab === 'operations' && workspace.actor.canViewOperations ? <>
+      {workspace.actor.canManageExceptions && session.data?.employeeId === workspace.actor.employeeId &&
+        !session.data.trainingWindow && <CheckpointReview key={workspace.actor.employeeId}
+          viewer={workspace.actor.employeeId} assignments={visibleItems as PatrolAssignment[]} />}
       {(workspace.continuityIssues?.length || workspace.continuityIssuesTruncated) ? <section className="operations-panel" aria-label="Patrol connections needing review">
         <div className="patrol-section-heading"><div><h2>Patrol connections needing review</h2><p>Unchanged schedule revisions keep their verified patrol connection. Review changed assignments below; existing reports and completed patrol work remain preserved.</p></div></div>
         {workspace.continuityIssues?.map((issue) => {

@@ -512,7 +512,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
   })
-  async function open(required: boolean, files: File[]) {
+  async function open(required: boolean, files: File[], intent: 'submit' | 'draft' = 'submit') {
     const user = userEvent.setup()
     const fixture = workspace(false)
     const active = fixture.assignments[0]
@@ -527,7 +527,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     await user.selectOptions(screen.getByLabelText('Outcome'), 'secure')
     fireEvent.change(screen.getByRole('textbox'), { target: { value: note } })
     await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, files)
-    await user.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await user.click(screen.getByRole('button', { name: intent === 'draft' ? 'Save checkpoint draft' : 'Submit patrol hit' }))
     return { user, active, view }
   }
 
@@ -934,6 +934,76 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(screen.getByText('Add required evidence')).toBeVisible()
     expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
   })
+  it('keeps an unknown-length video as supplemental evidence without completing a required checkpoint', async () => {
+    const video = new File(['fixture'], 'walkthrough.mp4', { type: 'video/mp4' })
+    dataMocks.uploadPatrolEvidence.mockImplementationOnce(async (_id, _file, progress) => {
+      progress(100)
+      return 'supplemental'
+    })
+    const { active } = await open(true, [video])
+    expect(await screen.findByText('Draft saved. No completion credit recorded.')).toBeVisible()
+    expect(screen.getByText(/Video saved as supporting evidence.*length could not be read.*does not satisfy a required attachment/)).toBeVisible()
+    expect(screen.getByText(/Add a photo or a video with a readable length/)).toBeVisible()
+    expect(screen.getByText('Supporting only')).toBeVisible()
+    expect(screen.getByText(/Reopen the draft in My Patrol/)).not.toHaveTextContent('repeat the visit')
+    expect(screen.getByRole('button', { name: 'Save checkpoint draft' })).toBeDisabled()
+    expect(document.querySelector('button[type="submit"]:enabled')).toBeNull()
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledExactlyOnceWith(hitId, video, expect.any(Function))
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    expect(dataMocks.savePatrolHit.mock.calls[0][0]).toMatchObject({ submit: false, obligationId: active.obligations[0].id })
+  })
+
+  it('accepts a verified photo beside a supplemental video for the same required checkpoint', async () => {
+    dataMocks.uploadPatrolEvidence.mockResolvedValueOnce('supplemental').mockResolvedValueOnce(undefined)
+    const { active } = await open(true, [new File(['fixture'], 'walkthrough.mp4', { type: 'video/mp4' }), photo('proof')])
+    await waitFor(() => expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(2))
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
+    expect(dataMocks.savePatrolHit.mock.calls[1][0]).toMatchObject({ submit: true, hitId, obligationId: active.obligations[0].id })
+  })
+
+  it.each(['manual', 'online'])('retains explicit draft intent after a %s retry with all fields complete', async retry => {
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)
+    const { user } = await open(false, [photo('capture')], 'draft')
+    const button = await screen.findByRole('button', { name: 'Retry saving draft' })
+    expect(screen.queryByRole('button', { name: 'Complete without pending files' })).toBeNull()
+    if (retry === 'manual') await user.click(button)
+    else fireEvent(window, new Event('online'))
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => [input.hitId, input.submit]))
+      .toEqual([[null, false], [hitId, false]])
+    expect(screen.getByRole('dialog')).toBeVisible()
+  })
+
+  it.each(['required', 'makeup', 'extra'] as const)('accepts a later photo on the same %s draft after supplemental-only video', async kind => {
+    const { fixture, active, stop } = windowFixture(opening)
+    stop.requireEvidence = true
+    if (kind === 'makeup') active.makeupObligations.push({
+      ...stop, id: crypto.randomUUID(), makeupAssignmentId: crypto.randomUUID(), assignmentId: active.id,
+      originalServiceDate: '09/06/2026', originalEmployeeName: 'Fixture Guard', reason: 'Follow up', status: 'assigned',
+    })
+    dataMocks.uploadPatrolEvidence.mockResolvedValueOnce('supplemental').mockResolvedValueOnce(undefined)
+    renderOperations('/patrol/my-patrol', fixture)
+    const label = kind === 'extra' ? 'Record extra hit' : kind === 'makeup' ? 'Complete makeup' : 'Complete hit'
+    fireEvent.click(await screen.findByRole('button', { name: label }))
+    enterObservation()
+    if (kind === 'extra') fireEvent.change(screen.getByLabelText(/Reason for extra hit/), { target: { value: 'Requested by Dispatch' } })
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!
+    fireEvent.change(input, { target: { files: [new File(['fixture'], 'clip.mov', { type: 'video/quicktime' })] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await screen.findByText('Draft saved. No completion credit recorded.')
+    expect(screen.getByText(/Add a photo or a video with a readable length/)).toBeVisible()
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    fireEvent.change(input, { target: { files: [photo('receipt')] } })
+    expect(screen.queryByText(/Add a photo or a video with a readable length/)).toBeNull()
+    expect(screen.getByText(/Video saved as supporting evidence/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => [input.hitId, input.submit, input.classification]))
+      .toEqual([[null, false, kind], [hitId, false, kind], [hitId, true, kind]])
+  })
+
   it('keeps one draft, time and first receipt on reconnect with same-name photos', async () => {
     dataMocks.uploadPatrolEvidence.mockImplementationOnce(async (_id, _file, progress) => progress(100))
       .mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)

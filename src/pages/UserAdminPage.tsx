@@ -690,6 +690,7 @@ export function ManageUserModal({
           <div>
             <span>{employee.isTraining ? 'Test account' : 'Employee'}</span>
             <strong>{employee.displayName}</strong>
+            <small>{employee.jobTitle || 'No job title on file'}</small>
           </div>
           <div>
             <span>Employee ID</span>
@@ -1120,7 +1121,7 @@ export function UserAdminPage() {
   const queryClient = useQueryClient()
   const [search, setSearch] = useRecoveredSearch('UserAdminPage')
   const [role, setRole] = useState('all')
-  const [status, setStatus] = useState<'all' | EmployeeStatus>('active')
+  const [status, setStatus] = useState<'current' | 'all' | EmployeeStatus>('current')
   const [account, setAccount] = useState<'all' | 'not_created' | 'active' | 'disabled'>('all')
   const [activity, setActivity] = useState<AccountActivityFilter>('all')
   const [presence, setPresence] = useState<PresenceFilter>('all')
@@ -1265,6 +1266,7 @@ export function UserAdminPage() {
         user.personalEmail,
         user.companyEmail,
         user.mobilePhone,
+        ...user.credentials.filter(item => item.kind === 'guard_license').map(item => item.credentialNumber),
       ].filter(Boolean).join(' ').toLowerCase()
       const accessUser = accessUsersById.get(user.id)
       const selectedRoleDefinition = role.startsWith('role:')
@@ -1277,7 +1279,7 @@ export function UserAdminPage() {
           || accessUser?.assignedRoleIds.includes(selectedRoleDefinition.id)
         ))
       return roleMatches
-        && (status === 'all' || user.status === status)
+        && (status === 'all' || user.status === status || (status === 'current' && ['active', 'onboarding'].includes(user.status)))
         && (account === 'all' || user.accountStatus === account)
         && (presence === 'all' || presenceByEmployeeId.get(user.id)?.status === presence)
         && (activity === 'all'
@@ -1378,10 +1380,15 @@ export function UserAdminPage() {
               <label className="search-field search-field--wide">
                 <Search aria-hidden="true" size={20} />
                 <span className="visually-hidden">Search users</span>
-                <input onChange={(event) => setSearch(event.target.value)} placeholder="Search name, username, email, or phone" type="search" value={search} />
+                <input onChange={(event) => setSearch(event.target.value)} placeholder="Search name, username, ID, BFN, email, or phone" type="search" value={search} />
               </label>
               <label className="select-field"><span>Role</span><select onChange={(event) => setRole(event.target.value)} value={role}><option value="all">All roles</option>{roleFilterOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
-              <label className="select-field"><span>Employment</span><select onChange={(event) => setStatus(event.target.value as typeof status)} value={status}><option value="active">Active</option><option value="leave">On leave</option><option value="inactive">Inactive</option><option value="separated">Separated</option><option value="all">All statuses</option></select></label>
+              <label className="select-field"><span>Employment</span><select onChange={(event) => setStatus(event.target.value as typeof status)} value={status}>
+                <option value="current">Active + onboarding</option>
+                <option value="active">Active</option><option value="onboarding">Onboarding</option>
+                <option value="leave">On leave</option><option value="inactive">Inactive</option>
+                <option value="separated">Separated</option><option value="all">All statuses</option>
+              </select></label>
               <label className="select-field"><span>Login</span><select onChange={(event) => setAccount(event.target.value as typeof account)} value={account}><option value="all">All logins</option><option value="not_created">No login</option><option value="active">Active login</option><option value="disabled">Disabled</option></select></label>
               <label className="select-field"><span>Sign-in history</span><select onChange={(event) => setActivity(event.target.value as AccountActivityFilter)} value={activity}><option value="all">All sign-in history</option><option value="pending_setup">Pending setup</option><option value="activated">Activated</option><option value="signed_in">Has signed in</option><option value="never_signed_in">Never signed in</option></select></label>
               <label className="select-field"><span>Presence</span><select disabled={!presenceQuery.data} onChange={(event) => setPresence(event.target.value as PresenceFilter)} value={presence}><option value="all">{presenceQuery.isError ? 'Presence unavailable' : 'All presence'}</option><option value="active">Active now</option><option value="away">Away</option><option value="offline">Offline</option><option value="never_active">Never active</option></select></label>
@@ -1424,6 +1431,8 @@ export function UserAdminPage() {
                       {user.isTraining ? <small>Test account</small> : null}
                       <span>{user.employeeNumber ?? 'ID pending'} · @{user.username}</span>
                       {user.jobTitle ? <small>{user.jobTitle}</small> : null}
+                      {user.status === 'onboarding' && <small>{user.credentials.some(item => item.kind === 'guard_license' && item.credentialNumber?.trim())
+                        ? 'BFN on file' : 'No BFN on file'}</small>}
                       <small>{user.companyEmail || user.personalEmail || user.mobilePhone || 'No contact on file'}</small>
                     </div>
                     <div role="cell" className="user-admin-role-employment" data-label="Access & Employment">

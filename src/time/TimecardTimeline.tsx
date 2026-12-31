@@ -17,7 +17,7 @@ export function PunchButton({ event, busy, onCorrect }: {
   event: TimeMaintenanceEvent; busy: boolean; onCorrect: (event: TimeMaintenanceEvent) => void
 }) {
   return <button disabled={busy} type="button" className="secondary-button secondary-button--small" onClick={() => onCorrect(event)}>
-    {stamp(event)}{event.latestAction === 'automatic_clock_out' ? ' · Automatic' : ''}
+    {event.voided && 'Review restore · '}{stamp(event)}{event.latestAction === 'automatic_clock_out' ? ' · Automatic' : ''}
   </button>
 }
 

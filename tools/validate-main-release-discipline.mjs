@@ -165,6 +165,18 @@ if (packageJson.scripts?.['test:e2e:time-clock'] !== 'node tools/run-time-clock-
 for (const command of ['pnpm test', 'pnpm test:patrol-schedule-native', 'node tools/timecard-write-postgres-regression.mjs', 'node tools/training-account-postgres-regression.mjs', 'node tools/announcement-sla-postgres-regression.mjs', 'node tools/availability-self-postgres-regression.mjs']) {
   if (!packageJson.scripts.check.split(' && ').includes(command)) failures.push('Missing workforce acceptance gate: ' + command)
 }
+if (!packageJson.scripts.check.split(' && ').includes('node tools/patrol-evidence-postgres-regression.mjs')
+    || !packageJson.scripts['test:patrol-schedule-native'].split(' && ').includes('node tools/scheduler-site-coverage-postgres-regression.mjs')) {
+  failures.push('Patrol evidence, checkpoint scope and scheduler conflict regressions must run on every release.')
+}
+for (const path of [
+  'src/data/checkpointEvidence.test.ts', 'src/patrol/CheckpointReview.test.tsx', 'src/pages/PatrolPage.test.tsx',
+  'src/pages/SchedulerRoster.test.tsx', 'src/pages/SchedulePage.dateSelection.test.tsx', 'src/pages/TimePage.assignments.test.tsx',
+  'src/components/DirectoryOnboardingMatches.test.tsx', 'src/components/ModalDialog.scroll.test.tsx',
+  'supabase/tests/checkpoint_review.sql', 'supabase/tests/patrol_evidence_recovery.sql', 'supabase/tests/scheduler_site_coverage_regression.sql',
+]) {
+  if (!(await read(path)).trim()) failures.push('Missing mandatory field regression: ' + path)
+}
 for (const path of ['tests/scheduler/test-account.spec.ts', 'src/trainingAccount.test.ts', 'src/pages/UserAdminPage.testAccount.test.tsx']) {
   if (!(await read(path)).trim()) failures.push('Missing Test Account regression: ' + path)
 }

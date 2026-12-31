@@ -6,6 +6,8 @@ import { addDays, format } from 'date-fns'
 import { BadgeCheck, CalendarCheck2, DatabaseZap, MessageSquareText, Pencil, Search, ShieldAlert, Trash2, UsersRound } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { DataStatePanel } from '../components/DataStatePanel'
+import { DirectoryOnboardingMatches } from '../components/DirectoryOnboardingMatches'
+import { onboardingViewer } from '../data/adminUsers'
 import { ModalDialog } from '../components/ModalDialog'
 import {
   AvailabilityConflict,
@@ -108,6 +110,8 @@ function weeklyAvailability(records: AvailabilityRecord[], employeeId: string) {
 }
 
 function EmployeeIdentity({ employee }: { employee: DirectoryEntry }) {
+  const licenses = employee.credentials.filter(item => item.kind === 'guard_license')
+    .map(item => item.credential_number?.trim()).filter(Boolean)
   return (
     <div className="employee-identity">
       <span className={`employee-role-rail employee-role-rail--${employee.role}`} aria-hidden="true" />
@@ -117,6 +121,7 @@ function EmployeeIdentity({ employee }: { employee: DirectoryEntry }) {
           {employee.employee_number ?? 'ID pending'} · @{employee.username}
         </span>
         {employee.job_title ? <small>{employee.job_title}</small> : null}
+        <small>{licenses.length ? 'BFN ' + licenses.join(', ') : 'No BFN on file'}</small>
       </div>
     </div>
   )
@@ -392,7 +397,7 @@ function DirectoryProfileModal({
 
 export function PeoplePage() {
   const [search, setSearch] = useRecoveredSearch('PeoplePage')
-  const [status, setStatus] = useState<'all' | 'active' | 'leave'>('active')
+  const [status, setStatus] = useState<'all' | 'active' | 'leave' | 'onboarding'>('active')
   const [scope, setScope] = useState<WorkforceScope | null>(null)
   const [supervisorId, setSupervisorId] = useState('')
   const [pageSize, setPageSize] = useState(10)
@@ -425,6 +430,10 @@ export function PeoplePage() {
   })
 
   const effectiveScope = scope ?? supervisionQuery.data?.defaultScope ?? 'all'
+  const onboardingActor = effectiveScope === 'all' && supervisionQuery.isSuccess && sessionQuery.isSuccess
+    ? onboardingViewer(sessionQuery.data) : null
+  const onboardingOnly = Boolean(onboardingActor && status === 'onboarding')
+  const showOnboarding = onboardingOnly || (status !== 'leave' && Boolean(search.trim()))
   const assignmentsByEmployee = useMemo(
     () => new Map((supervisionQuery.data?.assignments ?? []).map((assignment) => [assignment.employeeId, assignment])),
     [supervisionQuery.data?.assignments],
@@ -432,7 +441,7 @@ export function PeoplePage() {
   const filteredEmployees = useMemo(() => {
     const term = search.trim().toLocaleLowerCase()
     return (directoryQuery.data ?? []).filter((employee) => {
-      const matchesStatus = status === 'all' || employee.status === status
+      const matchesStatus = employee.status !== 'onboarding' && (status === 'all' || employee.status === status)
       const assignment = assignmentsByEmployee.get(employee.id)
       const matchesScope = effectiveScope === 'all'
         || (effectiveScope === 'mine' && assignment?.supervisorEmployeeId === supervisionQuery.data?.viewerEmployeeId)
@@ -443,6 +452,7 @@ export function PeoplePage() {
         employee.username,
         employee.employee_number,
         employee.job_title,
+        ...employee.credentials.filter(item => item.kind === 'guard_license').map(item => item.credential_number),
         roleLabels[employee.role],
       ]
         .filter(Boolean)
@@ -517,7 +527,7 @@ export function PeoplePage() {
               <span className="visually-hidden">Search employees</span>
               <input
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search name, username, or employee number"
+                placeholder="Search name, username, employee number, or BFN"
                 type="search"
                 value={search}
               />
@@ -528,14 +538,18 @@ export function PeoplePage() {
                 onChange={(event) => setStatus(event.target.value as typeof status)}
                 value={status}
               >
-                <option value="active">Active</option>
+                <option value="active">{onboardingActor ? 'Active + onboarding in search' : 'Active'}</option>
+                {onboardingActor && <option value="onboarding">Onboarding</option>}
                 <option value="leave">On leave</option>
                 <option value="all">Active + on leave</option>
               </select>
             </label>
             <label className="select-field">
               <span>Workforce view</span>
-              <select onChange={(event) => setScope(event.target.value as WorkforceScope)} value={effectiveScope}>
+              <select onChange={(event) => {
+                if (status === 'onboarding') setStatus('active')
+                setScope(event.target.value as WorkforceScope)
+              }} value={effectiveScope}>
                 <option value="mine">My Employees</option>
                 <option value="all">All Employees</option>
                 <option value="unassigned">Unassigned</option>
@@ -553,8 +567,9 @@ export function PeoplePage() {
             ) : null}
           </section>
 
-          {filteredEmployees.length === 0 ? (
-            <DataStatePanel icon={UsersRound} title="No employees match these filters">
+          {onboardingActor && showOnboarding && <DirectoryOnboardingMatches actor={onboardingActor} search={search} />}
+          {onboardingOnly ? null : filteredEmployees.length === 0 ? (
+            <DataStatePanel icon={UsersRound} title="No active or on-leave employees match these filters">
               <p>Change the search or status filter to see other active workforce records.</p>
             </DataStatePanel>
           ) : (
@@ -636,10 +651,10 @@ export function PeoplePage() {
             </section>
           )}
 
-          <p className="results-note">
+          {!onboardingOnly && <p className="results-note">
             <BadgeCheck aria-hidden="true" size={18} />
-            Showing {filteredEmployees.length === 0 ? 0 : (safePage - 1) * pageSize + 1}-{Math.min(safePage * pageSize, filteredEmployees.length)} of {filteredEmployees.length} matching workforce records
-          </p>
+            Showing {filteredEmployees.length === 0 ? 0 : (safePage - 1) * pageSize + 1}-{Math.min(safePage * pageSize, filteredEmployees.length)} of {filteredEmployees.length} matching active or on-leave records
+          </p>}
           {filteredEmployees.length > 0 ? (
             <div className="directory-pagination" aria-label="Employee directory pages">
               <label className="select-field"><span>Rows</span><select onChange={(event) => setPageSize(Number(event.target.value))} value={pageSize}><option value={5}>5</option><option value={10}>10</option><option value={20}>20</option></select></label>

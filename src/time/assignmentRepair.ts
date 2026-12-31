@@ -20,7 +20,7 @@ export function assignmentWindow(shift: Assignment) {
 // include completed assignments that have left the Operations list.
 export function useWorkdayAssignments(workspace: TimeOperationsWorkspace | null, employeeId: string, day: string,
   options: TimeMaintenanceShiftOption[], managerId: string | undefined, groups: TimeMaintenanceEvent[][],
-  focus?: { shiftId?: string | null; locationName?: string }) {
+  focus?: { shiftId?: string | null; locationName?: string }, voidedEvents: TimeMaintenanceEvent[] = []) {
   const assigned = new Map<string, Assignment>()
   for (const option of workspace ? options : []) {
     if (!option.selectedEmployeeAssigned || option.scheduleStatus !== 'published') continue
@@ -35,6 +35,10 @@ export function useWorkdayAssignments(workspace: TimeOperationsWorkspace | null,
   // Completed slots can leave both lists. Recover their window and zone
   // from the checked editor, only for known assignment IDs on this workday.
   const omitted = new Map<string, string>()
+  for (const event of workspace ? voidedEvents : []) {
+    const id = timecardShiftId(event)
+    if (id && event.employeeId === employeeId && event.operationalDate === day && event.voided) omitted.set(id, event.locationName)
+  }
   if (workspace && focus?.shiftId) omitted.set(focus.shiftId, focus.locationName ?? 'Selected assignment')
   for (const group of workspace ? groups : []) {
     const id = timecardShiftId(group[0])
@@ -71,16 +75,22 @@ export function missingKinds(group: TimeMaintenanceEvent[]): MissingPunch['kind'
   return []
 }
 
-export function repairBlocker(shift: Assignment, day: string, group: TimeMaintenanceEvent[], current: ShiftRepair) {
+export function repairBlocker(shift: Assignment, day: string, group: TimeMaintenanceEvent[], current: ShiftRepair,
+  voids: TimeMaintenanceEvent[] = []) {
   if (current.blocked) return current.blocked
   if (current.employeeId !== shift.employeeId || current.operationalDate !== day || current.shiftId !== shift.shiftId
     || current.assignedShiftId !== shift.shiftId || current.timeZone !== shift.timeZone
     || Date.parse(current.startsAt) !== Date.parse(shift.startsAt) || Date.parse(current.endsAt) !== Date.parse(shift.endsAt)) {
     return 'The published assignment changed or is ambiguous. Review the current assignment before correcting time.'
   }
-  if (current.events.length !== group.length || current.events.some(p => p.voided
-    || p.shiftId !== shift.shiftId || p.displayShiftId !== shift.shiftId
-    || !group.some(e => e.id === p.id && e.kind === p.kind && Date.parse(e.effectiveAt) === Date.parse(p.effectiveAt)))) {
+  // The checked editor includes voided history; the effective timeline does
+  // not. Reconcile both sets by exact identity before allowing any new pair.
+  const records = [...group, ...voids]
+  if (current.events.length !== records.length || new Set(current.events.map(event => event.id)).size !== records.length
+    || current.events.some(p => p.shiftId !== shift.shiftId || p.displayShiftId !== shift.shiftId
+      || !records.some(e => e.id === p.id && e.kind === p.kind && p.voided === e.voided
+        && e.employeeId === shift.employeeId && e.operationalDate === day && e.shiftId === shift.shiftId
+        && timecardShiftId(e) === shift.shiftId && Date.parse(e.effectiveAt) === Date.parse(p.effectiveAt)))) {
     return 'Punches differ from this assignment. Review earlier revisions and corrections before adding time.'
   }
   return ''

@@ -127,6 +127,17 @@ begin
     exception when sqlstate '22023' then
       assert sqlerrm = 'This stop requires a photo or video before submission.';
     end;
+    receipt := pg_temp.authorize('video','video/mp4',512,null,gen_random_uuid(),draft,'unknown.mp4');
+    perform public.service_complete_patrol_evidence_upload(officer,(receipt->>'evidenceId')::uuid,512,'video/mp4','video-receipt');
+    assert exists (select from public.patrol_hit_evidence where id = (receipt->>'evidenceId')::uuid
+      and hit_id = draft and status = 'stored' and duration_seconds is null);
+    begin
+      perform public.save_patrol_hit(draft,assignment,stop,obligation,makeup,kind,'secure',note,null,
+        'unavailable',null,null,null,now(),key,true);
+      raise exception 'Unknown duration granted required credit for %',kind;
+    exception when sqlstate '22023' then
+      assert sqlerrm = 'This stop requires a photo or video before submission.';
+    end;
     receipt := pg_temp.authorize('photo','image/jpeg',512,null,gen_random_uuid(),draft);
     perform public.service_complete_patrol_evidence_upload(officer,(receipt->>'evidenceId')::uuid,512,'image/jpeg','receipt');
     assert public.save_patrol_hit(draft,assignment,stop,obligation,makeup,kind,'secure',note,null,

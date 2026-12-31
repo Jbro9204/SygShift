@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/30/2026 - Evening field verification
+
+[Patrol, scheduler, account and timecard safeguards](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_EVENING_FIELD.md). Keep unverified evidence separate from service credit, retain draft intent on retry and inspect conflicts without overriding approved leave.
+
 ## 12/30/2026 - Independent patrol filing database verification
 
 [Shared ledger verification](docs/changelogs/CHANGELOG_2026-12-30_SYGSHIFT_PATROL_663.md). Verified the Sygilant-only successor to the reviewed 662 baseline. No change to the deployed SygShift application.

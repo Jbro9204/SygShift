@@ -19,6 +19,18 @@ const projection = scheduledOvertimeWeek.extend({
   requiresOverride: z.boolean(),
 })
 const employee = checks.extend({
+  // Missing = not authorized or an older roster; null = checked, none on file.
+  guardLicenseNumber: z.string().trim().min(1).nullish(),
+  overlaps: z.array(z.object({
+    shiftId: z.string().uuid(),
+    week: z.iso.date(),
+    revision: z.number().int().positive(),
+    status: z.enum(['published', 'draft']),
+    startsAt: z.iso.datetime({ offset: true }),
+    endsAt: z.iso.datetime({ offset: true }),
+    location: z.string().min(1),
+    timeZone: z.string().min(1),
+  }).refine(item => Date.parse(item.startsAt) < Date.parse(item.endsAt))).optional(),
   fieldStaff: z.boolean(),
   hasWorkedHere: z.boolean(),
   trained: z.boolean(),

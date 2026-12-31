@@ -1,6 +1,22 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 
+// Native dialogs make the background inert, but touch/wheel scroll can still
+// reach the document. Nested dialogs can be unmounted in either order.
+const scrollOwners = new Set<HTMLDialogElement>()
+let priorOverflow = ''
+function lockPage(dialog: HTMLDialogElement) {
+  if (!scrollOwners.size) {
+    priorOverflow = document.documentElement.style.overflow
+    document.documentElement.style.overflow = 'hidden'
+  }
+  scrollOwners.add(dialog)
+  return () => {
+    scrollOwners.delete(dialog)
+    if (!scrollOwners.size) document.documentElement.style.overflow = priorOverflow
+  }
+}
+
 interface ModalDialogProps {
   busy?: boolean
   busyLabel?: string
@@ -25,6 +41,7 @@ export function ModalDialog({ busy = false, busyLabel = 'Saving changes...', chi
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!dialog) return
     dialog.showModal()
+    const unlock = lockPage(dialog)
     const initialFocus = document.activeElement
     const focusFrame = window.requestAnimationFrame(() => {
       // A fast click, Tab or an overlapping dialog takes precedence over setup.
@@ -36,7 +53,8 @@ export function ModalDialog({ busy = false, busyLabel = 'Saving changes...', chi
     return () => {
       window.cancelAnimationFrame(focusFrame)
       if (dialog.open) dialog.close()
-      if (previouslyFocused?.isConnected) previouslyFocused.focus()
+      unlock()
+      if (previouslyFocused?.isConnected) previouslyFocused.focus({ preventScroll: true })
     }
   }, [])
 

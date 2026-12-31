@@ -794,9 +794,10 @@ export function TimeMaintenanceWorkbench({
   const dayGroups = workdayGroups.filter((group) => !focusedShiftId || timecardShiftId(group[0]) === focusedShiftId)
   const workspace = reviewAssignments && operations.isSuccess && operations.data.canViewOperations ? operations.data : null
   const employee = workspace?.employees.find(person => person.id === employeeId)
+  const voidedEvents = loadedEvents.filter(event => event.employeeId === employeeId && event.voided && event.operationalDate === addOperationalDate)
   const { assignments, checking, unavailable } = useWorkdayAssignments(targetReady ? workspace : null, employeeId,
     addOperationalDate, addShiftOptionsQuery.data ?? [], manager?.employeeId, workdayGroups,
-    focusRequest?.employeeId === employeeId ? focusRequest : undefined)
+    focusRequest?.employeeId === employeeId ? focusRequest : undefined, voidedEvents)
   const separateGroups = dayGroups.filter(group => !assignments.some(shift => shift.shiftId === timecardShiftId(group[0])))
   const overviewEventCount = overviewRows.reduce((total, row) => total + row.eventCount, 0)
   const overviewPendingCount = overviewRows.reduce((total, row) => total + row.pendingCorrectionCount, 0)
@@ -1186,12 +1187,13 @@ export function TimeMaintenanceWorkbench({
             ? <p role="alert">Cannot verify all assignments. Check the current schedule and original punches.</p> : null}
           {workspace && manager && !checking ? <ScheduledTimecards key={employeeId + ':' + addOperationalDate}
             assignments={assignments} day={addOperationalDate} groups={groups}
+            voidedEvents={voidedEvents}
             focus={focusRequest ? { ...focusRequest, shiftId: focusedShiftId } : undefined}
             ambiguous={focusRequest?.shiftId === null && !focusedShiftId}
             managerId={manager.employeeId} employeeName={employee?.name ?? 'Employee'} zone={employee?.timeZone}
             canCreate={workspace.canCreateManualEntry && canCreateManualTimeEntry(manager)}
             busy={addMutation.isPending || correctionMutation.isPending}
-            onCorrect={event => beginCorrection(event, 'adjust')}
+            onCorrect={event => beginCorrection(event, event.voided ? 'restore' : 'adjust')}
             refresh={refreshTimeQueries}
             onSaved={message => { chooseAddWorkday(addOperationalDate); setCorrectionResult(message); onSaved?.(message) }}
           /> : null}

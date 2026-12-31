@@ -65,6 +65,23 @@ function renderDirectory() {
   return client
 }
 
+it('finds onboarding accounts and preserves the employee number and job title in account review', async () => {
+  const onboarding = { ...created, isTraining: false, status: 'onboarding', jobTitle: 'Onboarding role' }
+  api.rpc.mockResolvedValue({ data: { ...directory, users: [actor, onboarding] } })
+  renderDirectory()
+  const row = await screen.findByRole('row', { name: /TEST-2/ })
+  expect(within(row).getByText('No BFN on file')).toBeVisible()
+  const status = screen.getByRole('combobox', { name: 'Employment' })
+  fireEvent.change(status, { target: { value: 'active' } })
+  expect(screen.queryByRole('row', { name: /TEST-2/ })).toBeNull()
+  fireEvent.change(status, { target: { value: 'onboarding' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Manage' }))
+  const summary = within(screen.getByRole('region', { name: 'Selected employee account summary' }))
+  expect(summary.getByText(onboarding.jobTitle)).toBeVisible()
+  expect(summary.getByText(onboarding.employeeNumber)).toBeVisible()
+  expect(api.send).not.toHaveBeenCalled()
+})
+
 async function openSetup() {
   const client = renderDirectory()
   const button = await screen.findByRole('button', add)

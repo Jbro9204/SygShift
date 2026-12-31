@@ -108,6 +108,53 @@ beforeEach(() => {
 })
 
 describe('Assigned timecard repairs', () => {
+  it('shows excluded overnight voids only on the original assignment with restore review or verified manual pair', async () => {
+    state.snapshot.events = added.map(event => ({ ...event, voided: true }))
+    state.events = [...original, ...added.map(event => ({ ...event, voided: true })),
+      { ...added[1], id: 'other-day', operationalDate: '2026-12-20', voided: true },
+      { ...added[1], id: 'other-person', employeeId: namesake.id, voided: true }]
+    mount()
+    const schedule = within(await screen.findByRole('region', { name: 'Scheduled assignments' }))
+    expect(await schedule.findByText('No effective punches')).toBeVisible()
+    expect(schedule.getByText(/Complete records: 4h 0m worked/)).toBeVisible()
+    const history = schedule.getByText('Voided punches · 2 excluded from worked time')
+    fireEvent.click(history)
+    await waitFor(() => expect(schedule.getByRole('button', { name: 'Add missing shift' })).toBeEnabled())
+    expect(schedule.getAllByRole('button', { name: /Review restore/ })).toHaveLength(2)
+    fireEvent.click(schedule.getByRole('button', { name: /Review restore · Clock-out/ }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByRole('button', { name: 'Restore punch' })).toBeDisabled()
+    expect(state.save).not.toHaveBeenCalled()
+    expect(state.addSingle).not.toHaveBeenCalled()
+  })
+  it('does not let a manual pair bypass a void changed since the timeline was read', async () => {
+    state.events = [...original, ...added.map(event => ({ ...event, voided: true }))]
+    state.snapshot.events = [{ ...added[0], voided: true }, added[1]]
+    mount()
+    expect(await screen.findByText(/Punches differ from this assignment/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add missing shift' })).toBeDisabled()
+    expect(state.save).not.toHaveBeenCalled()
+  })
+  it('recovers an omitted void-only assignment without allowing an ambiguous exception to write', async () => {
+    state.completed = true
+    state.events = [...original, ...added.map(event => ({ ...event, voided: true }))]
+    mount(null)
+    expect(await screen.findByText('Voided punches · 2 excluded from worked time')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add missing shift' })).toBeDisabled()
+    expect(state.save).not.toHaveBeenCalled()
+  })
+  it('opens a blank pair only after checking the exact voided assignment', async () => {
+    state.completed = true
+    state.events = [...original, ...added.map(event => ({ ...event, voided: true }))]
+    mount()
+    const dialog = await open()
+    expect(dialog.getByText(/Voided history exists/)).toBeVisible()
+    expect(dialog.getByLabelText('Actual clock-in')).toHaveValue('')
+    expect(dialog.getByLabelText('Actual clock-out')).toHaveValue('')
+    expect(fill(dialog)).toBeEnabled()
+    expect(state.save).not.toHaveBeenCalled()
+  })
+
   it('counts nine elapsed hours on a 22–06 Denver fall-back assignment and never guesses a repeated hour', () => {
     const startsAt = zonedLocalDateTimeToUtc('2026-10-31T22:00', timeZone)
     const endsAt = zonedLocalDateTimeToUtc('2026-11-01T06:00', timeZone)

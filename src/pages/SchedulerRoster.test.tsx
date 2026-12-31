@@ -54,7 +54,7 @@ function Example({ selectedId }: { selectedId?: string }) {
         <option value="">Leave open</option>
         <RosterOptions employees={employees} label={scheduleEmployeeName} roster={query} selectedId={selectedId} />
       </select>
-      <RosterStatus roster={query} selectedId={selectedId} />
+      <RosterStatus roster={query} selectedId={selectedId} employees={employees} />
       <button disabled={query.blocksSelection(selectedId)} type="button">Save shift</button>
     </>
   )
@@ -68,6 +68,34 @@ function show(selectedId?: string) {
 }
 
 describe('Scheduler roster', () => {
+  it('shows non-field roles without bypassing blockers or treating a missing BFN as an empty permission result', async () => {
+    roster.employees[1].guardLicenseNumber = 'QA-519'
+    roster.employees[3].guardLicenseNumber = null
+    show()
+    const list = within(await screen.findByRole('list'))
+    expect(list.getByText(/No BFN on file/)).toHaveTextContent('Non-field role')
+    expect(list.getAllByText(/No BFN on file/)).toHaveLength(1)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'qa-519' } })
+    expect(list.getAllByRole('listitem')).toHaveLength(1)
+    expect(list.getByText('Bo Example')).toBeVisible()
+  })
+
+  it('shows a blocked overnight conflict with its own week, revision and exact Scheduler target', async () => {
+    roster.employees[2].blockers = ['Another assignment overlaps this shift.']
+    roster.employees[2].overlaps = [{
+      shiftId, week: '2026-12-13', status: 'published', revision: 7,
+      startsAt: '2026-12-19T23:00:00-07:00', endsAt: '2026-12-20T07:00:00-07:00',
+      timeZone: 'America/Denver', location: 'Synthetic / East',
+    }]
+    show(employees[2].id)
+    fireEvent.click(await screen.findByText('Overlapping assignments · Cy Example'))
+    expect(screen.getByText('Cy Example · Synthetic / East')).toBeVisible()
+    expect(screen.getByText(/published revision 7/)).toHaveTextContent(/12\/19\/2026.*12\/20\/2026.*MST/)
+    expect(screen.getByRole('link', { name: /Review conflicting shift/ })).toHaveAttribute(
+      'href', '/scheduler?week=2026-12-13&conflict=' + shiftId + '&revision=7&state=published')
+    expect(screen.getByRole('button', { name: 'Save shift' })).toBeDisabled()
+  })
+
   it('orders by weekly minutes and combines search, OT, training, qualification and availability filters', async () => {
     show()
     const list = within(await screen.findByRole('list'))
@@ -92,7 +120,8 @@ describe('Scheduler roster', () => {
     show()
     await screen.findByRole('list')
     expect(screen.queryByText('Manage site clearance')).not.toBeInTheDocument()
-    expect(screen.queryByText('Dee Example')).not.toBeInTheDocument()
+    expect(screen.getByText('Dee Example')).toBeVisible()
+    expect(screen.queryByText('Cy Example')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }))
     expect(screen.getByText('Dee Example')).toBeVisible()
     expect(screen.getByText('This employee is restricted.')).toBeVisible()

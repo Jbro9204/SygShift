@@ -18,6 +18,9 @@ declare
   existing uuid:=gen_random_uuid();
   opening uuid:=gen_random_uuid();
   phone uuid:=gen_random_uuid();
+  obsolete uuid:=gen_random_uuid();
+  old_slot uuid:=gen_random_uuid();
+  canceled_slot uuid:=gen_random_uuid();
   earlier uuid;
   coverage jsonb;
   row_value jsonb;
@@ -64,9 +67,18 @@ begin
   exception when insufficient_privilege then null; end;
   perform set_config('request.jwt.claims',jsonb_build_object('sub',actor_user,'role','authenticated','aal','aal2')::text,true);
 
+  insert into public.employee_credentials(employee_id,kind,status,credential_number)
+    values(officer,'guard_license','active','QA-TEST-0042');
   coverage:=public.get_scheduler_roster_v1(week_start,location_key);
+  select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=officer::text;
+  assert row_value->>'guardLicenseNumber'='QA-TEST-0042';
+  perform set_config('fixture.roster_only','yes',true);
+  assert not exists(select 1 from jsonb_array_elements(public.get_scheduler_roster_v1(week_start,location_key)->'employees') x
+    where x ? 'guardLicenseNumber'),'Scheduler-only access must never disclose license data.';
+  perform set_config('fixture.roster_only','no',true);
   assert coverage->>'mode'='standard' and (coverage->>'canManage')::boolean;
   select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=sergeant::text;
+  assert row_value->'guardLicenseNumber'='null'::jsonb;
   assert (row_value->>'fieldStaff')::boolean and row_value->>'status'='default' and row_value->>'currentMinutes'='0';
   select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=actor::text;
   assert not (row_value->>'fieldStaff')::boolean,'Admin is not a default field candidate.';
@@ -129,11 +141,17 @@ begin
   coverage:=public.get_scheduler_roster_v1(week_start,location_key,post_key,null,array[week_start],'08:00','16:00');
   select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=officer::text;
   assert not (row_value->>'available')::boolean and row_value->>'blockers' like '%overlap%';
+  assert jsonb_array_length(row_value->'overlaps')=1 and row_value#>>'{overlaps,0,shiftId}'=existing::text
+    and row_value#>>'{overlaps,0,week}'=week_start::text and row_value#>>'{overlaps,0,status}'='draft'
+    and row_value#>>'{overlaps,0,location}'='Roster location / Synthetic post'
+    and row_value#>>'{overlaps,0,revision}'='1' and row_value#>>'{overlaps,0,timeZone}'='America/Denver',
+    'A skipped date must explain exactly which assignment blocks it.';
   coverage:=public.get_scheduler_roster_v1(week_start,location_key,post_key,null,array[week_start],'08:00','16:00',
     false,null,'concurrent_duty');
   select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=officer::text;
   assert row_value->'blockers'='[]'::jsonb and row_value->>'warnings' like '%Dispatch%'
     and row_value#>>'{projection,proposedMinutes}'='0','Dispatch must not duplicate paid time.';
+  assert not (row_value ? 'overlaps'),'Authorized phone duty is not a conflict.';
   insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,time_zone,headcount_required,requires_armed,
     is_open,is_overtime,work_type,payroll_category,assignment_type,created_by)
   values(phone,draft_key,post_key,timestamptz '2099-01-06 08:00-07',timestamptz '2099-01-06 16:00-07',
@@ -147,8 +165,24 @@ begin
   coverage:=public.get_scheduler_roster_v1(week_start,location_key,post_key,null,array[week_start+2],
     '08:00','16:00',false,null,'primary_shift',false,true);
   select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=sergeant::text;
-  assert row_value->>'blockers' like '%overlap%' and row_value->>'available'='false',
+  assert row_value->>'blockers' like '%overlap%' and row_value->>'available'='false'
+    and row_value#>>'{overlaps,0,shiftId}'=phone::text,
     'Training cannot overlap Dispatch phone duty.';
+
+  -- A completed shift ends at 16:00. An obsolete training revision and a
+  -- canceled current slot at 16:00 must not prevent a fresh one-hour check.
+  insert into public.schedules(id,week_starts_on,revision,status,created_by)
+    values(obsolete,week_start,9,'archived',actor);
+  insert into public.shifts(id,schedule_id,post_id,starts_at,ends_at,canceled_at,work_type,created_by)
+    values(old_slot,obsolete,post_key,'2099-01-04 16:00-07','2099-01-04 17:00-07',null,'training',actor),
+          (canceled_slot,draft_key,post_key,'2099-01-04 16:00-07','2099-01-04 17:00-07',now(),'training',actor);
+  insert into public.shift_assignments(shift_id,employee_id,status,assigned_by)
+    values(old_slot,officer,'assigned',actor),(canceled_slot,officer,'assigned',actor);
+  coverage:=public.get_scheduler_roster_v1(week_start,location_key,post_key,null,array[week_start],
+    '16:00','17:00',false,null,'primary_shift',false,true);
+  select x into strict row_value from jsonb_array_elements(coverage->'employees') x where x->>'employeeId'=officer::text;
+  assert not (row_value ? 'overlaps') and row_value->'blockers'='[]'::jsonb
+    and row_value#>>'{projection,proposedMinutes}'='60','One-hour training must ignore archived/canceled coverage.';
 
   perform public.save_scheduler_coverage_v1(location_key,'restricted');
   perform public.save_scheduler_coverage_v1(location_key,'restricted');

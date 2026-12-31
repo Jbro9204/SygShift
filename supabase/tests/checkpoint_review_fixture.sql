@@ -1,0 +1,20 @@
+create role anon;
+create role authenticated;
+create role service_role;
+create schema private;
+create function private.current_employee_id() returns uuid language sql as $$select current_setting('qa.actor')::uuid$$;
+create function public.has_mfa() returns boolean language sql as $$select current_setting('qa.mfa')::boolean$$;
+create function public.has_effective_permission(text) returns boolean language sql as $$select current_setting('qa.allowed')::boolean$$;
+create function private.patrol_can_manage() returns boolean language sql as $$select false$$;
+create function private.training_site_visible_v1(uuid) returns boolean language sql as $$select $1=current_setting('qa.testsite')::uuid$$;
+create table public.employees(id uuid primary key,role text);
+create table public.employee_access_roles(employee_id uuid,role_id uuid);
+create table public.access_roles(id uuid,active boolean,code text);
+create table private.employee_supervisor_assignments(employee_id uuid, supervisor_employee_id uuid, assigned_at timestamptz not null);
+create table private.training_accounts(employee_id uuid);
+create table public.patrol_assignments(id uuid,employee_id uuid,status text,route_version_id uuid);
+create table public.patrol_route_stops(id uuid,site_id uuid,require_evidence boolean,route_version_id uuid, latitude numeric);
+create table public.patrol_hits(id uuid,assignment_id uuid,submitted_by uuid,stop_id uuid,obligation_id uuid,classification text,
+  client_recorded_at timestamptz,status text,invalidated_at timestamptz,location_status text, created_at timestamptz not null default now());
+create table public.patrol_hit_obligations(id uuid,assignment_id uuid,stop_id uuid,due_start_at timestamptz,due_end_at timestamptz);
+create table public.patrol_hit_evidence(hit_id uuid,status text,media_kind text,duration_seconds integer);

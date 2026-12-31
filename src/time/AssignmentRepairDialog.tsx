@@ -79,6 +79,8 @@ export function AssignmentRepairDialog({ shift, snapshot, group, groups, employe
       }}>
       <div className="time-request-summary">
         <strong>Scheduled · {assignmentWindow(shift)}</strong>
+        {snapshot.events.some(punch => punch.voided) &&
+          <small>Voided history exists. Verify these hours are still missing. Do not restore the same time after adding a replacement.</small>}
         <span>Enter actual punches in the employee’s {continentalUsTimeZoneLabel(zone)}. Check both calendar dates.</span>
         {pair ? <small>For uninterrupted work only. If an unpaid break is missing, ask Payroll to review the full sequence.</small> : null}
       </div>

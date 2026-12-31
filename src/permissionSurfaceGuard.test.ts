@@ -110,10 +110,10 @@ describe('permission surface guardrails', () => {
     expect(schedulePage).toContain('builderEmployeeMatchesSearch')
     expect(schedulePage).toContain('manualEmployeeSearch')
     expect(schedulePage).toContain('openShiftEmployeeSearch')
-    expect(schedulePage).toContain('filterBuilderEmployees(employees, manualEmployeeSearch, manualEmployeeId)')
-    expect(schedulePage).toContain("placeholder=\"Search name, role, employment, or armed status\"")
-    expect(schedulePage).toContain('filterBuilderEmployees(builderOptionsQuery.data?.employees ?? [], openShiftEmployeeSearch, openShiftForm.employeeId)')
-    expect(schedulePage).toContain('No active guards match that search.')
+    expect(schedulePage).toContain('filterBuilderEmployees(employees, manualEmployeeSearch, manualEmployeeId, roster)')
+    expect(schedulePage).toContain("placeholder=\"Search name, number, BFN, role or armed status\"")
+    expect(schedulePage).toContain('filterBuilderEmployees(builderOptionsQuery.data?.employees ?? [], openShiftEmployeeSearch, openShiftForm.employeeId, openRoster)')
+    expect(schedulePage).toContain('No active employees match that search.')
   })
 
   it('allows scheduler option reads through scheduler permissions without reopening stale RPC overloads', () => {
