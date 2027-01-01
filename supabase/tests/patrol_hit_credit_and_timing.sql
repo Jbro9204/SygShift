@@ -32,6 +32,7 @@ begin
     request:=gen_random_uuid();
     note_text:=case when n=1 then 'OK'
       when n=2 then E'Checked: Gate\nFound: OK\nAction: No corrective action needed.'
+      when n=4 then 'All gates securely locked'
       else 'All entrances secured during test.' end;
     insert into public.patrol_hit_obligations(id,requirement_id,stop_id,assignment_id,status,due_start_at,due_end_at)
       values(slot,rule,stop,patrol,case when n=1 then 'scheduled' else 'due' end,
@@ -92,7 +93,8 @@ begin
     'issues',array['short_observation_note','early','location_not_configured','fewer_than_two_photos'],
     'report',jsonb_build_object('reportNumber',report->>'reportNumber')));
   assert rows @> '[{"issues":["late","short_observation_note"],"timing":{"scheduleRelation":"late"}}]'::jsonb;
-  assert not (rows @> jsonb_build_array(jsonb_build_object('hitId',visits[4],'issues',array['short_observation_note'])));
+  assert rows @> jsonb_build_array(jsonb_build_object('hitId',visits[4],'issues',array['short_observation_note']));
+  assert not (rows @> jsonb_build_array(jsonb_build_object('hitId',visits[3],'issues',array['short_observation_note'])));
   update public.patrol_hits set invalidated_at=now() where id=visits[2];
   assert jsonb_array_length(public.patrol_checkpoint_review_v1(array[patrol],true))=3;
 end
@@ -156,5 +158,6 @@ begin
   assert not private.patrol_late_filing_open_v1(slot,officer);
   perform pg_temp.expect_rejection(format('select pg_temp.required_hit(%L,now(),true)',slot),'22023','This checkpoint is waived%');
   assert (select count(*)=1 from public.patrol_hits where obligation_id=slot and status='submitted');
+  perform set_config('fixture.jan_late_hit',draft::text,true);
 end
 $late$;

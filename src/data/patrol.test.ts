@@ -17,6 +17,22 @@ describe('patrol route data contracts', () => {
     expect((await getPatrolWorkspace()).locations).toEqual([location])
   })
 
+  it('retains and validates every flagged connection beyond the original hundred-item limit', async () => {
+    const continuityIssues = Array.from({ length: 101 }, (_, index) => ({
+      id: String(crypto.randomUUID()), assignmentId: crypto.randomUUID(), sourceShiftId: crypto.randomUUID(),
+      targetShiftId: null, scheduleId: crypto.randomUUID(), employeeId: crypto.randomUUID(), employeeName: 'Guard ' + index,
+      routeId: crypto.randomUUID(), routeName: 'Test route', reason: 'shift_removed', createdAt: '2027-01-01T10:00:00Z',
+    }))
+    rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_patrol_makeup_work' ? [] : {
+      actor: { employeeId: crypto.randomUUID(), canExportReports: false, canManageAssignments: true, canManageExceptions: false,
+        canManageRoutes: true, canViewEvidence: false, canViewOperations: true },
+      assignments: [], locations: [], makeupQueue: [], routes: [], scheduleCandidates: [], continuityIssues, continuityIssuesTruncated: false,
+    } }))
+    expect((await getPatrolWorkspace()).continuityIssues).toEqual(continuityIssues)
+    continuityIssues[100].id = 'invalid'
+    await expect(getPatrolWorkspace()).rejects.toThrow()
+  })
+
   it('keeps operational scheduling posts independent from reportable locations', async () => {
     const post = { postId: crypto.randomUUID(), postName: 'Patrol Agent', siteName: 'PATROL LIBRARY', siteCode: null }
     rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_patrol_makeup_work' ? [] : {

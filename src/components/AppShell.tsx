@@ -871,8 +871,11 @@ export function AppShell() {
       }, delayMs)
     }
 
-    function showTransientSecureAccessRecovery(message: string) {
-      clearPatrolGrace()
+    function showTransientSecureAccessRecovery(message: string, verifyingExistingSession = false) {
+      // A transient shared-session refresh is followed by getSession and
+      // the normal scope/expiry checks. Don't erase the last verified scope
+      // before those checks, or reset the original outage deadline.
+      if (!verifyingExistingSession) clearPatrolGrace()
       setAuthMessage(message)
       setAuthRecoveryRequired(true)
       setAuthLoading(false)
@@ -904,6 +907,7 @@ export function AppShell() {
           scheduleSharedIdentityRecovery(sharedIdentitySessionRestoreRetryAfterMs(error))
           showTransientSecureAccessRecovery(
             'SygShift is reconnecting to your secure session. Your sign-in has been preserved.',
+            previouslyShared,
           )
           return 'retrying'
         }
@@ -937,6 +941,7 @@ export function AppShell() {
           scheduleSharedIdentityRecovery()
           showTransientSecureAccessRecovery(
             'SygShift is reconnecting to secure authentication services. Your sign-in has been preserved.',
+            previouslyShared,
           )
           return 'retrying'
         }
@@ -1141,19 +1146,20 @@ export function AppShell() {
           return
         }
 
-        // Keep the mounted patrol (not a cached profile) during a brief
+        // Keep the mounted patrol (not a cached profile) during an extended
         // same-session network loss. Never grant grace for registry failures.
         const now = Date.now()
-        const deadline = Math.min(checkpointGraceUntil ?? now + 60_000, (data.session.expires_at ?? Infinity) * 1000)
+        const deadline = Math.min(checkpointGraceUntil ?? now + 15 * 60_000, (data.session.expires_at ?? Infinity) * 1000)
         const keepPatrol = !registering && !showLoading && currentScope !== null && now < deadline
           && currentScope === verifiedPatrolScope && !isSessionContextAccessDenied(error)
-          && (isTransientSessionContextError(error) || (error instanceof TypeError && navigator.onLine === false))
+          && (isTransientSessionContextError(error) || error instanceof SecureAccessRequestTimeoutError
+            || (error instanceof TypeError && (navigator.onLine === false || /failed to fetch|networkerror|load failed/i.test(error.message))))
           && /^\/patrol(?:\/|$)/.test(window.location.pathname)
         if (keepPatrol) {
           checkpointGraceUntil = deadline
           window.clearTimeout(patrolExpiryTimer)
           patrolExpiryTimer = window.setTimeout(() => {
-            if (!isCurrentSessionGeneration(generation) || checkpointGraceUntil !== deadline) return
+            if (!active || checkpointGraceUntil !== deadline || currentScope !== verifiedPatrolScope) return
             verifiedNativeSession = null
             clearSessionScopedQueryCaches(queryClient)
             setSessionContext(null)

@@ -95,7 +95,15 @@ const rehearsal = [
   migrationBody('migrations/20261231235100_patrol_field_visit_submit_and_scope.sql'),
   read('tests/patrol_visit_submit.sql'),
   migrationBody('migrations/20261231235400_patrol_hit_credit_and_timing.sql'),
+  migrationBody('migrations/20270101150058_jan_patrol_evidence_and_timing.sql'),
   read('tests/patrol_hit_credit_and_timing.sql'),
+  read('tests/jan_patrol_media.sql'),
+  migrationBody('migrations/20270101150109_patrol_activity_receipt_index.sql'),
+  read('tests/patrol_activity_receipt_index.sql'),
+  between('create or replace function public.assign_patrol_makeup(', 'create or replace function public.get_patrol_report_supplement(', read('migrations/20260902130000_patrol_makeup_and_complete_reporting.sql')),
+  between('create or replace function public.get_patrol_report(', 'create or replace function public.authorize_patrol_report_export('),
+  migrationBody('migrations/20270101150542_jan_patrol_joint_service.sql'),
+  read('tests/jan_patrol_joint.sql'),
   'rollback;',
 ].join('\n')
 for (const [keyword, expected] of [['begin;',1], ['commit;',0], ['rollback;',1]]) {

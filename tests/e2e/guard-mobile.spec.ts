@@ -54,7 +54,8 @@ test('Guard patrol saves Hit 1 without credit, files other visits and resumes th
   for (const retry of [false, true]) {
     await rows.first().getByRole('button').click()
     await expect(dialog.getByLabel(/Patrol note/)).toHaveValue('All entries secured on visit 1')
-    await expect(dialog.locator('input[type="file"]')).toHaveCount(2)
+    await expect(dialog.locator('input[type="file"]:not([capture])')).toHaveCount(2)
+    await expect(dialog.getByLabel('Take photo')).toHaveAttribute('capture', 'environment')
     const picker = dialog.locator('input[name="proof"]')
     expect(await picker.getAttribute('capture')).toBeNull()
     await picker.setInputFiles({ name: 'gallery.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic photo') })

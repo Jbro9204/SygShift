@@ -1,12 +1,12 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { z } from 'zod'
-import { formatPatrolDateTime, type PatrolAssignment } from '../data/patrol'
+import { formatPatrolDateTime, openPatrolEvidence, type PatrolAssignment } from '../data/patrol'
 import { getSupabaseClient } from '../lib/supabase'
 import { recordedSiteTime } from './recordedSiteTime'
 
 const labels = {
-  early: 'Before the visit window',
+  early: 'Before suggested visit time',
   late: 'After the visit window',
   missing_time: 'Observation time missing',
   location: 'Outside the configured area',
@@ -29,6 +29,9 @@ const labels = {
 const rows = z.array(z.object({
   assignmentId: z.string().uuid(),
   hitId: z.string().uuid(),
+  creditDecision: z.object({
+    selected: z.string().uuid().nullable(), choices: z.array(z.string().uuid()).min(2), canDecide: z.boolean(),
+  }).nullish(),
   issues: z.array(z.enum(Object.keys(labels) as [keyof typeof labels, ...(keyof typeof labels)[]])),
   timing: z.object({
     startedAt: z.string().datetime({ offset: true }).nullable(), endedAt: z.string().datetime({ offset: true }).nullable(),
@@ -46,19 +49,44 @@ const rows = z.array(z.object({
 }))
 
 export function CheckpointReview({ viewer, assignments }: { viewer: string; assignments: PatrolAssignment[] }) {
+  const cache = useQueryClient()
+  const [choice, setChoice] = useState('')
+  const [reason, setReason] = useState('')
   const [scope, setScope] = useState<'production' | 'training' | null>(null)
+  const preview = useMutation({
+    networkMode: 'always',
+    mutationFn: (id: string) => openPatrolEvidence(id, 'preview'),
+  })
   const ids = assignments.map(item => item.id)
   const review = useQuery({
     queryKey: ['checkpoint-review', viewer, scope, ids],
     queryFn: async () => {
-      const { data, error } = await getSupabaseClient().rpc('patrol_checkpoint_review_v1', {
-        target_assignment_ids: ids, training_scope: scope === 'training',
-      })
-      if (error) throw new Error('Checkpoint review unavailable. Check your access and try again.')
-      return rows.parse(data)
+      const result: z.infer<typeof rows> = []
+      for (let i = 0; i < ids.length; i += 50) {
+        const { data, error } = await getSupabaseClient().rpc('patrol_checkpoint_review_v1', {
+          target_assignment_ids: ids.slice(i, i + 50), training_scope: scope === 'training',
+        })
+        if (error) throw new Error('Checkpoint review unavailable. Check your access and try again.')
+        result.push(...rows.parse(data))
+      }
+      return result
     },
     enabled: !!scope && ids.length > 0,
     gcTime: 0, retry: false, refetchOnWindowFocus: true,
+  })
+  const decide = useMutation({
+    networkMode: 'always', retry: false,
+    mutationFn: async (claims: string[]) => {
+      const { data, error } = await getSupabaseClient().rpc('resolve_patrol_shared_credit_v1', {
+        target_hit_id: choice, expected_claim_ids: claims, training_scope: scope === 'training', target_reason: reason.trim(),
+      })
+      if (error || !data) throw new Error('Credit could not be confirmed. Refresh the signed visits before trying again.')
+    },
+    onSuccess: async () => {
+      setChoice('')
+      setReason('')
+      await cache.invalidateQueries({ predicate: query => /patrol|checkpoint-review/.test(String(query.queryKey[0])) })
+    },
   })
   const stops = new Map<string, NonNullable<z.infer<typeof rows>[number]['timing']>[]>()
   for (const row of review.data ?? []) {
@@ -94,18 +122,45 @@ export function CheckpointReview({ viewer, assignments }: { viewer: string; assi
       {row.evidence.map(item => {
         const file = hit.evidence.find(e => e.id === item.evidenceId && e.status === 'stored')
         return file ? <p key={file.id}>{file.filename} · Uploaded {date(item.uploadedAt)}
-          {' · '}Reported capture time: {date(item.capturedAt)} · Source: {item.mediaSource === 'unknown' ? 'Unknown' : item.mediaSource}</p> : null
+          {' · '}Reported capture time: {date(item.capturedAt)} · Source: {item.mediaSource === 'unknown' ? 'Unknown' : item.mediaSource}
+          {' '}<button type="button" className="text-button" disabled={preview.isPending}
+            aria-label={'View ' + file.filename} onClick={() => preview.mutate(file.id)}>
+            {preview.isPending && preview.variables === file.id ? 'Opening…' : 'View'}
+          </button>
+          {preview.isError && preview.variables === file.id && <span role="alert"> Could not open protected evidence. Retry or check access.</span>}
+        </p> : null
       })}
-      {row.issues.map(issue => labels[issue]).join(' · ')}</li>]
+      {row.issues.map(issue => labels[issue]).join(' · ')}
+      {row.creditDecision && (row.creditDecision.selected
+        ? <p>{row.creditDecision.selected === row.hitId ? 'Shared visit credited here.' : 'Shared visit credited to the other filing.'}</p>
+        : <div>
+          <strong>Competing visit claims · Awaiting independent Operations review</strong>
+          <p>Compare {row.creditDecision.choices.map(id => '#' + id.slice(0, 8)).join(' and ')}. Both records stay on file.</p>
+          {row.creditDecision.canDecide && row.report && row.creditDecision.choices.includes(row.hitId)
+            && row.creditDecision.choices.every(id => review.data?.some(item => item.hitId === id && item.report))
+            && (choice !== row.hitId
+              ? <button type="button" className="secondary-button" disabled={decide.isPending}
+                onClick={() => { setChoice(row.hitId); setReason(''); decide.reset() }}>Select this filing for credit</button>
+              : <div>
+                <label>Decision reason<input value={reason} maxLength={500} disabled={decide.isPending} onChange={e => setReason(e.target.value)} /></label>
+                <button type="button" className="primary-button" disabled={reason.trim().length < 10 || decide.isPending}
+                  onClick={() => decide.mutate(row.creditDecision!.choices)}>{decide.isPending ? 'Saving decision…' : 'Confirm one visit credit'}</button>
+                <button type="button" className="secondary-button" disabled={decide.isPending} onClick={() => setChoice('')}>Cancel</button>
+              </div>)}
+        </div>)}
+    </li>]
   }) ?? []
   if (!ids.length) return null
   return <section className="operations-panel" aria-label="Checkpoint review">
     <h2>Checkpoint review</h2>
-    <p>Check submitted patrol reports, visit flags and verified evidence on this page. Review does not grant credit or send notifications.</p>
+    <p>Check reports, flags and evidence. Only a confirmed Operations decision settles competing claims. No notifications are sent.</p>
+    {decide.isError && <p role="alert">{decide.error.message}</p>}
+    {decide.isSuccess && <p role="status">Decision saved. Both signed visits are preserved.</p>}
     <div className="modal-actions">
       {(['production', 'training'] as const).map(item =>
         <button key={item} type="button" aria-pressed={scope === item} className="secondary-button"
-          onClick={() => scope === item ? void review.refetch() : setScope(item)}>
+          disabled={decide.isPending}
+          onClick={() => { setChoice(''); setReason(''); decide.reset(); if (scope === item) void review.refetch(); else setScope(item) }}>
           {item === 'training' ? 'Training only' : 'Production'}{scope === item ? ' · Refresh' : ''}
         </button>)}
     </div>

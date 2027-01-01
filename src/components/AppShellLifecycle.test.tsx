@@ -1678,6 +1678,29 @@ describe('AppShell shared-session lifecycle', () => {
     }
   })
 
+  it('keeps a shared patrol through a background restore outage but never past its token expiry', async () => {
+    prepareSharedSession('platform')
+    shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
+    const start = Date.now()
+    const session = { ...nativeSession(), expires_at: Math.floor(start / 1000) + 300 }
+    shared.authGetSessionPromise = Promise.resolve({ data: { session } })
+    renderShell('/patrol')
+    await screen.findByText('Open checkpoint')
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+    try {
+      shared.hydrateError = new TypeError('Failed to fetch')
+      shared.hydrateTransient = true
+      shared.sessionContextError = new TypeError('Failed to fetch')
+      for (const elapsed of [0, 185_000, 301_000]) {
+        now.mockReturnValue(start + elapsed)
+        await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+        if (elapsed < 300_000) expect(screen.getByText('Open checkpoint')).toBeVisible()
+      }
+      expect(screen.queryByText('Open checkpoint')).toBeNull()
+      expect(await screen.findByRole('heading', { name: 'Secure access is temporarily unavailable' })).toBeVisible()
+    } finally { now.mockRestore() }
+  })
+
   it('cannot continually renew the offline checkpoint grace period with retries', async () => {
     prepareNativeSession()
     shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
@@ -1688,10 +1711,10 @@ describe('AppShell shared-session lifecycle', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(start)
     try {
       shared.sessionContextError = new TypeError('Failed to fetch')
-      for (const elapsed of [0, 51_000, 60_001]) {
+      for (const elapsed of [0, 51_000, 60_001, 180_000, 899_000, 900_001]) {
         now.mockReturnValue(start + elapsed)
         await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
-        if (elapsed < 60_000) expect(screen.getByText('Open checkpoint')).toBeVisible()
+        if (elapsed < 900_000) expect(screen.getByText('Open checkpoint')).toBeVisible()
       }
       expect(screen.queryByText('Open checkpoint')).toBeNull()
       expect(await screen.findByRole('heading', { name: 'Secure access is temporarily unavailable' })).toBeVisible()

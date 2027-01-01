@@ -16,7 +16,7 @@ import { PatrolVisitEdit } from '../patrol/PatrolVisitEdit'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
-  assignPatrolMakeup, formatPatrolDateTime, getPatrolReleaseReadiness, getPatrolVisitReceipts, getPatrolWorkspace, linkPatrolRouteShift,
+  assignPatrolMakeup, findPatrolSubmissions, formatPatrolDateTime, getPatrolReleaseReadiness, getPatrolVisitReceipts, getPatrolWorkspace, linkPatrolRouteShift,
   openPatrolEvidence, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, signPatrolVisit, submitPatrolAssignment, unlinkPatrolRouteShift, uploadPatrolEvidence,
   type PatrolAssignment, type PatrolHit, type PatrolMakeupObligation, type PatrolObligation, type PatrolRoute, type PatrolRouteInput,
   type PatrolWorkspace, type SavePatrolHitInput,
@@ -32,6 +32,7 @@ import { FloatingPatrolProperties } from '../patrol/FloatingPatrolProperties'
 import { isAllocatedPatrolRouteCode, patrolRouteCode } from '../patrol/routeCode'
 import { checkpointDraftReason, checkpointInstant, dutyEvent, evidenceFileIssue, openPatrol, outstanding, requireCurrentStop } from '../patrol/checkpointPolicy'
 import { draftRetryDelays, transientDraftError } from '../lib/patrolDraftRetry'
+import { patrolHitNumber } from '../lib/patrolHitNumber'
 import { useCheckpointLocation } from '../patrol/useCheckpointLocation'
 import { getTimekeepingDashboard } from '../data/timekeeping'
 import {
@@ -41,8 +42,36 @@ import {
 
 type PatrolTab = 'overview' | 'my-patrol' | 'operations' | 'recovery' | 'routes'
 type Outcome = SavePatrolHitInput['outcome']
-type HitAction = 'draft' | 'submit' | 'skip'
+type HitAction = 'draft' | 'stage' | 'submit' | 'skip'
 type PatrolOperationFilter = 'all' | PatrolOperationState
+
+function operationCredit(stop: PatrolObligation): PatrolObligation['status'] {
+  if (stop.sharedDisputed) return 'due'
+  if (stop.sharedCredited) return 'completed'
+  return stop.sharedCredited === false && stop.status === 'completed' ? 'due' : stop.status
+}
+
+function operationTeams(assignments: PatrolAssignment[], now: number) {
+  const groups = new Map<string, PatrolAssignment[]>()
+  for (const assignment of assignments) {
+    const key = assignment.sharedPatrolId ?? assignment.id
+    const members = groups.get(key)
+    if (members) members.push(assignment)
+    else groups.set(key, [assignment])
+  }
+  return Array.from(groups, ([key, members]) => {
+    // Only the server can link an exact shared plan. Never infer a group by
+    // shift, service date, employee or display name.
+    const plan = members.reduce((a, b) => a.obligations.length >= b.obligations.length ? a : b)
+    const obligations = plan.obligations.map(stop => ({ status: operationCredit(stop) }))
+    const disputed = plan.obligations.some(stop => stop.sharedDisputed)
+    const state: PatrolOperationState = disputed ? 'needs_review' : getPatrolOperationState({
+      ...plan, status: plan.sharedPatrolId ? 'active' : plan.status, obligations,
+    }, now)
+    const credited = obligations.filter(item => item.status === 'completed').length
+    return { key, members, state, credited, required: obligations.length }
+  })
+}
 
 const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const pageSizes = [5, 10, 20] as const
@@ -51,7 +80,9 @@ function statusLabel(status: string): string {
   return status.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
 }
 
-function continuityReason(reason: NonNullable<PatrolWorkspace['continuityIssues']>[number]['reason']): string {
+type ConnectionIssue = NonNullable<PatrolWorkspace['continuityIssues']>[number]
+
+function continuityReason(reason: ConnectionIssue['reason']): string {
   const reasons = {
     unchanged: 'Verify the current patrol connection before continuing.',
     shift_changed: 'The shift time or location changed. Confirm the route still applies before connecting it.',
@@ -77,9 +108,13 @@ function filed(assignment: PatrolAssignment, stop: PatrolObligation | PatrolMake
     && hit.stopId === stop.stopId && hit.classification === ('makeupAssignmentId' in stop ? 'makeup' : 'required'))
 }
 
+function sharedFiling(stop: PatrolObligation) {
+  return !stop.sharedDisputed && (stop.sharedFiled || stop.sharedCredited)
+}
+
 function percentComplete(assignment: PatrolAssignment): number {
   if (!assignment.obligations.length) return 0
-  const done = assignment.obligations.filter(stop => stop.status === 'completed' || filed(assignment, stop))
+  const done = assignment.obligations.filter(stop => stop.status === 'completed' || filed(assignment, stop) || sharedFiling(stop))
   return Math.round(done.length / assignment.obligations.length * 100)
 }
 
@@ -199,6 +234,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
   const [note, setNote] = useState(restored?.note ?? existingDraft?.note ?? '')
   const [extraReason, setExtraReason] = useState(restored?.extraReason ?? existingDraft?.extraReason ?? '')
   const [files, setFiles] = useState<File[]>([])
+  const stageRequested = useRef(false)
   const [progress, setProgress] = useState<Record<string, number>>({})
   const [switchTo, setSwitchTo] = useState('')
   const [validation, setValidation] = useState('')
@@ -238,7 +274,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     resume.current = null
     setRetryAttempt(null)
     setDraftRecovered(false)
-    if (retryIntent.current === 'skip') retryIntent.current = 'submit'
+    if (retryIntent.current === 'skip' || retryIntent.current === 'stage') retryIntent.current = 'submit'
     revision.current++
   }
   const close = () => {
@@ -405,6 +441,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         requireOpenVisit()
         try {
           const result = await uploadPatrolEvidence(draftId, file, (value) => setProgress((current) => ({ ...current, [index]: value })))
+          setProgress(current => ({ ...current, [index]: 100 }))
           if (result === 'supplemental') {
             supplemental.current.add(file)
             setSupportStored(true)
@@ -418,6 +455,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       }
       requireOpenVisit()
       setPendingFile('')
+      if (action === 'stage') return 'staged'
       if (action === 'draft') return 'draft'
       // Timer recovery protects a requested visit without authorizing a new
       // completion. Only a deliberate submit or its existing reconnect may file.
@@ -441,6 +479,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       setDraftRecovered(result === 'recovered')
       if (localKey) recovery.remove(localKey)
       await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
+      if (result === 'staged') return
       if (result === 'draft' || result === 'recovered') {
         setDraftSaved(result === 'draft')
         return
@@ -464,10 +503,12 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     },
   })
   const noteCount = [...note.trim()].length
+  const nonSpaceCount = [...note.replace(/\s/g, '')].length
   const wordCount = note.trim() ? note.trim().split(/\s+/).length : 0
   const reasonCount = [...extraReason.trim()].length
   const submit = (action: HitAction) => {
     if (writing.current || draftSaved || !stopId || switchTo) return
+    stageRequested.current = false
     const fail = (field: string, message: string) => {
       setValidation(message)
       form.current?.querySelector<HTMLElement>('[name="' + field + '"]')?.focus()
@@ -489,7 +530,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     retryIntent.current = action
     writing.current = true
     setPendingFile('')
-    if (action !== 'draft' && finish.current?.version !== revision.current) {
+    if (action !== 'draft' && action !== 'stage' && finish.current?.version !== revision.current) {
       finish.current = { version: revision.current, at: new Date(Date.now()).toISOString() }
     }
     mutation.mutate({ action, choice: outcome, version: revision.current, onlineEvent: onlineEvents.current,
@@ -526,11 +567,26 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
 
   const allowedPhotos = selectedObligation?.allowPhotos ?? true
   const allowedVideos = selectedObligation?.allowVideos ?? true
+  // Coalesce consecutive picker changes. The officer must choose an outcome
+  // and decide about GPS before the server can own the original observation.
+  useEffect(() => {
+    if (!stageRequested.current || !files.length || !outcome || switchTo || writing.current || uncertainSubmit.current
+      || (!draftHitId && !requestId.current && selectedObligation?.locationConfigured && ['checking', 'idle'].includes(gps.reading.status))) return
+    const start = () => {
+      if (stageRequested.current && document.visibilityState === 'visible') submit('stage')
+    }
+    const timer = window.setTimeout(start, 250)
+    document.addEventListener('visibilitychange', start)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', start)
+    }
+  })
   const retryingDraft = mutation.isError && mutation.variables?.action === 'draft'
   const draftOnly = Boolean(draftReason || supportingOnly)
   const accept = [allowedPhotos ? 'image/jpeg,image/png,image/webp' : '', allowedVideos ? 'video/mp4,video/webm,video/quicktime' : ''].filter(Boolean).join(',')
 
-  return <ModalDialog busy={mutation.isPending} busyLabel="Saving patrol record and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${obligation.hitNumber}`}>
+  return <ModalDialog busy={mutation.isPending} busyLabel="Saving patrol record and protecting evidence..." className="patrol-hit-dialog" description="Every submitted hit is time-stamped, tied to the assigned shift, and retained in Patrol reporting." onClose={close} title={isExtra ? 'Record extra patrol hit' : `${isMakeup ? 'Makeup · ' : ''}${obligation.locationLabel} · Hit ${'makeupAssignmentId' in obligation ? obligation.hitNumber : patrolHitNumber(assignment.obligations, obligation)}`}>
     <form className="patrol-form" ref={form} noValidate onChange={(event) => {
       if ((event.target as HTMLElement).getAttribute('name') !== 'patrolStop') recordObservation()
       abandonRetry()
@@ -574,7 +630,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         <option value="other">Other</option>
       </select></label>
       {isExtra ? <label className="patrol-form--wide"><span>Reason for extra hit</span><input disabled={mutation.isPending} name="extraReason" onChange={(event) => setExtraReason(event.target.value)} placeholder="Why this additional hit was completed" value={extraReason} /><small>{reasonCount} characters. {reasonCount < 12 && 'Short reasons save. Add detail if you can.'}</small></label> : null}
-      <label className="patrol-form--wide"><span>Patrol note</span><textarea disabled={mutation.isPending} name="patrolNote" onChange={(event) => setNote(event.target.value)} placeholder="Describe what you observed and the action taken." rows={4} value={note} /><small>{noteCount} characters · {wordCount} {wordCount === 1 ? 'word' : 'words'}. {(noteCount < 20 || wordCount < 4) && 'Short notes save. Add detail if you can.'}</small></label>
+      <label className="patrol-form--wide"><span>Patrol note</span><textarea disabled={mutation.isPending} name="patrolNote" onChange={(event) => setNote(event.target.value)} placeholder="Describe what you observed and the action taken." rows={4} value={note} /><small>{noteCount} characters · {wordCount} {wordCount === 1 ? 'word' : 'words'}. {(nonSpaceCount < 30 || wordCount < 4) && 'Short notes save. Add detail if you can.'}</small></label>
 
       {selectedObligation?.locationConfigured ? <section className="patrol-verification-card">
         <div><MapPin aria-hidden="true" size={20} /><div><strong>Location verification configured</strong>
@@ -598,12 +654,19 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
           }
           setValidation('')
           setPendingFile('')
-          setProgress({})
+          setProgress(Object.fromEntries(selected.flatMap((file, index) =>
+            progress[files.indexOf(file)] === 100 ? [[index, 100]] : [])))
+          // A hidden replacement cancels the old transfer but cannot
+          // inherit its pending foreground retry or filing intent.
+          stageRequested.current = !pendingFile || document.visibilityState === 'visible'
           setFiles(selected)
         }}
       /> : <div className="patrol-verification-card patrol-verification-card--neutral"><Shield aria-hidden="true" size={20} /><div><strong>Evidence disabled for this stop</strong><span>Choose the outcome and add any observations.</span></div></div>}
 
       {selectedObligation?.evidenceInstructions && <p className="patrol-form--wide">Evidence instructions: {selectedObligation.evidenceInstructions}</p>}
+      {files.length > 0 && (!outcome || (selectedObligation?.locationConfigured && !draftHitId && gps.reading.status === 'idle'))
+        && <p role="status" className="patrol-form--wide">Files queued. Choose the outcome and finish any location check to start uploading.</p>}
+      {mutation.data === 'staged' && <p role="status" className="patrol-form--wide">Evidence saved to draft. Submit the hit when ready.</p>}
       {needsEvidence && !draftReason && <small className="patrol-form--wide">No file yet? Save a draft and reopen it in My Patrol while the assignment is active. Submitting without verified proof still records this visit.</small>}
       {validation && <p className="inline-alert patrol-form--wide" role="alert">{validation}</p>}
       {files.length ? <div className="patrol-upload-list">{files.map((file, index) => <div key={index}><span>{file.type.startsWith('video/') ? <Video aria-hidden="true" size={17} /> : <Camera aria-hidden="true" size={17} />}{file.name}</span><strong>{supplemental.current.has(file) ? 'Supporting only' : progress[index] === 100 ? 'Verified' : progress[index] >= 95 ? 'Verifying' : progress[index] ? `${progress[index]}%` : `${(file.size / 1_048_576).toFixed(1)} MB`}</strong></div>)}</div> : null}
@@ -637,13 +700,17 @@ function routeStopIssues(stop: PatrolRouteInput['stops'][number], locations: Pat
 
 function PatrolVisitSignPanel({ assignment }: { assignment: PatrolAssignment }) {
   const queryClient = useQueryClient()
-  const [signedName, setSignedName] = useState('')
+  const [signature, setSignature] = useState({ name: '', revision: '' })
   const [notice, setNotice] = useState('')
   const [editing, setEditing] = useState<PatrolHit | null>(null)
   const filed = assignment.hits.filter(hit => hit.status === 'submitted')
+  const revision = JSON.stringify(filed.map(hit => [hit.id, hit.outcome, hit.note, hit.extraReason,
+    hit.evidence.filter(item => item.status === 'stored').map(item => item.id).sort()]))
+  const signedName = signature.revision === revision ? signature.name : ''
+  const setSignedName = (name: string) => setSignature({ name, revision })
   const receiptKey = ['patrol-visit-receipts', assignment.employeeId, assignment.id]
   const receipts = useQuery({
-    queryKey: [...receiptKey, filed.map(hit => hit.id)],
+    queryKey: [...receiptKey, filed.map(hit => hit.evidence.filter(item => item.status === 'stored').map(item => item.id).sort().concat(hit.id))],
     queryFn: () => getPatrolVisitReceipts(assignment.id),
     enabled: filed.length > 0,
     gcTime: 0, retry: false, refetchOnWindowFocus: true,
@@ -695,7 +762,7 @@ function PatrolVisitSignPanel({ assignment }: { assignment: PatrolAssignment }) 
       const report = reports.find(item => item.hitIds.includes(hit.id))
       const stop = assignment.obligations.find(item => item.id === hit.obligationId)
       return <div key={hit.id} className="patrol-obligation-row">
-        <div><strong>{hit.locationLabel} · {stop ? `Hit ${stop.hitNumber}` : statusLabel(hit.classification)}</strong>
+        <div><strong>{hit.locationLabel} · {stop ? `Hit ${patrolHitNumber(assignment.obligations, stop)}` : statusLabel(hit.classification)}</strong>
           <small>{hit.submittedAt && formatPatrolDateTime(hit.submittedAt, assignment.timeZone)} · {statusLabel(hit.outcome ?? 'Filed')}</small>
           <small>{hit.note || 'No observation note'}</small>
           {hit.extraReason && <small>Reason: {hit.extraReason}</small>}
@@ -716,6 +783,9 @@ function PatrolVisitSignPanel({ assignment }: { assignment: PatrolAssignment }) 
     </button>}
     {notice && <p role="status">{notice}</p>}
     {editing && <PatrolVisitEdit key={editing.id} hit={editing} onClose={() => setEditing(null)}
+      refresh={refresh}
+      allowPhotos={assignment.obligations.find(stop => stop.stopId === editing.stopId)?.allowPhotos ?? true}
+      allowVideos={assignment.obligations.find(stop => stop.stopId === editing.stopId)?.allowVideos ?? true}
       onSaved={async () => {
         await refresh()
         setEditing(null)
@@ -970,6 +1040,55 @@ function Pagination({ page, pageSize, setPage, total }: { page: number, pageSize
   return <div className="reports-pagination"><button className="secondary-button" disabled={page <= 1} onClick={() => setPage(page - 1)} type="button"><ChevronLeft aria-hidden="true" size={17} />Previous</button><span>Page {page} of {totalPages}</span><button className="secondary-button" disabled={page >= totalPages} onClick={() => setPage(page + 1)} type="button">Next<ChevronRight aria-hidden="true" size={17} /></button></div>
 }
 
+// Only the database can verify unexposed history such as punches and reports.
+// Do not offer to replace work that is already known to be protected.
+function connectionReview(workspace: PatrolWorkspace, issue: ConnectionIssue) {
+  const source = workspace.assignments.find(row => row.id === issue.assignmentId)
+  const candidates = workspace.scheduleCandidates.filter(row => row.shiftId === issue.targetShiftId)
+  const candidate = candidates.find(row => row.employeeId === issue.employeeId)
+  const target = candidate ?? candidates[0]
+  const serverNow = Date.parse(workspace.serverTimestamp ?? '')
+  const now = Number.isFinite(serverNow) ? serverNow : Date.now()
+  const retained = Boolean((target && Date.parse(target.startsAt) <= now)
+    || (source && (source.status === 'completed' || Date.parse(source.startsAt) <= now || source.hits.length
+      || source.makeupObligations.length || source.obligations.some(stop =>
+        stop.status !== 'scheduled' || stop.completedHitId || Date.parse(stop.dueStartAt) <= now))))
+  const canReview = !retained && workspace.actor.canManageAssignments
+    && (!issue.targetShiftId || Boolean(target && workspace.routes.some(route => route.id === issue.routeId && route.status === 'active')))
+  return { candidate, target, source, retained, canReview }
+}
+
+function ConnectionReviews({ workspace, onReview }: {
+  workspace: PatrolWorkspace
+  onReview: (issue: ConnectionIssue, employeeId: string) => void
+}) {
+  const [page, setPage] = useState(1)
+  const issues = workspace.continuityIssues ?? []
+  const pageSize = 10
+  const visiblePage = Math.min(page, Math.max(1, Math.ceil(issues.length / pageSize)))
+  if (!issues.length && !workspace.continuityIssuesTruncated) return null
+  return <section className="operations-panel" aria-label="Patrol connections needing review">
+    <div className="patrol-section-heading"><div><h2>Patrol connections needing review</h2>
+      <p>{issues.length} flagged. Only unused future patrols can be replaced or closed. Existing reports, time entries and visits are protected.</p>
+    </div></div>
+    {issues.slice((visiblePage - 1) * pageSize, visiblePage * pageSize).map(issue => {
+      const { candidate, target, source, retained, canReview } = connectionReview(workspace, issue)
+      return <article className="inline-alert" key={issue.id}>
+        <strong>{issue.employeeName} · {issue.routeName}</strong>
+        {target ? <p>Published shift: {formatPatrolDateTime(target.startsAt, target.timeZone)}</p>
+          : source && <p>Original shift: {formatPatrolDateTime(source.startsAt, source.timeZone)}</p>}
+        <p>{continuityReason(issue.reason)}</p>
+        {retained ? <p>Retained history · Read only. The shift has started or has recorded work. Review the original patrol with Operations.</p>
+          : canReview ? <button className="secondary-button" type="button"
+            onClick={() => onReview(issue, candidate?.employeeId ?? '')}>Review connection</button>
+            : <p>Ask an assignment manager to confirm the current employee, published shift and route.</p>}
+      </article>
+    })}
+    <Pagination page={visiblePage} pageSize={pageSize} setPage={setPage} total={issues.length} />
+    {workspace.continuityIssuesTruncated ? <p role="status">More connections need review. Resolve the listed items and refresh to see the next group.</p> : null}
+  </section>
+}
+
 function MakeupQueueRows({ items, emptyMessage, mayAssign, onAssign, status }: {
   items: readonly PatrolMakeupQueueItem[]
   emptyMessage: string
@@ -1054,7 +1173,7 @@ export function PatrolPage() {
   }
   const [linkRouteId, setLinkRouteId] = useState('')
   const [linkCandidate, setLinkCandidate] = useState('')
-  const [continuityTarget, setContinuityTarget] = useState<NonNullable<PatrolWorkspace['continuityIssues']>[number] | null>(null)
+  const [continuityTarget, setContinuityTarget] = useState<ConnectionIssue | null>(null)
   const [continuityOwnerId, setContinuityOwnerId] = useState<string | null>(null)
   const [continuityEmployeeId, setContinuityEmployeeId] = useState('')
   const [continuityReviewReason, setContinuityReviewReason] = useState('')
@@ -1065,7 +1184,8 @@ export function PatrolPage() {
   const [unlinkTarget, setUnlinkTarget] = useState<PatrolAssignment | null>(null)
   const [unlinkReason, setUnlinkReason] = useState('')
 
-  const workspaceQuery = useQuery({ queryKey: ['patrol-workspace'], queryFn: getPatrolWorkspace, enabled: isSupabaseConfigured })
+  const workspaceQuery = useQuery({ queryKey: ['patrol-workspace'], queryFn: getPatrolWorkspace, enabled: isSupabaseConfigured,
+    refetchOnReconnect: 'always', refetchOnWindowFocus: true })
   const setRouteTarget = (target: PatrolRoute | null | undefined, deleting = false) => {
     setDeletingRoute(deleting)
     if (target !== undefined) setRouteNotice('')
@@ -1095,7 +1215,10 @@ export function PatrolPage() {
   })
   const continuityMutation = useMutation({
     mutationFn: async () => {
-      if (!continuityTarget || continuityOwnerId !== workspaceQuery.data?.actor.employeeId) throw new Error('Reopen this review from the current account.')
+      const current = workspaceQuery.data
+      if (!current || !continuityTarget || continuityOwnerId !== current.actor.employeeId) throw new Error('Reopen this review from the current account.')
+      const issue = current.continuityIssues?.find(row => row.id === continuityTarget.id)
+      if (!issue || !connectionReview(current, issue).canReview) throw new Error('This connection has changed or is now protected. Refresh the review list.')
       return reconcilePatrolScheduleConnection(continuityTarget.id, continuityTarget.targetShiftId ? continuityEmployeeId : null, continuityReviewReason)
     },
     onSuccess: async (result) => {
@@ -1120,19 +1243,36 @@ export function PatrolPage() {
     ? 'overview'
     : requestedTab
   const term = search.trim().toLowerCase()
+  const [trainingSearch, setTrainingSearch] = useState(false)
+  const searchReceipts = tab === 'operations' && workspace?.actor.canManageExceptions === true
+    && session.data?.employeeId === workspace.actor.employeeId && !session.data?.trainingWindow
+    && /^pat-\d{8}-\d+(-s\d+)?$/i.test(term)
+  const submissions = useQuery({
+    enabled: searchReceipts, gcTime: 0, retry: false,
+    queryKey: ['patrol-submissions', workspace?.actor.employeeId, trainingSearch, searchReceipts ? term : null],
+    queryFn: () => findPatrolSubmissions(term, trainingSearch),
+  })
+  const matches = searchReceipts && submissions.isSuccess && !submissions.isFetching ? submissions.data : undefined
   const operationNow = Date.now()
   const filteredAssignments = useMemo(() => (workspace?.assignments ?? []).filter((assignment) => {
+    if (searchReceipts) return matches?.some(row => row.assignmentId === assignment.id)
     const operationState = getPatrolOperationState(assignment, operationNow)
     return !term || `${assignment.routeName} ${assignment.employeeName} ${assignment.serviceDate} ${patrolOperationLabels[operationState]}`.toLowerCase().includes(term)
-  }), [operationNow, term, workspace?.assignments])
+  }), [operationNow, term, workspace?.assignments, searchReceipts, matches])
   // An Operations user may have recorded an observation on this assignment.
   // Only the assigned officer's work belongs in their own drafts, progress,
   // evidence library and signatures. Leave the Operations projection intact.
   const ownAssignments = filteredAssignments.filter(assignment => assignment.employeeId === workspace?.actor.employeeId)
     .map(assignment => ({ ...assignment, hits: assignment.hits.filter(hit => hit.officerFiled !== false) }))
-  const operationsAssignments = filteredAssignments.filter((assignment) => operationStatus === 'all' || getPatrolOperationState(assignment, operationNow) === operationStatus)
+  const operationsAssignments = operationTeams(tab === 'operations' ? workspace?.assignments ?? [] : [], operationNow)
+    .filter(({ members, state }) => {
+      if (operationStatus !== 'all' && state !== operationStatus) return false
+      if (searchReceipts) return members.some(member => matches?.some(row => row.assignmentId === member.id))
+      return !term || members.some(member => `${member.routeName} ${member.employeeName} ${member.serviceDate} ${patrolOperationLabels[state]}`.toLowerCase().includes(term))
+    })
+  const visibleOperations = operationsAssignments.slice((page - 1) * pageSize, page * pageSize)
   const filteredRoutes = (workspace?.routes ?? []).filter((route) => (route.status === 'archived') === showArchived && (!term || `${route.name} ${route.code} ${route.status} ${route.stops.map((stop) => stop.locationLabel).join(' ')}`.toLowerCase().includes(term)))
-  const currentItems = tab === 'routes' ? filteredRoutes : tab === 'my-patrol' ? ownAssignments : operationsAssignments
+  const currentItems = tab === 'routes' ? filteredRoutes : ownAssignments
   const visibleItems = currentItems.slice((page - 1) * pageSize, page * pageSize)
 
   if (!isSupabaseConfigured) return <div className="page page--patrol"><DataStatePanel icon={DatabaseZap} title="Patrol needs the secure connection" tone="setup"><p>Patrol becomes available after the protected data connection is restored.</p></DataStatePanel></div>
@@ -1147,13 +1287,20 @@ export function PatrolPage() {
 
   const showFilingProgress = tab === 'my-patrol' || !workspace.actor.canViewOperations
   const metrics = showFilingProgress ? ownAssignments : workspace.assignments
-  const allObligations = metrics.flatMap(assignment => assignment.obligations.map(stop => ({
-    status: showFilingProgress && filed(assignment, stop) ? 'completed' : stop.status,
-  })))
+  const slots = new Map<string, PatrolObligation['status']>()
+  for (const assignment of metrics) for (const stop of assignment.obligations) {
+    const key = assignment.sharedPatrolId
+      ? [assignment.sharedPatrolId, stop.stopId, stop.requirementId, stop.hitNumber].join(':') : stop.id
+    if (slots.get(key) === 'completed') continue
+    const recorded = showFilingProgress && (filed(assignment, stop) || sharedFiling(stop))
+    slots.set(key, showFilingProgress ? (recorded ? 'completed' : stop.status) : operationCredit(stop))
+  }
+  const allObligations = Array.from(slots.values(), status => ({ status }))
   const required = allObligations.length
   const completed = allObligations.filter((item) => item.status === 'completed').length
   const missed = allObligations.filter((item) => item.status === 'missed').length
-  const activeAssignments = metrics.filter(assignment => assignment.status === 'active').length
+  const activeAssignments = new Set(metrics.filter(assignment => assignment.status === 'active')
+    .map(assignment => assignment.sharedPatrolId ?? assignment.id)).size
   const selectedLinkCandidate = findPatrolScheduleCandidate(workspace.scheduleCandidates, linkCandidate)
   const selectedLinkRoute = workspace.routes.find((route) => route.id === linkRouteId && route.status === 'active')
   const existingCandidateAssignments = selectedLinkCandidate ? workspace.assignments.filter((assignment) => assignment.shiftId === selectedLinkCandidate.shiftId && assignment.employeeId === selectedLinkCandidate.employeeId) : []
@@ -1209,7 +1356,7 @@ export function PatrolPage() {
     </> : null}
 
     {tab !== 'overview' && tab !== 'recovery' ? <section className="workforce-toolbar patrol-toolbar" aria-label="Patrol list controls">
-      <label className="search-field search-field--wide"><Search aria-hidden="true" size={19} /><span className="visually-hidden">Search Patrol</span><input onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder={tab === 'routes' ? 'Search route, stop, status, or code' : 'Search route, guard, or service date'} type="search" value={search} /></label>
+      <label className="search-field search-field--wide"><Search aria-hidden="true" size={19} /><span className="visually-hidden">Search Patrol</span><input onChange={(event) => { setSearch(event.target.value); setPage(1) }} placeholder={tab === 'routes' ? 'Search route, stop, status, or code' : tab === 'operations' ? 'Search PAT number, route, guard, or service date' : 'Search route, guard, or service date'} type="search" value={search} /></label>
       {tab === 'operations' ? <label className="patrol-operation-filter"><span>Status</span><select onChange={(event) => { setOperationStatus(event.target.value as PatrolOperationFilter); setPage(1) }} value={operationStatus}><option value="all">All assignment statuses</option>{Object.entries(patrolOperationLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label> : null}
       <label className="patrol-row-count"><span>Rows</span><select onChange={(event) => { setPageSize(Number(event.target.value) as (typeof pageSizes)[number]); setPage(1) }} value={pageSize}>{pageSizes.map((size) => <option key={size} value={size}>{size}</option>)}</select></label>
       {tab === 'routes' ? <button className="primary-action" onClick={() => setRouteTarget(null)} type="button"><Plus aria-hidden="true" size={18} />Build route</button> : null}
@@ -1225,12 +1372,15 @@ export function PatrolPage() {
         {assignment.status === 'completed' && <p>This patrol is closed. No new visits can be recorded.</p>}
         {!assignment.obligations.length && !assignment.makeupObligations.length && <p>No stops are available on this assigned revision. Ask Operations to review the route.</p>}
         <div className="patrol-obligation-list">{assignment.obligations.map((obligation) => <div className="patrol-obligation-row" key={obligation.id}>
-          <div><strong>{obligation.locationLabel}</strong><span>{obligation.requirementLabel} · Hit {obligation.hitNumber}</span>
+          <div><strong>{obligation.locationLabel}</strong><span>{obligation.requirementLabel} · Hit {patrolHitNumber(assignment.obligations, obligation)}</span>
             <small>Site time ({assignment.timeZone}) · Opens {checkpointTime(obligation.dueStartAt, assignment.timeZone)} · Due {checkpointTime(obligation.dueEndAt, assignment.timeZone)}</small>
             <small>{obligation.status === 'completed' || filed(assignment, obligation) ? 'Completed and recorded'
               : obligation.status === 'waived' ? 'Waived · no visit performed or required'
               : obligation.status === 'missed' && !outstanding(obligation) ? 'Missed · ask Operations about a makeup visit' : null}</small>
             {outstanding(obligation) && !filed(assignment, obligation) && checkpointDraft(assignment, obligation) && <small>Saved draft · not submitted</small>}
+            {obligation.sharedDisputed ? <small>Shared visit disputed. Record your own check if needed.</small>
+              : sharedFiling(obligation) && <small>{obligation.sharedCredited ? 'Shared visit credited.' : 'Shared visit filed. Credit pending.'}
+                {' '}You can still record your own check.</small>}
           </div>
           {obligation.status === 'completed' || filed(assignment, obligation)
             ? <CheckCircle2 aria-label="Completed" className="patrol-complete-icon" size={22} />
@@ -1258,7 +1408,23 @@ export function PatrolPage() {
             ? <button className="primary-action primary-action--compact" onClick={() => setHitTarget({ assignment, obligation })} type="button">Complete makeup</button>
             : <small>Makeup unavailable. Ask Operations to review this assignment.</small>}
         </div>)}</section> : null}
-        {assignment.hits.some((hit) => hit.evidence.some((evidence) => evidence.status === 'stored')) ? <div className="patrol-evidence-library"><strong>Recent protected evidence</strong>{assignment.hits.flatMap((hit) => hit.evidence.filter((evidence) => evidence.status === 'stored').map((evidence) => ({ evidence, hit }))).slice(0, 5).map(({ evidence, hit }) => <div key={evidence.id}><span>{evidence.kind === 'video' ? <Video aria-hidden="true" size={16} /> : <Camera aria-hidden="true" size={16} />}<span>{hit.locationLabel} · {evidence.filename}</span></span><div><button className="text-button" disabled={evidenceMutation.isPending} onClick={() => evidenceMutation.mutate({ action: 'preview', id: evidence.id })} type="button">View</button><button className="text-button" disabled={evidenceMutation.isPending} onClick={() => evidenceMutation.mutate({ action: 'download', id: evidence.id })} type="button"><Download aria-hidden="true" size={14} />Download</button></div></div>)}</div> : null}
+        {assignment.hits.map(hit => {
+          const files = hit.evidence.filter(evidence => evidence.status === 'stored')
+          if (!files.length) return null
+          const stop = assignment.obligations.find(item => item.id === hit.obligationId)
+          const visit = stop ? 'Hit ' + patrolHitNumber(assignment.obligations, stop) : statusLabel(hit.classification) + ' visit'
+          return <section className="patrol-evidence-library" key={hit.id} aria-label={visit + ' evidence'}>
+            <strong>{hit.locationLabel} · {visit} · {hit.submittedAt ? formatPatrolDateTime(hit.submittedAt, assignment.timeZone) : 'Draft'} · #{hit.id.slice(0, 8)}</strong>
+            {files.map(evidence => <div key={evidence.id}>
+              <span>{evidence.kind === 'video' ? <Video aria-hidden="true" size={16} /> : <Camera aria-hidden="true" size={16} />}<span>{evidence.filename}</span></span>
+              <div><button className="text-button" disabled={evidenceMutation.isPending}
+                onClick={() => evidenceMutation.mutate({ action: 'preview', id: evidence.id })} type="button">View</button>
+                <button className="text-button" disabled={evidenceMutation.isPending}
+                  onClick={() => evidenceMutation.mutate({ action: 'download', id: evidence.id })} type="button">
+                  <Download aria-hidden="true" size={14} />Download</button></div>
+            </div>)}
+          </section>
+        })}
         {evidenceMutation.isError ? <div className="inline-alert" role="alert">{evidenceMutation.error.message}</div> : null}
         <PatrolVisitSignPanel key={assignment.employeeId + assignment.id} assignment={assignment} />
         {openPatrol(assignment) && assignment.obligations.length > 0 && <footer><button className="secondary-button" onClick={() => setHitTarget({ assignment, obligation: null })} type="button"><Plus aria-hidden="true" size={17} />Record extra hit</button></footer>}
@@ -1267,21 +1433,38 @@ export function PatrolPage() {
     </section> : null}
 
     {tab === 'operations' && workspace.actor.canViewOperations ? <>
+      {searchReceipts && <section className="operations-panel" aria-label="PAT search">
+        <h2>Patrol submissions</h2>
+        <label><span>Search register</span><select value={trainingSearch ? 'training' : 'production'}
+          onChange={event => { setTrainingSearch(event.target.value === 'training'); setPage(1) }}>
+          <option value="production">Production</option><option value="training">Training only</option>
+        </select></label>
+        {submissions.isError ? <p role="alert">Check your patrol review access. <button className="secondary-button" type="button"
+          onClick={() => void submissions.refetch()}>Retry search</button></p>
+          : !matches ? <p role="status">Checking patrols…</p>
+            : !matches.length ? <p>No matching submissions in this register.</p>
+              : [...new Set(matches.map(row => row.sharedPatrolId ?? row.assignmentId))].map(key => {
+                const team = matches.filter(row => (row.sharedPatrolId ?? row.assignmentId) === key)
+                const first = team[0]
+                return <article key={key}>
+                  <h3>{first.routeName} · {formatMakeupServiceDate(first.serviceDate)}</h3>
+                  <p>{first.sharedPatrolId ? 'Shared patrol · ' : ''}{first.sharedCompleted ?? first.completed}/{Math.max(...team.map(row => row.required))} required hits credited</p>
+                  {team.map(row => <p key={row.assignmentId}>{row.employeeName} · {row.completed} credited
+                    {row.reports.map(report => <span key={report.reportNumber}> · <strong>{report.reportNumber}</strong> · {report.visitCount} signed visits</span>)}
+                  </p>)}
+                </article>
+              })}
+      </section>}
       {workspace.actor.canManageExceptions && session.data?.employeeId === workspace.actor.employeeId &&
         !session.data.trainingWindow && <CheckpointReview key={workspace.actor.employeeId}
-          viewer={workspace.actor.employeeId} assignments={visibleItems as PatrolAssignment[]} />}
-      {(workspace.continuityIssues?.length || workspace.continuityIssuesTruncated) ? <section className="operations-panel" aria-label="Patrol connections needing review">
-        <div className="patrol-section-heading"><div><h2>Patrol connections needing review</h2><p>Unchanged schedule revisions keep their verified patrol connection. Review changed assignments below; existing reports and completed patrol work remain preserved.</p></div></div>
-        {workspace.continuityIssues?.map((issue) => {
-          const candidate = workspace.scheduleCandidates.find((item) => item.shiftId === issue.targetShiftId && item.employeeId === issue.employeeId)
-          const route = workspace.routes.find((item) => item.id === issue.routeId)
-          return <article className="inline-alert" key={issue.id}>
-            <strong>{issue.employeeName} · {issue.routeName}</strong><p>{continuityReason(issue.reason)}</p>
-            {workspace.actor.canManageAssignments && (!issue.targetShiftId || (workspace.scheduleCandidates.some((item) => item.shiftId === issue.targetShiftId) && route?.status === 'active')) ? <button className="secondary-button" type="button" onClick={() => { setContinuityOwnerId(workspace.actor.employeeId); setContinuityTarget(issue); setContinuityEmployeeId(candidate?.employeeId ?? ''); setContinuityReviewReason(''); continuityMutation.reset() }}>Review connection</button> : <p>Confirm the current employee, published shift and route setup before making a new connection.</p>}
-          </article>
-        })}
-        {workspace.continuityIssuesTruncated ? <p role="status">More connections need review. Resolve the listed items and refresh to see the next group.</p> : null}
-      </section> : null}
+          viewer={workspace.actor.employeeId} assignments={visibleOperations.flatMap(team => team.members)} />}
+      <ConnectionReviews workspace={workspace} key={'review:' + workspace.actor.employeeId} onReview={(issue, employee) => {
+        setContinuityOwnerId(workspace.actor.employeeId)
+        setContinuityTarget(issue)
+        setContinuityEmployeeId(employee)
+        setContinuityReviewReason('')
+        continuityMutation.reset()
+      }} />
       {workspace.actor.canManageAssignments ? <FloatingPatrolProperties key={workspace.actor.employeeId} workspace={workspace} /> : null}
       {workspace.actor.canManageAssignments ? <section className="operations-panel patrol-link-panel"><div className="patrol-section-heading"><div><p className="eyebrow">Scheduled route only</p><h2>Connect route to published shift</h2><p>Use this for a preplanned route with assigned stops. The employee and times come from the published schedule. Use Floating patrol properties above for locations Dispatch can change during a shift.</p></div></div>
         <form className="patrol-link-form" onSubmit={(event) => { event.preventDefault(); if (selectedLinkRoute && !needsRouteReconciliation) linkMutation.mutate() }}><label><span>Active route</span><select onChange={(event) => { setLinkRouteId(event.target.value); linkMutation.reset() }} required value={linkRouteId}><option value="">Choose route</option>{workspace.routes.filter((route) => route.status === 'active').map((route) => <option key={route.id} value={route.id}>{route.name}</option>)}</select></label><label><span>Published assigned shift</span><select onChange={(event) => { setLinkCandidate(event.target.value); linkMutation.reset() }} required value={linkCandidate}><option value="">Choose shift and employee</option>{workspace.scheduleCandidates.map((candidate) => { const value = patrolScheduleCandidateValue(candidate); return <option key={value} value={value}>{candidate.employeeName} · {candidate.siteName ?? candidate.postName ?? 'Scheduled shift'} · {formatPatrolDateTime(candidate.startsAt, candidate.timeZone)}</option> })}</select></label><button className="primary-action" disabled={linkMutation.isPending || !selectedLinkRoute || !linkCandidate || needsRouteReconciliation} type="submit">{linkMutation.isPending ? 'Connecting...' : 'Connect patrol'}</button></form>
@@ -1291,7 +1474,28 @@ export function PatrolPage() {
         {needsRouteReconciliation ? <div className="inline-alert" role="alert">This shift retains an earlier version of the selected route. Operations must reconcile the existing assignment before connecting the newer version. Existing patrol history is preserved.</div> : null}
         {linkMutation.isError ? <div className="inline-alert" role="alert">{linkMutation.error.message}</div> : null}{linkMutation.isSuccess ? <div className="form-feedback form-feedback--success" role="status">Patrol requirements were generated from the active route version.</div> : null}
       </section> : null}
-      <section className="operations-panel patrol-operations-panel"><div className="patrol-section-heading"><div><p className="eyebrow">Live operations</p><h2>Patrol assignments</h2><p>Statuses reflect the schedule window and required-hit completion—not simply the absence of a missed hit.</p></div></div>{(visibleItems as PatrolAssignment[]).length === 0 ? <p className="patrol-empty-inline">No patrol assignments match the current search and status filters.</p> : (visibleItems as PatrolAssignment[]).map((assignment) => { const operationState = getPatrolOperationState(assignment, operationNow); return <div className="patrol-operation-row" key={assignment.id}><div><strong>{assignment.employeeName}</strong><span>{assignment.routeName} · {formatPatrolDateTime(assignment.startsAt, assignment.timeZone)}</span></div><div><strong>{assignment.obligations.filter((item) => item.status === 'completed').length}/{assignment.obligations.length}</strong><span>required hits</span></div><span className={`patrol-status patrol-status--${patrolOperationTones[operationState]}`}>{patrolOperationLabels[operationState]}</span>{workspace.actor.canManageAssignments && canUnlinkFuturePatrol(assignment) ? <button className="secondary-button" onClick={() => { setUnlinkTarget(assignment); setUnlinkReason(''); unlinkMutation.reset() }} type="button">Unlink route</button> : null}</div> })}<Pagination page={page} pageSize={pageSize} setPage={setPage} total={operationsAssignments.length} /></section>
+      <section className="operations-panel patrol-operations-panel">
+        <div className="patrol-section-heading"><div><p className="eyebrow">Live operations</p><h2>Patrol assignments</h2><p>Statuses reflect the schedule window and required-hit completion—not simply the absence of a missed hit.</p></div></div>
+        {!visibleOperations.length ? <p className="patrol-empty-inline">No patrol assignments match the current search and status filters.</p>
+          : visibleOperations.map(({ key, members, state, credited, required }) => {
+            const first = members[0]
+            return <div className="patrol-operation-row" key={key}>
+              <div>{first.sharedPatrolId ? <><strong>Shared patrol</strong>
+                {members.map(member => {
+                  const count = member.hits.filter(hit => hit.status === 'submitted' && hit.officerFiled !== false).length
+                  return <span key={member.id}>{member.employeeName} · {count} {count === 1 ? 'visit' : 'visits'} filed</span>
+                })}
+              </> : <strong>{first.employeeName}</strong>}
+              <span>{first.routeName} · {formatPatrolDateTime(first.startsAt, first.timeZone)}</span></div>
+              <div><strong>{credited}/{required}</strong><span>required hits credited</span></div>
+              <span className={`patrol-status patrol-status--${patrolOperationTones[state]}`}>{patrolOperationLabels[state]}</span>
+              {workspace.actor.canManageAssignments && members.filter(canUnlinkFuturePatrol).map(member => <button key={member.id}
+                className="secondary-button" onClick={() => { setUnlinkTarget(member); setUnlinkReason(''); unlinkMutation.reset() }}
+                type="button">Unlink route{first.sharedPatrolId ? ` · ${member.employeeName}` : ''}</button>)}
+            </div>
+          })}
+        <Pagination page={page} pageSize={pageSize} setPage={setPage} total={operationsAssignments.length} />
+      </section>
       <PatrolMakeupPanel key={`makeup-${workspace.actor.employeeId}`} recent={makeupQueue.recent} older={makeupQueue.older} workspace={workspace} onAssign={(id) => { setMakeupTarget(id); setMakeupAssignment('') }} />
     </> : null}
 

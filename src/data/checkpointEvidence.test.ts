@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { uploadPatrolEvidence } from './patrol'
+import { signPatrolVisit, uploadPatrolEvidence } from './patrol'
 
 const start = vi.hoisted(() => vi.fn())
 const previous = vi.hoisted(() => vi.fn().mockResolvedValue([]))
@@ -18,7 +18,9 @@ vi.mock('tus-js-client', () => ({
     start() { start(this.settings); this.settings.onProgress(this.file.size, this.file.size); this.settings.onSuccess() }
   },
 }))
+const rpc = vi.hoisted(() => vi.fn())
 vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({
+  rpc,
   auth: { getSession: async () => ({ data: { session: { access_token: 'fixture' } } }) },
 }) }))
 vi.mock('../lib/protectedSessionHeaders', () => ({ appendProtectedSessionHeaders: () => new Headers() }))
@@ -46,6 +48,23 @@ function videoMetadata(duration = 9.1) {
 
 describe('Tamarac / ZW checkpoint evidence transport', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+  it('pins the exact sorted stored evidence set when signing a filed hit', async () => {
+    const signedAt = '2027-01-01T04:00:00Z'
+    rpc.mockResolvedValueOnce({ data: { hitId, signedAt } })
+    const other = crypto.randomUUID()
+    const file = { id: evidenceId, filename: '603.jpg', mimeType: 'image/jpeg', byteSize: 1, createdAt: signedAt,
+      durationSeconds: null, status: 'stored', kind: 'photo' } as const
+    const expected = { outcome: 'secure', note: 'Clear', extraReason: null } as const
+    const request = crypto.randomUUID()
+    await signPatrolVisit(hitId, 'Test Officer', request, {
+      ...expected, evidence: [file, { ...file, id: other }, { ...file, id: crypto.randomUUID(), status: 'pending_upload' }],
+    })
+    expect(rpc).toHaveBeenCalledExactlyOnceWith('sign_patrol_visit_v2', {
+      target_hit_id: hitId, target_request_id: request, target_signed_name: 'Test Officer',
+      expected_observation: { ...expected, evidenceIds: [evidenceId, other].sort() },
+    })
+  })
 
   it('uses the same photo identity on both apps and reconciles a dropped receipt before retransmission', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(authorization(false)).mockRejectedValueOnce(new TypeError('network'))

@@ -50,7 +50,7 @@ function VisitFiles({ accept, allowedPhotos, allowedVideos, required, disabled, 
         return <label className="patrol-upload-box" key={i}>
           <UploadCloud aria-hidden="true" size={22} />
           <span>{label}</span>
-          <small>{arranged[i]?.name ?? 'Choose file'}</small>
+          <small>{arranged[i]?.name ?? 'Choose from library'}</small>
           <input aria-label={label} name={i === 0 ? 'proof' : `proof-${i + 1}`} accept={accept}
             disabled={disabled} multiple={i === 0} type="file" onChange={event => {
               choose(i, Array.from(event.currentTarget.files ?? []))
@@ -58,6 +58,16 @@ function VisitFiles({ accept, allowedPhotos, allowedVideos, required, disabled, 
             }} />
         </label>
       })}
+      {allowedPhotos && <label className="patrol-upload-box">
+        <UploadCloud aria-hidden="true" size={22} />
+        <span>Take photo</span>
+        <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={disabled}
+          onChange={event => {
+            const empty = Array.from({ length: count }, (_, i) => i).find(i => !arranged[i])
+            choose(empty ?? count, Array.from(event.currentTarget.files ?? []))
+            event.currentTarget.value = ''
+          }} />
+      </label>}
     </div>
     <button type="button" className="secondary-button" disabled={disabled} onClick={() => setSlots(count + 1)}>
       {allowedPhotos ? 'Add another photo' : 'Add another video'}

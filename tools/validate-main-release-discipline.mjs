@@ -177,6 +177,8 @@ for (const path of [
   'src/components/EndOfShiftLauncher.test.tsx', 'src/data/platformLaunch.test.ts', 'src/lib/patrolDraftRetry.ts',
   'tests/e2e/guard-mobile.spec.ts', 'tests/fixtures/patrol-field-rpc.ts',
   'src/patrol/PatrolPhotoSlots.test.tsx', 'src/reports/pdfReportLayout.test.ts', 'src/patrolEnterpriseGuard.test.ts',
+  'src/reports/PatrolActivityReportWorkspace.test.tsx', 'src/components/AppShellLifecycle.test.tsx',
+  'src/data/patrol.test.ts',
   'src/pages/SchedulerRoster.test.tsx', 'src/pages/SchedulePage.dateSelection.test.tsx', 'src/pages/TimePage.assignments.test.tsx',
   'src/components/DirectoryOnboardingMatches.test.tsx', 'src/components/ModalDialog.scroll.test.tsx',
   'supabase/tests/checkpoint_review.sql', 'supabase/tests/patrol_evidence_recovery.sql', 'supabase/tests/scheduler_site_coverage_regression.sql',
@@ -184,7 +186,14 @@ for (const path of [
   if (!(await read(path)).trim()) failures.push('Missing mandatory field regression: ' + path)
 }
 const evidenceRehearsal = await read('tools/patrol-evidence-postgres-regression.mjs')
+if (!(await read('tools/patrol-floating-scope-postgres.mjs')).includes('supabase/migrations/20270101150627_jan_patrol_connection_review.sql')
+    || !(await read('tools/patrol-schedule-lifecycle-postgres-regression.mjs')).includes('await testFloatingPatrolScope(')) {
+  failures.push('The current connection review and additional route checks must run in the native patrol rehearsal.')
+}
 for (const path of [
+  'migrations/20270101150058_jan_patrol_evidence_and_timing.sql', 'tests/jan_patrol_media.sql',
+  'migrations/20270101150109_patrol_activity_receipt_index.sql', 'tests/patrol_activity_receipt_index.sql',
+  'migrations/20270101150542_jan_patrol_joint_service.sql', 'tests/jan_patrol_joint.sql',
   'tests/patrol_field_first_fixture.sql',
   'migrations/20261231022000_guard_workflow_flags_and_conflict_reviews.sql',
   'migrations/20261231023000_patrol_field_first_save_and_flag.sql',

@@ -104,6 +104,44 @@ function patrolReport(count: number): PatrolReport {
 }
 
 describe('shared report PDF layout', () => {
+  it('renders complete names, signed PAT, site-local times and protected thumbnails only on internal PDFs', async () => {
+    const report = patrolReport(1)
+    report.generatedAt = '2027-01-01T06:54:00Z'
+    const row = report.rows[0]
+    Object.assign(row, {
+      timeZone: 'America/New_York', completedAt: '2027-01-01T06:09:00Z', serviceDate: '2027-01-01',
+      employeeName: 'Taylor Morgan Northgate Verifiable', routeName: 'Patrol North Extended Test Route',
+      reportNumber: 'PAT-20261231-4-S1', photoIds: ['protected-photo'],
+    })
+    const calls: string[] = []
+    const image = async (id: string) => {
+      calls.push(id)
+      // Synthetic one-pixel JPEG.
+      return 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/2Q=='
+    }
+    const bytes = await patrolReportPdf(report, 'internal', image)
+    const pdf = await PDFDocument.load(bytes, { updateMetadata: false })
+    expect(pdf.getCreator()).toBe('Guardianship Security')
+    expect(pdf.getProducer()).toBe('Guardianship Security')
+    expect(pdf.getPage(0).node.normalizedEntries().XObject.keys()).toHaveLength(1)
+    const content = (await textByPage(bytes)).flat().join(' ').replaceAll(/\s+/g, ' ')
+    for (const value of ['1:09 AM EST', '1:54 AM EST', 'Northgate', 'Verifiable', 'Extended', 'Test Route', 'PAT-20261231-4-S1']) {
+      expect(content).toContain(value)
+    }
+    expect(content).not.toContain('MST')
+    const client = await patrolReportPdf(report, 'client', image)
+    expect(calls).toEqual(['protected-photo'])
+    expect((await textByPage(client)).flat().join(' ')).not.toMatch(/PAT-|Taylor|Northgate/)
+    expect((await PDFDocument.load(client)).getPage(0).node.normalizedEntries().XObject.keys()).toHaveLength(0)
+  })
+
+  it('counts each shared slot once without dropping individual evidence', () => {
+    const report = patrolReport(8)
+    report.rows.forEach((row,index) => Object.assign(row, {
+      sharedPatrolId: 'team', stopId: 'stop', hitNumber: index % 4 + 1, status: index < 4 ? 'missed' : 'completed',
+    }))
+    expect(patrolSelectionSummary(report.rows)).toMatchObject({ required: 4, completed: 4, missed: 0, evidence: 8 })
+  })
   it('exports only the matching patrol set, including its totals, correct Excel filter row and safe client fields', async () => {
     const report = patrolReport(60)
     report.rows = [

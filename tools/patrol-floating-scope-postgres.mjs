@@ -237,6 +237,19 @@ export async function testFloatingPatrolScope({ sql, read, migrationBody, check,
   const nativeDraft = materialize(), nativeSuccessor = newShiftFor(nativeDraft, successor)
   publish(nativeDraft)
   check(getScope(nativeSuccessor).status, 'native_route', 'Native continuity takes precedence during actual publication')
+  const beforeConnections = protectedSnapshot()
+  sql(read('supabase/migrations/20270101150627_jan_patrol_connection_review.sql'))
+  check(protectedSnapshot(), beforeConnections, 'Connection review upgrade never writes schedule or patrol data')
+  check(getScope(nativeSuccessor).status, 'native_route', 'An exact verified link still takes priority')
+  check(sql(context() + `select exists(select from jsonb_array_elements(public.get_patrol_workspace()->'scheduleCandidates') c
+    where c->>'shiftId'='${nativeSuccessor}' and c->>'employeeId'='${guard}');`), 't', 'Another route may be connected for the same approved employee')
   check(sql(`select count(*) from private.floating_patrol_scope_approvals where shift_id='${nativeSuccessor}' and employee_id='${guard}';`),
     '0', 'Publication does not copy a revocation onto an already governed native route')
+  const revised = materialize(), moved = newShiftFor(revised, nativeSuccessor)
+  sql(`update public.shifts set ends_at=ends_at+interval '5 minutes' where id='${moved}';`)
+  publish(revised)
+  check(sql(`select count(*) from private.patrol_schedule_continuity
+    where target_schedule_id='${revised}' and status='review_required';`), '1', 'Republishing a changed schedule records a review without rewriting any history')
+  check(sql(context() + `select jsonb_array_length(private.patrol_schedule_continuity_issues_v1()) > 0;`), 't', 'Changed links remain visible to Operations')
+  check(getScope(moved).status === 'native_route', false, 'A pending connection is not authorization')
 }

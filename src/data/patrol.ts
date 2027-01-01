@@ -6,6 +6,7 @@ import { getSupabaseClient } from '../lib/supabase'
 import { checkpointVideoLength } from '../patrol/checkpointVideoLength'
 import { captureMetadata } from '../patrol/evidenceCapture'
 import { evidenceFileIssue } from '../patrol/checkpointPolicy'
+import { patrolSelectionSummary } from '../reports/patrolReportSummary'
 
 const requirementSchema = z.object({
   dayOfWeek: z.number().int().min(0).max(6), id: z.string().uuid(), label: z.string(),
@@ -47,6 +48,7 @@ const hitSchema = z.object({
 })
 
 const obligationSchema = z.object({
+  sharedFiled: z.boolean().optional(), sharedCredited: z.boolean().optional(), sharedDisputed: z.boolean().optional(),
   lateFilingAllowed: z.boolean().optional(),
   allowPhotos: z.boolean(), allowVideos: z.boolean(), completedHitId: z.string().uuid().nullable(),
   dueEndAt: z.string(), dueStartAt: z.string(), evidenceInstructions: z.string().nullable(),
@@ -67,6 +69,7 @@ const makeupWorkSchema = makeupObligationSchema.omit({ id: true })
   .transform(({ obligationId, ...work }) => ({ ...work, id: obligationId }))
 
 const assignmentSchema = z.object({
+  sharedPatrolId: z.string().uuid().nullish(),
   employeeId: z.string().uuid(), employeeName: z.string(), endsAt: z.string(), hits: z.array(hitSchema),
   id: z.string().uuid(), makeupObligations: z.array(makeupObligationSchema).default([]), obligations: z.array(obligationSchema), requiresArmed: z.boolean(),
   routeId: z.string().uuid(), routeName: z.string(), routeVersionId: z.string().uuid(), serviceDate: z.string(),
@@ -108,11 +111,15 @@ const workspaceSchema = z.object({
     targetShiftId: z.string().uuid().nullable(), scheduleId: z.string().uuid(), employeeId: z.string().uuid(),
     employeeName: z.string(), routeId: z.string().uuid(), routeName: z.string(),
     reason: z.enum(['unchanged', 'shift_changed', 'employee_changed', 'shift_removed', 'lineage_missing', 'prior_review', 'ambiguous_lineage']), createdAt: z.string(),
-  })).max(100).optional(),
+  })).optional(),
   continuityIssuesTruncated: z.boolean().optional(),
 })
 
 const reportRowSchema = z.object({
+  reportNumber: z.string().regex(/^PAT-\d{8}-\d+(-S\d+)?$/).nullish(),
+  photoIds: z.array(z.string().uuid()).optional(), timeZone: z.string().min(1).optional(),
+  assignmentId: z.string().uuid().optional(), sharedPatrolId: z.string().uuid().nullish(),
+  stopId: z.string().uuid().optional(), employeeId: z.string().uuid().optional(),
   armed: z.boolean(), completedAt: z.string().nullable(), dueEndAt: z.string(), dueStartAt: z.string(),
   employeeName: z.string(), employeeNumber: z.string().nullable(), evidenceCount: z.number(), hitNumber: z.number().nullable(),
   locationLabel: z.string(), locationStatus: z.string().nullable(), note: z.string().nullable(), obligationId: z.string().uuid().nullable(),
@@ -416,9 +423,11 @@ export async function revisePatrolVisit(hit: PatrolHit, changes: Observation, re
   return z.literal(hit.id).parse(data)
 }
 
-export async function signPatrolVisit(hitId: string, signedName: string, requestId: string, current: Observation) {
+export async function signPatrolVisit(hitId: string, signedName: string, requestId: string,
+  current: Observation & Partial<Pick<PatrolHit, 'evidence'>>) {
+  const evidenceIds = current.evidence?.filter(file => file.status === 'stored').map(file => file.id).sort()
   const { data, error } = await getSupabaseClient().rpc('sign_patrol_visit_v2', {
-    expected_observation: observation(current),
+    expected_observation: { ...observation(current), ...(evidenceIds?.length ? { evidenceIds } : {}) },
     target_hit_id: hitId, target_signed_name: signedName, target_request_id: requestId,
   })
   if (error) throw messageFromError(error, 'The visit signature could not be saved.')
@@ -457,32 +466,29 @@ export async function assignPatrolMakeup(obligationId: string, assignmentId: str
   return z.string().uuid().parse(data)
 }
 
-export async function getPatrolReport(from: string, through: string): Promise<PatrolReport> {
-  const client = getSupabaseClient()
-  const parameters = { target_from: from, target_through: through }
-  const [baseResult, supplementResult] = await Promise.all([
-    client.rpc('get_patrol_report', parameters), client.rpc('get_patrol_report_supplement', parameters),
-  ])
-  if (baseResult.error) throw messageFromError(baseResult.error, 'The Patrol Activity report could not be loaded.')
-  if (supplementResult.error) throw messageFromError(supplementResult.error, 'Supplemental Patrol activity could not be loaded.')
-  const base = z.object({
-    canExport: z.boolean(), generatedAt: z.string(), rows: z.array(reportRowSchema.omit({ classification: true, recordId: true }).extend({ obligationId: z.string().uuid() })),
-    summary: z.object({ completed: z.number(), evidence: z.number(), extra: z.number(), incidents: z.number(), missed: z.number(), required: z.number() }),
-  }).parse(baseResult.data)
-  const supplement = z.object({
-    rows: z.array(reportRowSchema), summary: z.object({ makeupAssigned: z.number(), makeupCompleted: z.number() }),
-  }).parse(supplementResult.data)
-  return patrolReportSchema.parse({
-    ...base,
-    rows: [
-      ...base.rows.map((row) => ({ ...row, classification: 'required' as const, recordId: row.obligationId })),
-      ...supplement.rows,
-    ].sort((left, right) => right.serviceDate.localeCompare(left.serviceDate)
-      || left.routeName.localeCompare(right.routeName)
-      || left.locationLabel.localeCompare(right.locationLabel)
-      || left.classification.localeCompare(right.classification)),
-    summary: { ...base.summary, ...supplement.summary },
+export async function getPatrolReport(from: string, through: string, training = false): Promise<PatrolReport> {
+  const { data, error } = await getSupabaseClient().rpc('patrol_activity_index_v1', {
+    target_training: training, target_from: from, target_through: through,
   })
+  if (error) throw messageFromError(error, 'The Patrol Activity report could not be loaded.')
+  const report = patrolReportSchema.omit({ summary: true }).extend({
+    training: z.literal(training),
+    rows: z.array(reportRowSchema.required({ timeZone: true, photoIds: true, stopId: true, assignmentId: true, employeeId: true })),
+  }).parse(data)
+  return { ...report, summary: patrolSelectionSummary(report.rows) }
+}
+
+export async function findPatrolSubmissions(search: string, training: boolean) {
+  const { data, error } = await getSupabaseClient().rpc('patrol_activity_index_v1', {
+    target_training: training, target_search: search,
+  })
+  if (error) throw messageFromError(error, 'Patrol submissions could not be verified.')
+  return z.object({ training: z.literal(training), connections: z.array(z.object({
+    assignmentId: z.string().uuid(), serviceDate: z.iso.date(), routeName: z.string(), employeeName: z.string(),
+    sharedPatrolId: z.string().uuid().nullable(), sharedCompleted: z.number().nonnegative().nullable(),
+    required: z.number().nonnegative(), completed: z.number().nonnegative(),
+    reports: z.array(submittedReport.extend({ visitCount: z.number().int().positive() })),
+  })).max(201) }).parse(data).connections
 }
 
 export async function authorizePatrolReportExport(from: string, through: string, profile: 'internal' | 'client', format: 'xlsx' | 'csv' | 'pdf'): Promise<string> {
@@ -501,7 +507,7 @@ async function apiHeaders(): Promise<Headers> {
 
 async function readApiError(response: Response, fallback: string): Promise<Error> {
   const payload = await response.json().catch(() => null) as { detail?: string, error?: string } | null
-  return new Error(payload?.detail || payload?.error?.replaceAll('_', ' ') || fallback)
+  return Object.assign(new Error(payload?.detail || payload?.error?.replaceAll('_', ' ') || fallback), { status: response.status })
 }
 
 // A reselected video has a new File identity. Read every byte like Sygilant,
@@ -587,7 +593,12 @@ export async function uploadPatrolEvidence(hitId: string, file: File, onProgress
           throw new Error('The existing transfer could not be verified.')
         }
       },
-      onError: () => reject(new Error('Evidence transfer was interrupted. Retry to check the existing upload.')),
+      onError: error => {
+        const status = 'originalResponse' in error ? error.originalResponse?.getStatus() : undefined
+        reject(Object.assign(new Error(status === 401 || status === 403
+          ? 'Evidence access could not be confirmed. Sign in again or contact Dispatch.'
+          : 'Evidence transfer was interrupted. Retry to check the existing upload.'), { status }))
+      },
       onProgress: (uploaded, total) => {
         const prepared = mediaKind === 'video' ? 15 : 0
         onProgress(prepared + (total > 0 ? Math.round((uploaded / total) * (95 - prepared)) : 0))
@@ -629,6 +640,17 @@ export async function openPatrolEvidence(evidenceId: string, action: 'preview' |
   anchor.rel = 'noopener'
   anchor.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+export async function fetchPatrolPhoto(evidenceId: string): Promise<Blob> {
+  const id = z.string().uuid().parse(evidenceId)
+  const response = await fetch(`/api/v1/patrol/evidence/${id}/content?action=preview`, {
+    headers: await apiHeaders(), cache: 'no-store', signal: AbortSignal.timeout(20_000),
+  })
+  if (!response.ok) throw await readApiError(response, 'The protected photo could not be opened.')
+  const photo = await response.blob()
+  if (!/^image\/(jpeg|png|webp)$/i.test(photo.type)) throw new Error('Unexpected evidence type.')
+  return photo
 }
 
 export function formatPatrolDateTime(value: string, timeZone: string): string {

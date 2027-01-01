@@ -1,5 +1,11 @@
 # SygShift Development Log
 
+## 01/01/2027 - Patrol visit recovery and shared service
+
+- Separate verified evidence storage from visit filing; reset signatures on verified additions and protect submitted PATs. Keep bounded, identity-specific retry for interrupted work.
+- Reconcile the same published service across officers without replacing their signatures. Review competing credit separately. Add PAT lookup, internal site-time previews and independent route review.
+- Mandatory isolation, continuity, field and report regressions; seven forward migrations with repeat rollback verification. See [release notes](docs/changelogs/CHANGELOG_2027-01-01_SYGSHIFT_PATROL_TEAM_SERVICE.md) for the release boundary and phone checks.
+
 ## 12/31/2026 - Patrol media recovery, End of Shift handoff and isolated Week grid publishing
 
 - Verify uploaded files with Worker-supported manual handling of private storage responses. Background push now rejects redirects and preserves the existing bounded retry policy.

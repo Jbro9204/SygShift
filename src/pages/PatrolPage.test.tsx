@@ -9,6 +9,7 @@ import { RecoveryContext } from '../hooks/useScopedRecovery'
 import { bindRecoveryOwner, clearScopedRecovery, createScopedRecovery } from '../lib/scopedRecovery'
 
 const dataMocks = vi.hoisted(() => ({
+  findPatrolSubmissions: vi.fn(),
   assignPatrolMakeup: vi.fn(),
   getPatrolWorkspace: vi.fn(),
   linkPatrolRouteShift: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('../data/patrol', async (loadOriginal) => {
   const original = await loadOriginal<typeof import('../data/patrol')>()
   return {
     ...original,
+    findPatrolSubmissions: dataMocks.findPatrolSubmissions,
     assignPatrolMakeup: dataMocks.assignPatrolMakeup,
     getPatrolWorkspace: dataMocks.getPatrolWorkspace,
     linkPatrolRouteShift: dataMocks.linkPatrolRouteShift,
@@ -580,6 +582,58 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
     fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: note } })
   }
+  it('queues camera evidence before an outcome and retries on reconnect without filing or transferring it twice', async () => {
+    const { fixture, active } = windowFixture(opening)
+    const file = photo('camera')
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(Object.assign(new Error('Transfer unavailable'), { status: 503 }))
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    const camera = screen.getByLabelText('Take photo')
+    expect(camera).toHaveAttribute('capture', 'environment')
+    expect(screen.getAllByText('Choose from library').length).toBeGreaterThan(0)
+    fireEvent.change(camera, { target: { files: [file] } })
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+    enterObservation()
+    await screen.findByText(/draft will retry automatically/)
+    reflectDraft(active)
+    for (let index = 0; index < 24; index++) fireEvent(window, new Event('online'))
+    await screen.findByText(/Evidence saved to draft/)
+    expect(dataMocks.savePatrolHit.mock.calls.every(([input]) => !input.submit)).toBe(true)
+    expect(dataMocks.uploadPatrolEvidence.mock.calls.map(([id, selected]) => [id, selected]))
+      .toEqual([[hitId, file], [hitId, file]])
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
+    expect(dataMocks.savePatrolHit.mock.calls.filter(([input]) => input.submit)).toHaveLength(1)
+  })
+
+  it('groups every file under its true hit and attaches new evidence to the unsigned report set only', async () => {
+    const { fixture, active, stop } = windowFixture(opening)
+    stop.hitNumber = 1
+    for (let i = 1; i < 4; i++) active.obligations.push({ ...stop, id: crypto.randomUUID(),
+      requirementId: crypto.randomUUID(), dueStartAt: new Date(Date.parse(opening) + i * 600_000).toISOString() })
+    reflectDraft(active)
+    const filed = active.hits[0]
+    Object.assign(filed, { status: 'submitted', submittedAt: opening, obligationId: active.obligations[3].id })
+    for (let i = 0; i < 8; i++) filed.evidence.push({ id: crypto.randomUUID(), filename: 'proof-' + i + '.jpg',
+      status: 'stored', kind: 'photo', byteSize: 100, createdAt: opening, durationSeconds: null, mimeType: 'image/jpeg' })
+    dataMocks.getPatrolVisitReceipts.mockResolvedValue({ officerName: 'Test Officer', reports: [],
+      visits: [{ hitId, signedAt: opening }] })
+    renderOperations('/patrol/my-patrol', fixture)
+    const evidence = await screen.findByRole('region', { name: 'Hit 4 evidence' })
+    expect(within(evidence).getAllByRole('button', { name: 'View' })).toHaveLength(8)
+    expect(within(evidence).getByText('proof-7.jpg')).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit hit' }))
+    dataMocks.getPatrolVisitReceipts.mockResolvedValue({ officerName: 'Test Officer', reports: [],
+      visits: [{ hitId, signedAt: null }] })
+    const added = photo('new proof')
+    fireEvent.change(screen.getByLabelText('Choose from library'), { target: { files: [added] } })
+    await screen.findByText(/Evidence saved: 603.jpg/)
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledExactlyOnceWith(hitId, added, expect.any(Function))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByRole('button', { name: 'Sign this visit' })).toBeDisabled()
+    expect(dataMocks.signPatrolVisit).not.toHaveBeenCalled()
+  })
   describe('offline tab recovery', () => {
     const path = '/patrol/my-patrol'
     afterEach(clearScopedRecovery)
@@ -1213,6 +1267,9 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Record extra hit' }))
     fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
     fireEvent.change(screen.getByLabelText(/Reason for extra hit/), { target: { value: 'Go' } })
+    fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: 'TEST ONLY Jan1 visit 1 corrected' } })
+    expect(screen.getByText(/Short notes save/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Submit patrol hit' })).toBeEnabled()
     fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: 'OK' } })
     expect(screen.getByText(/Short reasons save/)).toBeVisible()
     expect(screen.getByText(/Short notes save/)).toBeVisible()
@@ -1248,6 +1305,21 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     const calls = dataMocks.savePatrolHit.mock.calls.map(([input]) => input)
     expect(calls.map(input => input.submit)).toEqual(phase === 'final' ? [false,true,true] : phase === 'draft' ? [false,false] : [false])
     expect(new Set(calls.map(input => input.idempotencyKey)).size).toBe(1)
+  })
+
+  it('counts teammate filing once, keeps the personal draft and leaves disputed work open', async () => {
+    const { fixture, active, stop } = windowFixture(opening)
+    active.sharedPatrolId = crypto.randomUUID()
+    stop.sharedFiled = true
+    active.obligations.push({ ...stop, id: crypto.randomUUID(), requirementId: crypto.randomUUID(), sharedDisputed: true })
+    reflectDraft(active)
+    renderOperations('/patrol/my-patrol', fixture)
+    expect(await screen.findByText('50%')).toBeVisible()
+    expect(screen.getByText(/Shared visit filed. Credit pending/)).toBeVisible()
+    expect(screen.getByText(/Shared visit disputed/)).toBeVisible()
+    expect(screen.getByText('Saved draft · not submitted')).toBeVisible()
+    expect(screen.getAllByRole('button', { name: /Complete hit|Resume draft/ }).length).toBeGreaterThan(0)
+    expect(dataMocks.getPatrolVisitReceipts).not.toHaveBeenCalled()
   })
 
   it('excludes non-officer hits from progress, drafts and the personal signature panel', async () => {
@@ -1441,6 +1513,23 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
 })
 
 describe('Patrol Activity report access', () => {
+  it('finds a PAT across assignment pages only in the selected register', async () => {
+    const value = workspace()
+    dataMocks.getPatrolWorkspace.mockResolvedValue(value)
+    const number = 'PAT-20261231-4'
+    const { queryClient } = renderOperations('/patrol/operations', value)
+    dataMocks.findPatrolSubmissions.mockImplementation(async (_term, training) => training ? [{
+      assignmentId: value.assignments[0].id, serviceDate: '2027-01-01', routeName: 'Overnight training',
+      employeeName: 'Test officer', reports: [{ reportNumber: number, visitCount: 4 }], completed: 4, required: 4,
+    }] : [])
+    await act(async () => { queryClient.setQueryData(['session-context'], { employeeId: value.actor.employeeId, permissions: ['patrol.manage'] }) })
+    fireEvent.change(await screen.findByRole('searchbox', { name: 'Search Patrol' }), { target: { value: number } })
+    expect(await screen.findByText('No matching submissions in this register.')).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Search register'), { target: { value: 'training' } })
+    expect(await screen.findByText(number)).toBeVisible()
+    expect(await screen.findByText('4/4 required hits credited')).toBeVisible()
+    expect(dataMocks.findPatrolSubmissions).toHaveBeenCalledWith(number.toLowerCase(), true)
+  })
   it('keeps self-service patrol available without advertising an unauthorized report', async () => {
     const value = workspace(false)
     const { queryClient } = renderOperations('/patrol', value)
@@ -1481,6 +1570,41 @@ describe('Patrol schedule connection review', () => {
     dataMocks.reconcilePatrolScheduleConnection.mockReset()
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+  })
+
+  it('pages every flagged assignment independently and opens the exact last item without linking', async () => {
+    const value = reviewWorkspace()
+    const issue = value.continuityIssues![0]
+    value.continuityIssues = Array.from({ length: 101 }, (_, index) => ({
+      ...issue, id: crypto.randomUUID(), assignmentId: crypto.randomUUID(), employeeName: 'Review #' + (index + 1),
+    }))
+    const { queryClient } = renderOperations('/patrol/operations', value)
+    const list = within(await screen.findByRole('region', { name: 'Patrol connections needing review' }))
+    expect(list.getByText('Page 1 of 11')).toBeVisible()
+    expect(list.getAllByRole('article')).toHaveLength(10)
+    for (let n = 0; n < 10; n++) fireEvent.click(list.getByRole('button', { name: 'Next' }))
+    expect(list.getByText('Page 11 of 11')).toBeVisible()
+    expect(list.getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(list.getAllByRole('article')).toHaveLength(1)
+    fireEvent.click(list.getByRole('button', { name: 'Review connection' }))
+    expect(within(screen.getByRole('dialog')).getByText(/Review #101/)).toBeVisible()
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    await act(async () => { queryClient.setQueryData(['patrol-workspace'], { ...value, continuityIssues: [issue] }) })
+    expect(await list.findByText(/Employee A · Sample Route/)).toBeVisible()
+    expect(list.queryByRole('button', { name: 'Next' })).toBeNull()
+    expect(dataMocks.reconcilePatrolScheduleConnection).not.toHaveBeenCalled()
+  })
+
+  it.each(['published shift started', 'completed source', 'started removed shift'])('shows retained history without a replacement action: %s', async mode => {
+    const value = reviewWorkspace(mode === 'started removed shift')
+    value.serverTimestamp = '2027-01-01T13:00:00Z'
+    if (mode === 'published shift started') value.scheduleCandidates[0].startsAt = value.serverTimestamp
+    else value.continuityIssues![0].assignmentId = value.assignments[mode === 'completed source' ? 1 : 0].id
+    renderOperations('/patrol/operations', value)
+    const list = within(await screen.findByRole('region', { name: 'Patrol connections needing review' }))
+    expect(list.getByText(/Retained history · Read only/)).toBeVisible()
+    expect(list.queryByRole('button', { name: 'Review connection' })).toBeNull()
+    expect(dataMocks.reconcilePatrolScheduleConnection).not.toHaveBeenCalled()
   })
 
   it('reviews and explicitly confirms the exact current employee without automatically linking on open', async () => {
@@ -1567,6 +1691,28 @@ describe('Patrol Operations page', () => {
     dataMocks.linkPatrolRouteShift.mockResolvedValue(crypto.randomUUID())
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
+  })
+
+  it.each([true, false])('counts one shared plan across officer searches and holds disputed credit (disputed=%s)', async disputed => {
+    const value = workspace()
+    const first = value.assignments[0]
+    const slot = { ...first.obligations[0], status: 'completed' as const, sharedCredited: !disputed, sharedDisputed: disputed }
+    value.assignments = value.assignments.slice(0, 2).map((member, index) => ({
+      ...first, employeeName: member.employeeName, employeeId: member.employeeId, id: member.id,
+      sharedPatrolId: first.id, obligations: [{ ...slot, id: crypto.randomUUID() }],
+      hits: [{ id: crypto.randomUUID(), status: 'submitted', officerFiled: index === 0 }] as typeof first.hits,
+    }))
+    dataMocks.getPatrolWorkspace.mockResolvedValue(value)
+    renderOperations('/patrol/operations', value)
+    const stats = screen.getByRole('region', { name: 'Patrol status' })
+    expect(within(stats).getByText('Required hits').nextElementSibling).toHaveTextContent('1')
+    expect(within(stats).getByText('Completed').nextElementSibling).toHaveTextContent(disputed ? '0' : '1')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search Patrol' }), { target: { value: 'Completed Guard' } })
+    const row = within(screen.getByText('Shared patrol').closest('.patrol-operation-row') as HTMLElement)
+    expect(row.getByText('Current Guard · 1 visit filed')).toBeVisible()
+    expect(row.getByText('Completed Guard · 0 visits filed')).toBeVisible()
+    expect(row.getByText(disputed ? '0/1' : '1/1')).toBeVisible()
+    expect(row.getByText(disputed ? 'Needs review' : 'Completed')).toBeVisible()
   })
 
   it('selects the exact employee on a shared shift and reports truthful assignment states', async () => {

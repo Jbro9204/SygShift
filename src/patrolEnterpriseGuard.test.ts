@@ -83,7 +83,9 @@ describe('enterprise Patrol operations', () => {
     expect(evidenceBinding).toContain("evidence_record.uploaded_by <> target_actor_id")
     expect(evidenceBinding).toContain("status in ('pending_upload', 'stored')")
     expect(migration).toContain("'preview', 'download'")
-    expect(page).toContain('Recent protected evidence')
+    expect(page).toContain('className="patrol-evidence-library" key={hit.id}')
+    expect(page).toContain('files.map(evidence =>')
+    expect(page).toContain("action: 'preview', id: evidence.id")
   })
 
   it('keeps operational lists compact and provides complete Patrol reports', () => {
