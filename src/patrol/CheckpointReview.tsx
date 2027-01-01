@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { formatPatrolDateTime, type PatrolAssignment } from '../data/patrol'
 import { getSupabaseClient } from '../lib/supabase'
+import { recordedSiteTime } from './recordedSiteTime'
 
 const labels = {
   early: 'Before the visit window',
@@ -23,11 +24,17 @@ const labels = {
   short_observation_note: 'Observation note is shorter than the usual review length',
   location_not_configured: 'Location verification is not configured',
   short_extra_reason: 'Extra-visit reason is shorter than the usual review length',
+  fewer_than_two_photos: 'Fewer than two photos',
 }
 const rows = z.array(z.object({
   assignmentId: z.string().uuid(),
   hitId: z.string().uuid(),
   issues: z.array(z.enum(Object.keys(labels) as [keyof typeof labels, ...(keyof typeof labels)[]])),
+  timing: z.object({
+    startedAt: z.string().datetime({ offset: true }).nullable(), endedAt: z.string().datetime({ offset: true }).nullable(),
+    durationSeconds: z.number().int().nonnegative().nullable(),
+    scheduleRelation: z.enum(['early', 'late', 'on_time', 'unknown', 'unscheduled']),
+  }).nullish(),
   report: z.object({
     reportNumber: z.string().min(1), revision: z.number().int().positive(), submittedAt: z.string().datetime({ offset: true }),
     signedName: z.string(), signedAt: z.string().datetime({ offset: true }), status: z.enum(['in_review','approved','returned']),
@@ -53,13 +60,31 @@ export function CheckpointReview({ viewer, assignments }: { viewer: string; assi
     enabled: !!scope && ids.length > 0,
     gcTime: 0, retry: false, refetchOnWindowFocus: true,
   })
+  const stops = new Map<string, NonNullable<z.infer<typeof rows>[number]['timing']>[]>()
+  for (const row of review.data ?? []) {
+    const assignment = assignments.find(item => item.id === row.assignmentId)
+    const hit = assignment?.hits.find(item => item.id === row.hitId)
+    if (!row.timing || !hit?.stopId || hit.status !== 'submitted' || assignment?.employeeId === viewer) continue
+    const key = row.assignmentId + ':' + hit.stopId
+    const intervals = stops.get(key) ?? []
+    intervals.push(row.timing)
+    stops.set(key, intervals)
+  }
+  const totals = new Map([...stops].map(([key,intervals]) => [key, recordedSiteTime(intervals)]))
   const visible = review.data?.flatMap(row => {
     const assignment = assignments.find(item => item.id === row.assignmentId)
     const hit = assignment?.hits.find(item => item.id === row.hitId)
     if (!assignment || !hit || assignment.employeeId === viewer) return []
+    const siteSeconds = totals.get(row.assignmentId + ':' + hit.stopId)
     const date = (value: string | null) => value ? formatPatrolDateTime(value, assignment.timeZone) : 'Unknown'
     return [<li key={row.hitId}><strong>{assignment.employeeName} · {hit.locationLabel}</strong>
       <p>{assignment.routeName} · {hit.status === 'draft' ? 'Draft — not completed' : 'Filed'} · #{hit.id.slice(0, 8)}</p>
+      {row.timing && <p>Visit started {date(row.timing.startedAt)} · Finished {date(row.timing.endedAt)}
+        {' · '}Time recording visit: {row.timing.durationSeconds === null ? 'Unknown' :
+          Math.floor(row.timing.durationSeconds / 60) + ' min ' + row.timing.durationSeconds % 60 + ' sec'}
+        {' · '}Schedule: {row.timing.scheduleRelation.replaceAll('_', ' ')}</p>}
+      {row.timing && <p>Recorded time on site at this stop: {siteSeconds == null ? 'Unknown' :
+        Math.floor(siteSeconds / 60) + ' min ' + siteSeconds % 60 + ' sec'} · Active visit entries only, not proof of presence.</p>}
       {row.report && <>
         <p><strong>{row.report.reportNumber}</strong> · {row.report.status.replaceAll('_', ' ')} · Submitted {date(row.report.submittedAt)}</p>
         <p>Signed by {row.report.signedName} · {date(row.report.signedAt)}</p>

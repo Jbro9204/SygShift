@@ -35,9 +35,18 @@ export function patrolFieldRpc(name: string, input: Record<string, unknown> = {}
       visits: filed.map(hit => ({ hitId: hit.id, signedAt: signatures.has(hit.id) ? now : null })),
     }, error: null }
   }
-  if (name === 'sign_patrol_visit') {
+  if (name === 'revise_patrol_visit_v1') {
+    const visit = filed.find(hit => hit.id === input.target_hit_id)
+    if (!visit || reports.some(report => report.hitIds.includes(visit.id))
+      || typeof input.target_note !== 'string' || input.target_outcome !== 'secure') throw new Error('Wrong visit edit')
+    visit.note = input.target_note
+    signatures.delete(visit.id)
+    return { data: visit.id, error: null }
+  }
+  if (name === 'sign_patrol_visit_v2') {
     const visit = filed.find(hit => hit.id === input.target_hit_id)
     if (!visit || input.target_signed_name !== 'Test Officer' || !input.target_request_id) throw new Error('Wrong signer or visit')
+    if ((input.expected_observation as { note: string }).note !== visit.note) throw new Error('Stale signature')
     signatures.add(visit.id)
     return { data: { hitId: visit.id, signedAt: now }, error: null }
   }
@@ -52,6 +61,13 @@ export function patrolFieldRpc(name: string, input: Record<string, unknown> = {}
       revision: reports.length + 1, status: 'in_review', submittedAt: now, hitIds: pending.map(hit => hit.id) }
     reports.push(report)
     return { data: { ...report, assignmentId: assignment.id }, error: null }
+  }
+  if (name === 'file_patrol_visit_v1') {
+    const draft = assignment.hits.find(hit => hit.id === input.target_hit_id && hit.status === 'draft')
+    if (!draft || typeof input.target_finished_at !== 'string' || input.target_note !== draft.note) throw new Error('Wrong draft')
+    input = { ...input, target_client_recorded_at: draft.clientRecordedAt, target_classification: draft.classification,
+      target_stop_id: draft.stopId, target_submit: true, target_obligation_id: draft.obligationId }
+    name = 'save_patrol_hit'
   }
   const stop = assignment.obligations.find(item => item.id === input.target_obligation_id)
   if (name !== 'save_patrol_hit' || !stop || input.target_assignment_id !== assignment.id || input.target_stop_id !== stopId

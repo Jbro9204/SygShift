@@ -48,6 +48,36 @@ describe('patrol route data contracts', () => {
     expect(parsed.assignments[0].hits.map(item => item.clientRecordedAt)).toEqual([clientRecordedAt, null, undefined])
   })
 
+  it('maps canonical makeup obligation IDs without substituting the makeup or assignment ID', async () => {
+    const employeeId = crypto.randomUUID()
+    const assignmentId = crypto.randomUUID()
+    const makeup = {
+      assignmentId, makeupAssignmentId: crypto.randomUUID(), obligationId: crypto.randomUUID(), stopId: crypto.randomUUID(),
+      locationLabel: 'Test property', requirementId: crypto.randomUUID(), requirementLabel: 'Gate check', hitNumber: 2,
+      dueStartAt: '2026-12-31T16:30:00Z', dueEndAt: '2026-12-31T17:00:00Z', status: 'assigned',
+      allowPhotos: true, allowVideos: false, requireEvidence: true, evidenceInstructions: null, locationConfigured: false,
+      reason: 'Recheck gate', originalServiceDate: '2026-12-31', originalEmployeeName: 'Test guard',
+    }
+    rpc.mockImplementation(async (name: string) => ({ error: null, data: name === 'get_patrol_makeup_work'
+      ? [makeup, { ...makeup, assignmentId: crypto.randomUUID() }]
+      : {
+          actor: { employeeId, canExportReports: false, canManageAssignments: false, canManageExceptions: false,
+            canManageRoutes: false, canViewEvidence: false, canViewOperations: false },
+          assignments: [{ id: assignmentId, employeeId, employeeName: 'Test', routeId: crypto.randomUUID(), routeName: 'Route',
+            routeVersionId: crypto.randomUUID(), shiftId: crypto.randomUUID(), requiresArmed: false, serviceDate: '12/31/2026',
+            startsAt: makeup.dueStartAt, endsAt: makeup.dueEndAt, timeZone: 'America/Denver', status: 'active', obligations: [],
+            hits: [{ id: crypto.randomUUID(), stopId: makeup.stopId, obligationId: makeup.obligationId, classification: 'makeup',
+              status: 'submitted', officerFiled: false, outcome: 'secure', locationLabel: makeup.locationLabel, note: null,
+              extraReason: null, locationStatus: 'not_configured', submittedAt: makeup.dueEndAt, evidence: [] }] }],
+          locations: [], makeupQueue: [], routes: [], scheduleCandidates: [],
+        } }))
+    const [assignment] = (await getPatrolWorkspace()).assignments
+    expect(assignment.hits[0].officerFiled).toBe(false)
+    expect(assignment.makeupObligations).toEqual([expect.objectContaining({
+      assignmentId, makeupAssignmentId: makeup.makeupAssignmentId, id: makeup.obligationId, completedHitId: null,
+    })])
+  })
+
   it('passes the exact request identity and expected version to the backend', async () => {
     const route = { ...input(), id: crypto.randomUUID(), expectedVersionId: crypto.randomUUID() }
     rpc.mockResolvedValue({ error: null, data: route.id })

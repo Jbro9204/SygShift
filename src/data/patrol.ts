@@ -36,6 +36,7 @@ const evidenceSchema = z.object({
 })
 
 const hitSchema = z.object({
+  officerFiled: z.boolean().optional(),
   classification: z.enum(['required', 'makeup', 'extra']), evidence: z.array(evidenceSchema),
   clientRecordedAt: z.string().nullish(),
   extraReason: z.string().nullable(), id: z.string().uuid(), locationLabel: z.string(),
@@ -46,6 +47,7 @@ const hitSchema = z.object({
 })
 
 const obligationSchema = z.object({
+  lateFilingAllowed: z.boolean().optional(),
   allowPhotos: z.boolean(), allowVideos: z.boolean(), completedHitId: z.string().uuid().nullable(),
   dueEndAt: z.string(), dueStartAt: z.string(), evidenceInstructions: z.string().nullable(),
   hitNumber: z.number().int(), id: z.string().uuid(), locationConfigured: z.boolean(), locationLabel: z.string(),
@@ -57,6 +59,12 @@ const makeupObligationSchema = obligationSchema.extend({
   assignmentId: z.string().uuid(), makeupAssignmentId: z.string().uuid(), originalEmployeeName: z.string(),
   originalServiceDate: z.string(), reason: z.string(), status: z.literal('assigned'),
 })
+
+// get_patrol_makeup_work calls the original obligation "obligationId".
+// Keep that separate from the new assignment and its makeup request ID.
+const makeupWorkSchema = makeupObligationSchema.omit({ id: true })
+  .extend({ obligationId: z.string().uuid(), completedHitId: z.null().default(null) })
+  .transform(({ obligationId, ...work }) => ({ ...work, id: obligationId }))
 
 const assignmentSchema = z.object({
   employeeId: z.string().uuid(), employeeName: z.string(), endsAt: z.string(), hits: z.array(hitSchema),
@@ -266,6 +274,8 @@ export class PatrolRouteSaveError extends Error {
 export class PatrolWindowError extends Error {}
 
 export interface SavePatrolHitInput {
+  finishedAt?: string
+  continuous?: boolean
   accuracyMeters?: number | null; assignmentId: string; classification: 'required' | 'makeup' | 'extra'
   clientRecordedAt?: string | null; extraReason?: string | null; hitId?: string | null; idempotencyKey: string
   latitude?: number | null; locationStatus: 'not_configured' | 'verified' | 'outside_geofence' | 'unavailable' | 'declined'
@@ -285,7 +295,7 @@ export async function getPatrolWorkspace(): Promise<PatrolWorkspace> {
   if (workspaceResult.error) throw messageFromError(workspaceResult.error, 'Patrol could not be loaded.')
   if (makeupResult.error) throw messageFromError(makeupResult.error, 'Assigned makeup patrol work could not be loaded.')
   const workspace = workspaceSchema.parse(workspaceResult.data)
-  const makeupWork = z.array(makeupObligationSchema).parse(makeupResult.data)
+  const makeupWork = z.array(makeupWorkSchema).parse(makeupResult.data)
   return {
     ...workspace,
     assignments: workspace.assignments.map((assignment) => ({
@@ -359,6 +369,15 @@ export async function unlinkPatrolRouteShift(assignmentId: string, shiftId: stri
 }
 
 export async function savePatrolHit(input: SavePatrolHitInput): Promise<string> {
+  if (input.submit && input.hitId && input.finishedAt) {
+    const { data, error } = await getSupabaseClient().rpc('file_patrol_visit_v1', {
+      target_assignment_id: input.assignmentId, target_hit_id: input.hitId, target_idempotency_key: input.idempotencyKey,
+      target_outcome: input.outcome, target_note: input.note, target_extra_reason: input.extraReason ?? null,
+      target_finished_at: input.finishedAt, target_continuous: input.continuous === true,
+    })
+    if (error) throw messageFromError(error, 'The patrol visit could not be filed.')
+    return z.literal(input.hitId).parse(data)
+  }
   const { data, error } = await getSupabaseClient().rpc('save_patrol_hit', {
     target_accuracy_meters: input.accuracyMeters ?? null, target_assignment_id: input.assignmentId,
     target_classification: input.classification, target_client_recorded_at: input.clientRecordedAt ?? null,
@@ -382,8 +401,24 @@ const submittedReport = z.object({
   status: z.enum(['in_review', 'returned', 'approved']), submittedAt: z.string().datetime({ offset: true }),
 })
 
-export async function signPatrolVisit(hitId: string, signedName: string, requestId: string) {
-  const { data, error } = await getSupabaseClient().rpc('sign_patrol_visit', {
+type Observation = Pick<PatrolHit, 'outcome' | 'note' | 'extraReason'>
+
+function observation({ outcome, note, extraReason }: Observation): Observation {
+  return { outcome, note, extraReason }
+}
+
+export async function revisePatrolVisit(hit: PatrolHit, changes: Observation, requestId: string) {
+  const { data, error } = await getSupabaseClient().rpc('revise_patrol_visit_v1', {
+    target_hit_id: hit.id, expected_observation: observation(hit), target_request_id: requestId,
+    target_outcome: changes.outcome, target_note: changes.note, target_extra_reason: changes.extraReason,
+  })
+  if (error) throw messageFromError(error, 'The visit correction could not be saved.')
+  return z.literal(hit.id).parse(data)
+}
+
+export async function signPatrolVisit(hitId: string, signedName: string, requestId: string, current: Observation) {
+  const { data, error } = await getSupabaseClient().rpc('sign_patrol_visit_v2', {
+    expected_observation: observation(current),
     target_hit_id: hitId, target_signed_name: signedName, target_request_id: requestId,
   })
   if (error) throw messageFromError(error, 'The visit signature could not be saved.')

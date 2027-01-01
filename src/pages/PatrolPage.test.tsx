@@ -725,8 +725,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     dataMocks.getPatrolWorkspace.mockResolvedValue(fresh)
     dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(undefined)
     renderOperations('/patrol/my-patrol', fixture)
-    expect(screen.queryByRole('button', { name: 'Complete hit' })).toBeNull()
-    fireEvent.click(await screen.findByRole('button', { name: 'Record observation' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
     const dialog = screen.getByRole('dialog')
     expect(dialog).toHaveTextContent('Sample stop · Hit 2')
     expect(dialog).toHaveTextContent('Scheduled · Site time (America/Denver)')
@@ -735,14 +734,14 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [photo('gate')] } })
     clock.mockReturnValue(Date.parse(opening))
     expect(dialog).toHaveTextContent('09/06/2026, 9:59:00 PM (21:59:00) MDT')
-    expect(dialog).toHaveTextContent('repeat the visit at or after opening')
-    expect(dialog).toHaveTextContent('contact Dispatch')
+    expect(dialog).not.toHaveTextContent('repeat the visit at or after opening')
     fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
     await screen.findByText(/Draft saved. 603.jpg pending/)
+    clock.mockReturnValue(Date.parse(opening) + 300_000)
     fireEvent(window, new Event('online'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
-    expect(dataMocks.savePatrolHit.mock.calls.at(-1)?.[0]).toMatchObject({ submit: true, obligationId: stop.id, clientRecordedAt: oneMinuteEarly, note })
+    expect(dataMocks.savePatrolHit.mock.calls.at(-1)?.[0]).toMatchObject({ submit: true, obligationId: stop.id, clientRecordedAt: oneMinuteEarly, finishedAt: opening, continuous: true, note })
   })
   it.each([opening, '2026-09-07T04:00:00.001Z'])('accepts an open required window at %s', async instant => {
     const { fixture } = windowFixture(instant)
@@ -762,14 +761,14 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
       status: 'draft', stopId: stop.stopId, submittedAt: null, evidence: [{ id: crypto.randomUUID(), status: 'stored',
         filename: 'original.jpg', kind: 'photo', mimeType: 'image/jpeg', byteSize: 10, durationSeconds: null, createdAt: opening }] })
     renderOperations('/patrol/my-patrol', fixture)
-    fireEvent.click(await screen.findByRole('button', { name: 'Review draft' }))
-    expect(screen.getByRole('dialog')).toHaveTextContent(original ? 'This observation was before opening.' : 'Original observation: Unavailable')
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent(original ? 'Original observation:' : 'Original observation: Unavailable')
     expect(screen.getByRole('dialog')).toHaveTextContent('1 verified attachments')
     expect(screen.getByRole('button', { name: 'Submit patrol hit' })).toBeVisible()
     fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: note + ' on arrival.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
     await waitFor(() => expect(dataMocks.savePatrolHit).toHaveBeenCalledWith(expect.objectContaining({
-      submit: true, hitId, clientRecordedAt: original ?? null, obligationId: stop.id, note: note + ' on arrival.',
+      submit: true, hitId, continuous: false, clientRecordedAt: original ?? null, obligationId: stop.id, note: note + ' on arrival.',
     })))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     fireEvent.click(screen.getByRole('button', { name: 'Record repeat visit' }))
@@ -845,7 +844,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(outcome).toHaveFocus()
     expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
     expect(dataMocks.uploadPatrolEvidence).not.toHaveBeenCalled()
-    expect(screen.getByText('603.jpg')).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Visit media' })).toHaveTextContent('603.jpg')
     fireEvent.change(outcome, { target: { value: choice } })
     fireEvent.click(submit)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -916,6 +915,20 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(dataMocks.savePatrolHit.mock.calls[0][0]).toMatchObject({latitude:10.12345,longitude:20.12345,accuracyMeters:15})
     expect(sample).toHaveBeenCalledTimes(1)
   })
+  it('allows only server-confirmed late filing and refuses a newly claimed makeup before writing', async () => {
+    const { fixture, stop } = windowFixture(opening)
+    stop.status = 'missed'
+    stop.lateFilingAllowed = true
+    const claimed = structuredClone(fixture)
+    claimed.assignments[0].obligations[0].lateFilingAllowed = false
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    dataMocks.getPatrolWorkspace.mockResolvedValueOnce(claimed)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    expect(await screen.findByText(/assigned stop changed/)).toBeVisible()
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+  })
   it('does not record waived, missed or closed obligations as performed', async () => {
     const {fixture,active}=patrolFixture()
     active.obligations[0].status='waived'
@@ -971,7 +984,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     const select=screen.getByLabelText('Patrol stop')
     fireEvent.change(select,{target:{value:next.stopId}})
     fireEvent.click(screen.getByRole('button',{name:'Keep this stop'}))
-    expect(screen.getByText('603.jpg')).toBeVisible()
+    expect(screen.getByRole('region', { name: 'Visit media' })).toHaveTextContent('603.jpg')
     fireEvent.change(select,{target:{value:next.stopId}})
     fireEvent.click(screen.getByRole('button',{name:'Switch and clear entries'}))
     await act(async()=>sample.mock.calls[0][0]({coords:{latitude:1,longitude:2,accuracy:9},timestamp:Date.now()}))
@@ -1121,7 +1134,8 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: 'OK' } })
     expect(screen.getByText(/Short reasons save/)).toBeVisible()
     expect(screen.getByText(/Short notes save/)).toBeVisible()
-    expect(screen.getByText(/missing location setup alone/)).toBeVisible()
+    expect(screen.getByText('Location verification not configured')).toBeVisible()
+    expect(screen.queryByText(/supervisor review|without completion credit/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(dataMocks.savePatrolHit).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1152,6 +1166,21 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     const calls = dataMocks.savePatrolHit.mock.calls.map(([input]) => input)
     expect(calls.map(input => input.submit)).toEqual(phase === 'final' ? [false,true,true] : phase === 'draft' ? [false,false] : [false])
     expect(new Set(calls.map(input => input.idempotencyKey)).size).toBe(1)
+  })
+
+  it('excludes non-officer hits from progress, drafts and the personal signature panel', async () => {
+    const { fixture, active, stop } = windowFixture(opening)
+    const other = { officerFiled: false, classification: 'required', extraReason: null, locationLabel: stop.locationLabel,
+      locationStatus: 'not_configured', note: 'Manager observation', obligationId: stop.id,
+      outcome: 'secure', stopId: stop.stopId } as const
+    active.hits.push({ ...other, id: hitId, evidence: [], status: 'submitted', submittedAt: opening },
+      { ...other, id: crypto.randomUUID(), evidence: [], status: 'draft', submittedAt: null })
+    renderOperations('/patrol/my-patrol', fixture)
+    expect(await screen.findByText('0%')).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Visit signatures' })).toBeNull()
+    expect(dataMocks.getPatrolVisitReceipts).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Complete hit' }))
+    expect(screen.getByLabelText(/Patrol note/)).toHaveValue('')
   })
 
   it('signs with the server name, refreshes receipts, then submits only the new visit after a remount', async () => {

@@ -114,6 +114,9 @@ describe('shared report PDF layout', () => {
       { ...report.rows[4], status: 'missed', completedAt: null, outcome: null },
     ]
     expect(patrolSelectionSummary(report.rows)).toEqual({ completed: 1, evidence: 7, extra: 1, incidents: 1, makeupAssigned: 1, makeupCompleted: 1, missed: 1, required: 2 })
+    Object.assign(report.rows[0], { startedAt: '2026-09-24T12:01:39Z', endedAt: '2026-09-24T13:12:55Z',
+      durationSeconds: 4276, siteSeconds: 3897, scheduleRelation: 'private-relation',
+      timing: { flags: ['fewer_than_two_photos'], startedAt: 'private-visit-start' } })
     const sheet = patrolReportSheet(report, 'client')
     expect(sheet.rows).toContainEqual(['Required hits', 2])
     expect(sheet.rows).toContainEqual(['Evidence files', 7])
@@ -129,6 +132,7 @@ describe('shared report PDF layout', () => {
     expect(internal).toContain('Private Officer')
     const pdf = (await textByPage(await patrolReportPdf(report, 'client'))).flat().join(' ')
     for (const output of [csv, JSON.stringify(sheet.rows), pdf]) {
+      expect(output).not.toMatch(/durationSeconds|siteSeconds|private-relation|fewer_than_two_photos|private-visit-start|06:01|07:12|4276|3897/)
       expect(output).not.toMatch(/Private Officer|SYG-1100|internal only|Location Verification|Verified/)
       expect(output).toContain('09/24/2026')
       expect(output).toContain('10:00 AM MDT')

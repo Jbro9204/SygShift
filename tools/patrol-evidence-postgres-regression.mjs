@@ -94,6 +94,8 @@ const rehearsal = [
   between('create or replace function private.announcement_visible_to_current_user(', 'create or replace function private.operational_email_address(', announcements),
   migrationBody('migrations/20261231235100_patrol_field_visit_submit_and_scope.sql'),
   read('tests/patrol_visit_submit.sql'),
+  migrationBody('migrations/20261231235400_patrol_hit_credit_and_timing.sql'),
+  read('tests/patrol_hit_credit_and_timing.sql'),
   'rollback;',
 ].join('\n')
 for (const [keyword, expected] of [['begin;',1], ['commit;',0], ['rollback;',1]]) {
@@ -108,6 +110,8 @@ try {
   assert.equal(sql(rehearsal), '')
   assert.equal(sql("select to_regclass('private.guard_workflow_exceptions') is null"), 't')
   assert.equal(sql("select to_regclass('private.patrol_assignment_submissions') is null"), 't')
+  assert.equal(sql("select to_regclass('private.patrol_hit_timing') is null"), 't')
+  console.log('Patrol filing, timed receipts, signed edits and scoped review passed.')
   console.log('Patrol visit signatures, supplements, scoped review, employee notices and schedules passed.')
   console.log('Field-first checkpoints: exception credit isolation, exact retries, verified proof and scoped supervisor review passed.')
   assert.equal(sql(['begin;', 'set local plpgsql.check_asserts=on;',

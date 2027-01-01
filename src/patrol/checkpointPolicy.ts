@@ -6,7 +6,8 @@ export function openPatrol(assignment: PatrolAssignment) {
 }
 
 export function outstanding(obligation: PatrolObligation) {
-  return !obligation.completedHitId && ['scheduled', 'due', 'late'].includes(obligation.status)
+  return !obligation.completedHitId && (['scheduled', 'due', 'late'].includes(obligation.status)
+    || (obligation.status === 'missed' && obligation.lateFilingAllowed === true))
 }
 
 // Only compare published instants, never a viewer-local clock string or an

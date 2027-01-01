@@ -47,14 +47,15 @@ test('Guard patrol saves Hit 1 without credit, files other visits and resumes th
     await expect(rows.nth(n - 1)).toContainText('Completed and recorded')
   }
   await fill(4)
-  await expect(dialog.getByText(/submit this observation for review/)).toBeVisible()
+  await expect(dialog.getByText(/submit this observation for review/)).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
-  await expect(rows.nth(3)).toContainText('Observation filed · no completion credit')
-  await expect(page.locator('.patrol-progress')).toContainText('50%')
+  await expect(rows.nth(3)).toContainText('Completed and recorded')
+  await expect(page.locator('.patrol-progress')).toContainText('75%')
   for (const retry of [false, true]) {
     await rows.first().getByRole('button').click()
     await expect(dialog.getByLabel(/Patrol note/)).toHaveValue('All entries secured on visit 1')
-    const picker = dialog.locator('input[type="file"]')
+    await expect(dialog.locator('input[type="file"]')).toHaveCount(2)
+    const picker = dialog.locator('input[name="proof"]')
     expect(await picker.getAttribute('capture')).toBeNull()
     await picker.setInputFiles({ name: 'gallery.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic photo') })
     await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
@@ -64,7 +65,7 @@ test('Guard patrol saves Hit 1 without credit, files other visits and resumes th
     }
   }
   await expect(rows.first()).toContainText('Completed and recorded')
-  await expect(page.locator('.patrol-progress')).toContainText('75%')
+  await expect(page.locator('.patrol-progress')).toContainText('100%')
   await expect(page.locator('body')).toHaveAttribute('data-visit-count', '4')
   expect(requests).toHaveLength(2)
   expect(requests[0]).toBe(requests[1])
@@ -88,8 +89,8 @@ test('Guard patrol reconnects, signs filed visits and reopens for a separate PAT
       await expect(dialog.getByText(/Connection interrupted/)).toBeVisible()
       await expect(dialog.getByLabel(/Patrol note/)).toBeEditable()
       await context.setOffline(false)
-      await expect(row.nth(1)).toContainText('Observation filed · no completion credit')
-      await expect(page.locator('.patrol-progress')).toContainText('0%')
+      await expect(row.nth(1)).toContainText('Completed and recorded')
+      await expect(page.locator('.patrol-progress')).toContainText('25%')
     } else {
       await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
       await expect(row.nth(2)).toContainText('Completed and recorded')
@@ -106,14 +107,25 @@ test('Guard patrol reconnects, signs filed visits and reopens for a separate PAT
     await name.fill('Test Officer')
     await sign.click()
     await expect(panel.getByText('Visit signed. Other visits can stay open.')).toBeVisible()
+    if (n === 2) {
+      await panel.getByRole('button', { name: 'Edit hit' }).click()
+      await dialog.getByLabel('Patrol note').fill('Rechecked entrance')
+      await dialog.getByRole('button', { name: 'Save changes' }).click()
+      await expect(panel.getByText('Rechecked entrance')).toBeVisible()
+      await expect(submit).toBeDisabled()
+      await name.fill('Test Officer')
+      await sign.click()
+      await expect(panel.getByText('Visit signed. Other visits can stay open.')).toBeVisible()
+    }
     await submit.click()
     await expect(panel.getByText(n === 2 ? 'Patrol submitted for review as PAT-20260906-1.'
       : 'Patrol submitted for review as PAT-20260906-1-S1.')).toBeVisible()
     await expect(submit).toHaveCount(0)
+    await expect(panel.getByRole('button', { name: 'Edit hit' })).toHaveCount(0)
     await expect(page.locator('body')).toHaveAttribute('data-visit-count', String(n - 1))
     expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
   }
-  await expect(page.locator('.patrol-progress')).toContainText('25%')
+  await expect(page.locator('.patrol-progress')).toContainText('50%')
 })
 
 async function openMissingShiftHome(page: Page, theme: string) {

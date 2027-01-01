@@ -3,10 +3,20 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { PatrolAssignment } from '../data/patrol'
 import { CheckpointReview } from './CheckpointReview'
+import { recordedSiteTime } from './recordedSiteTime'
 
 const rpc = vi.hoisted(() => vi.fn())
 vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({ rpc }) }))
 afterEach(() => { cleanup(); rpc.mockReset() })
+
+it('counts only distinct recorded intervals without gaps or interrupted work', () => {
+  const span = (start: number, end: number, durationSeconds: number | null = end - start) => ({
+    startedAt: new Date(start * 1000).toISOString(), endedAt: new Date(end * 1000).toISOString(), durationSeconds,
+  })
+  expect(recordedSiteTime([span(120,150), span(0,45), span(30,60), span(30,60), span(60,120,null)])).toBe(90)
+  expect(recordedSiteTime([span(0,1,null),span(10,5,0)])).toBeNull()
+  expect(recordedSiteTime([span(10,10)])).toBe(0)
+})
 
 it('shows scoped signatures, submissions and reported capture information only for the matching stored file', async () => {
   const assignmentId = crypto.randomUUID()
@@ -16,7 +26,8 @@ it('shows scoped signatures, submissions and reported capture information only f
     timeZone: 'America/Denver', hits: [{ id: hitId, locationLabel: 'Entrance', status: 'submitted', note: 'OK',
       evidence: [{ id: evidenceId, filename: 'gate.jpg', status: 'stored' }] }] } as PatrolAssignment
   const now = '2026-12-31T10:05:00.000Z'
-  rpc.mockResolvedValueOnce({ data: [{ assignmentId, hitId, issues: ['short_observation_note', 'location_not_configured'],
+  rpc.mockResolvedValueOnce({ data: [{ assignmentId, hitId, issues: ['short_observation_note', 'location_not_configured', 'fewer_than_two_photos'],
+    timing: { startedAt: '2026-12-31T10:03:30.000Z', endedAt: now, durationSeconds: 90, scheduleRelation: 'early' },
     report: { reportNumber: 'PAT-20261231-1', revision: 1, status: 'in_review', signedName: 'Signed Officer',
       signedAt: now, submittedAt: now },
     evidence: [{ evidenceId, capturedAt: null, uploadedAt: now, mediaSource: 'unknown' },
@@ -27,12 +38,15 @@ it('shows scoped signatures, submissions and reported capture information only f
   fireEvent.click(screen.getByText('Production'))
   expect(await screen.findByText('PAT-20261231-1')).toBeVisible()
   expect(screen.getByText(/Signed by Signed Officer/)).toBeVisible()
+  expect(screen.getByText(/Time recording visit/)).toHaveTextContent('1 min 30 sec · Schedule: early')
+  expect(screen.getByText(/Fewer than two photos/)).toBeVisible()
   expect(screen.getByText(/gate.jpg/)).toHaveTextContent('Reported capture time: Unknown · Source: Unknown')
   expect(screen.queryByText(/Source: library/)).toBeNull()
   expect(screen.getByText(/Location verification is not configured/)).toHaveTextContent('Observation note is shorter')
   fireEvent.click(screen.getByText('Training only'))
   await screen.findByText(/No visible training/)
   expect(screen.queryByText(/Signed by|PAT-20261231|gate.jpg/)).toBeNull()
+  expect(screen.queryByText(/Time recording visit/)).toBeNull()
 })
 
 it('keeps review opt-in and discards real results when inspecting training or a denied scope', async () => {

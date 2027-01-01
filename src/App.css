@@ -29770,6 +29770,28 @@ button.patrol-overview-row:focus-visible {
   opacity: 0;
 }
 
+.patrol-visit-files,
+.patrol-visit-slots {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.patrol-visit-slots {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+}
+
+.patrol-visit-slots .patrol-upload-box {
+  grid-column: auto;
+  min-width: 0;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+.patrol-visit-slots .patrol-upload-box:focus-within {
+  outline: 2px solid var(--gold-dark);
+}
+
 .patrol-upload-list {
   display: grid;
   grid-column: 1 / -1;

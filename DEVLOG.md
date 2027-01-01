@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/31/2026 - Consecutive patrol visits
+
+Record consecutive visits without a countdown. Keep service credit, current signatures and private reviewer timing separate. [Visit rules, checks and database release](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_PATROL_HIT_CREDIT.md).
+
 ## 12/31/2026 - Patrol visits, supplements and private evidence
 
 File and sign visits without closing unfinished stops. Keep a separate receipt for later work and verify stored evidence before completion. [Field checks and shared migration record](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_PATROL_FIELD_FOLLOWUP.md).
