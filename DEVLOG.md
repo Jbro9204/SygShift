@@ -1,5 +1,9 @@
 # SygShift Development Log
 
+## 12/31/2026 - Patrol visits, supplements and private evidence
+
+File and sign visits without closing unfinished stops. Keep a separate receipt for later work and verify stored evidence before completion. [Field checks and shared migration record](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_PATROL_FIELD_FOLLOWUP.md).
+
 ## 12/31/2026 - Field First and Night patrol updates
 
 Recover a checkpoint after reconnect, prevent duplicate submissions and separate documented observations from service credit. [Checks and release notes](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_NIGHT_FIELD.md).

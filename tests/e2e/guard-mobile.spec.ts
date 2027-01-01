@@ -71,6 +71,51 @@ test('Guard patrol saves Hit 1 without credit, files other visits and resumes th
   expect(camera).toEqual([])
 })
 
+test('Guard patrol reconnects, signs filed visits and reopens for a separate PAT supplement', async ({ page, context }, info) => {
+  if (info.project.name === 'mobile-chromium') await page.setViewportSize({ width: 320, height: 700 })
+  await page.goto(fixture + '?path=/patrol/my-patrol')
+  const row = page.locator('.patrol-obligation-list .patrol-obligation-row')
+  const dialog = page.getByRole('dialog')
+  const panel = page.getByRole('region', { name: 'Visit signatures' })
+  for (const n of [2, 3]) {
+    await row.nth(n - 1).getByRole('button').click()
+    await dialog.getByLabel('Outcome').selectOption('secure')
+    await dialog.getByLabel(/Patrol note/).fill(n === 2 ? 'OK' : 'All entries secured on the third visit')
+    if (n === 2) {
+      await expect(dialog.getByText(/Short notes save/)).toBeVisible()
+      await context.setOffline(true)
+      await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
+      await expect(dialog.getByText(/Connection interrupted/)).toBeVisible()
+      await expect(dialog.getByLabel(/Patrol note/)).toBeEditable()
+      await context.setOffline(false)
+      await expect(row.nth(1)).toContainText('Observation filed · no completion credit')
+      await expect(page.locator('.patrol-progress')).toContainText('0%')
+    } else {
+      await dialog.getByRole('button', { name: 'Submit patrol hit' }).click()
+      await expect(row.nth(2)).toContainText('Completed and recorded')
+      await page.getByRole('button', { name: 'Overview', exact: true }).click()
+      await expect(page.getByRole('heading', { name: 'My active patrols' })).toBeVisible()
+      await page.getByRole('button', { name: 'My Patrol', exact: true }).click()
+    }
+    const name = panel.getByLabel(/Type your name exactly as shown: Test Officer/)
+    const sign = panel.getByRole('button', { name: 'Sign this visit' })
+    const submit = panel.getByRole('button', { name: n === 2 ? 'Submit patrol for review' : 'Submit patrol supplement' })
+    await name.fill('Test McTester')
+    await expect(sign).toBeDisabled()
+    await expect(submit).toBeDisabled()
+    await name.fill('Test Officer')
+    await sign.click()
+    await expect(panel.getByText('Visit signed. Other visits can stay open.')).toBeVisible()
+    await submit.click()
+    await expect(panel.getByText(n === 2 ? 'Patrol submitted for review as PAT-20260906-1.'
+      : 'Patrol submitted for review as PAT-20260906-1-S1.')).toBeVisible()
+    await expect(submit).toHaveCount(0)
+    await expect(page.locator('body')).toHaveAttribute('data-visit-count', String(n - 1))
+    expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  }
+  await expect(page.locator('.patrol-progress')).toContainText('25%')
+})
+
 async function openMissingShiftHome(page: Page, theme: string) {
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))

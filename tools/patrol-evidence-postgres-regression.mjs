@@ -31,6 +31,9 @@ const vacancy = read('migrations/20260928021235_vacancy_patrol_service_recovery.
 const continuity = read('migrations/20261118134218_activate_patrol_schedule_continuity.sql')
 const routes = read('migrations/20261117182334_patrol_route_builder_integrity.sql')
 const posts = read('migrations/20261223194850_floating_patrol_operational_posts.sql')
+const actionHistory = read('migrations/20260902080000_action_center_history.sql')
+const mandatoryActions = read('migrations/20260912120000_mandatory_required_actions_checkpoint.sql')
+const announcements = read('migrations/20261211235500_sygshift_work_email_delivery_pilot.sql')
 const between = (start, end, source = original) => {
   const index = source.indexOf(start)
   const stop = source.indexOf(end, index)
@@ -82,7 +85,16 @@ const rehearsal = [
   migrationBody('migrations/20261231022000_guard_workflow_flags_and_conflict_reviews.sql'),
   migrationBody('migrations/20261231023000_patrol_field_first_save_and_flag.sql'),
   migrationBody('migrations/20261231034000_patrol_hit_submit_replay_idempotency.sql'),
-  read('tests/patrol_field_first.sql'), 'rollback;',
+  read('tests/patrol_field_first.sql'),
+  read('tests/patrol_visit_fixture.sql'),
+  'alter table public.patrol_hits add ' + between('constraint patrol_hits_extra_reason_check', ',\n') + ' not valid;',
+  between('create or replace function public.get_employee_action_center()', 'revoke all on function public.get_employee_action_history(', actionHistory),
+  between('create or replace function private.employee_required_action_checkpoint_rows(', 'create or replace function private.employee_has_blocking_required_actions(', mandatoryActions),
+  'alter function private.employee_required_action_checkpoint_rows(uuid) rename to employee_required_action_checkpoint_base_rows;',
+  between('create or replace function private.announcement_visible_to_current_user(', 'create or replace function private.operational_email_address(', announcements),
+  migrationBody('migrations/20261231235100_patrol_field_visit_submit_and_scope.sql'),
+  read('tests/patrol_visit_submit.sql'),
+  'rollback;',
 ].join('\n')
 for (const [keyword, expected] of [['begin;',1], ['commit;',0], ['rollback;',1]]) {
   assert.equal(rehearsal.split('\n').filter(line => line.trim().toLowerCase() === keyword).length, expected, keyword)
@@ -95,6 +107,8 @@ try {
   started = true
   assert.equal(sql(rehearsal), '')
   assert.equal(sql("select to_regclass('private.guard_workflow_exceptions') is null"), 't')
+  assert.equal(sql("select to_regclass('private.patrol_assignment_submissions') is null"), 't')
+  console.log('Patrol visit signatures, supplements, scoped review, employee notices and schedules passed.')
   console.log('Field-first checkpoints: exception credit isolation, exact retries, verified proof and scoped supervisor review passed.')
   assert.equal(sql(['begin;', 'set local plpgsql.check_asserts=on;',
     read('tests/checkpoint_review_fixture.sql'),

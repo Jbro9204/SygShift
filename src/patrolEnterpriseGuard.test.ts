@@ -52,12 +52,18 @@ describe('enterprise Patrol operations', () => {
     expect(adminMfaBoundary).not.toContain('public.is_admin()')
   })
 
-  it('requires meaningful notes, separates extra hits, and verifies configured locations on the server', () => {
+  it('flags short observations without enforcing a minimum on extra drafts, and verifies configured locations', () => {
+    const fieldVisit = readFileSync(join(root, 'supabase', 'migrations', '20261231235100_patrol_field_visit_submit_and_scope.sql'), 'utf8')
     expect(migration).toContain('private.patrol_note_is_meaningful')
     expect(migration).toContain("classification = 'extra'")
     expect(migration).toContain("resolved_location_status := case when distance_meters")
     expect(migration).toContain("'outside_geofence'")
-    expect(page).toContain('Meaningful notes are required for every hit.')
+    expect(page).toContain('Short notes save for supervisor review without completion credit.')
+    expect(fieldVisit).toContain('drop constraint patrol_hits_extra_reason_check')
+    expect(fieldVisit).toContain("'short_observation_note'")
+    expect(fieldVisit).toContain("'short_extra_reason'")
+    expect(fieldVisit).toContain("exception_code is distinct from 'location_not_configured'")
+    expect(page).toContain('Verify location or explicitly decline GPS before saving.')
     expect(page).toContain('Record extra hit')
     expect(page).toContain('Location verification not configured')
   })

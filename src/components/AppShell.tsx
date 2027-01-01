@@ -136,6 +136,10 @@ const SESSION_SCOPED_QUERY_ROOTS = [
   'work-email-delivery-pilot',
   'session-context',
   'test-account-access',
+  'patrol-workspace',
+  'patrol-release-readiness',
+  'patrol-visit-receipts',
+  'checkpoint-review',
 ] as const
 
 function clearSessionScopedQueryCaches(queryClient: QueryClient) {
@@ -682,6 +686,7 @@ export function AppShell() {
     let sessionGeneration = 0
     let verifiedPatrolScope: string | null = null
     let checkpointGraceUntil: number | null = null
+    let patrolExpiryTimer: number | undefined
     let sessionLoadInFlight: {
       generation: number
       promise: Promise<void>
@@ -724,9 +729,15 @@ export function AppShell() {
       return active && generation === sessionGeneration && !browserSignedOut()
     }
 
-    function invalidateSessionLoads() {
+    function clearPatrolGrace() {
+      window.clearTimeout(patrolExpiryTimer)
+      patrolExpiryTimer = undefined
       verifiedPatrolScope = null
       checkpointGraceUntil = null
+    }
+
+    function invalidateSessionLoads() {
+      clearPatrolGrace()
       testWindow?.stop()
       testWindow = null
       verifiedNativeSession = null
@@ -860,12 +871,14 @@ export function AppShell() {
     }
 
     function showTransientSecureAccessRecovery(message: string) {
+      clearPatrolGrace()
       setAuthMessage(message)
       setAuthRecoveryRequired(true)
       setAuthLoading(false)
     }
 
     function showTerminalSecureAccessFailure(message: string) {
+      clearPatrolGrace()
       clearSessionContextRecoveryTimer(true)
       clearSharedIdentityRecoveryTimer(true)
       setAuthMessage(message)
@@ -1056,10 +1069,12 @@ export function AppShell() {
         setSessionContext(null)
       }
 
+      let registering = false
       try {
         const started = Date.now()
         const context = await runSecureAccessRequest(async (signal) => {
           const verifiedContext = await getSessionContextWithSignal(signal)
+          registering = true
           await registerEmergencyPlatformSession(
             verifiedContext.accessGeneration,
             data.session.access_token,
@@ -1088,13 +1103,12 @@ export function AppShell() {
         queryClient.setQueryData(['session-context'], context)
         bindViewDateSelectionOwner(context.employeeId)
         setSessionContext(context)
+        clearPatrolGrace()
         verifiedPatrolScope = !requiresSecurityCheckpoint(context, window.location.pathname, null) ? currentScope : null
-        checkpointGraceUntil = null
         setAuthMessage(null)
         setAuthRecoveryRequired(false)
       } catch (error) {
         if (!isCurrentSessionGeneration(generation)) return
-        verifiedNativeSession = null
         const wasShared = getSharedIdentitySessionScope() !== null
         const explicitlyRevoked = isExplicitSessionContextRevocationError(error)
           || isExplicitEmergencyPlatformSessionRevocationError(error)
@@ -1126,27 +1140,31 @@ export function AppShell() {
           return
         }
 
-        // Central timeouts, rollout/version mismatches, and registry failures
-        // close the workspace without destroying a still-valid Auth session.
-        // Only a positive centralized revocation may take the destructive path.
-        // Only the open checkpoint gets a brief grace period. Retries cannot
-        // renew it, extend token lifetime or keep the rest of Patrol open.
+        // Keep the mounted patrol (not a cached profile) during a brief
+        // same-session network loss. Never grant grace for registry failures.
         const now = Date.now()
-        const deadline = checkpointGraceUntil ?? now + 60_000
-        const keepCheckpoint = navigator.onLine === false && currentScope !== null
-          && now < deadline && (data.session.expires_at == null || now < data.session.expires_at * 1000)
+        const deadline = Math.min(checkpointGraceUntil ?? now + 60_000, (data.session.expires_at ?? Infinity) * 1000)
+        const keepPatrol = !registering && !showLoading && currentScope !== null && now < deadline
           && currentScope === verifiedPatrolScope && !isSessionContextAccessDenied(error)
-          && (isTransientSessionContextError(error) || error instanceof TypeError)
+          && (isTransientSessionContextError(error) || (error instanceof TypeError && navigator.onLine === false))
           && /^\/patrol(?:\/|$)/.test(window.location.pathname)
-          && document.querySelector('.patrol-hit-dialog[open]') !== null
-        if (keepCheckpoint) {
+        if (keepPatrol) {
           checkpointGraceUntil = deadline
+          window.clearTimeout(patrolExpiryTimer)
+          patrolExpiryTimer = window.setTimeout(() => {
+            if (!isCurrentSessionGeneration(generation) || checkpointGraceUntil !== deadline) return
+            verifiedNativeSession = null
+            clearSessionScopedQueryCaches(queryClient)
+            setSessionContext(null)
+            showTransientSecureAccessRecovery('Reconnect to verify your session and continue your patrol.')
+            scheduleSessionContextRecovery(wasShared)
+          }, deadline - now)
           scheduleSessionContextRecovery(wasShared)
           setAuthMessage('Connection interrupted. The workspace stays open while SygShift reconnects.')
           return
         }
-        verifiedPatrolScope = null
-        checkpointGraceUntil = null
+        verifiedNativeSession = null
+        clearPatrolGrace()
         clearSessionScopedQueryCaches(queryClient)
         setSessionContext(null)
         scheduleSessionContextRecovery(wasShared)
@@ -1332,9 +1350,15 @@ export function AppShell() {
       void loadSessionContext(false, false, false, true)
     }
     window.addEventListener(SESSION_CONTEXT_REFRESH_EVENT, refreshSecurityContext)
+    const resumePatrol = () => {
+      if (checkpointGraceUntil !== null) refreshSecurityContext()
+    }
+    window.addEventListener('online', resumePatrol)
 
     return () => {
       active = false
+      window.removeEventListener('online', resumePatrol)
+      clearPatrolGrace()
       testWindow?.stop()
       activeSecureRequestController?.abort(new SecureAccessRequestCancelledError())
       authRecoveryRetryRef.current = null

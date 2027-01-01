@@ -8,6 +8,33 @@ const rpc = vi.hoisted(() => vi.fn())
 vi.mock('../lib/supabase', () => ({ getSupabaseClient: () => ({ rpc }) }))
 afterEach(() => { cleanup(); rpc.mockReset() })
 
+it('shows scoped signatures, submissions and reported capture information only for the matching stored file', async () => {
+  const assignmentId = crypto.randomUUID()
+  const hitId = crypto.randomUUID()
+  const evidenceId = crypto.randomUUID()
+  const assignment = { id: assignmentId, employeeId: crypto.randomUUID(), employeeName: 'Sample Officer', routeName: 'Gate',
+    timeZone: 'America/Denver', hits: [{ id: hitId, locationLabel: 'Entrance', status: 'submitted', note: 'OK',
+      evidence: [{ id: evidenceId, filename: 'gate.jpg', status: 'stored' }] }] } as PatrolAssignment
+  const now = '2026-12-31T10:05:00.000Z'
+  rpc.mockResolvedValueOnce({ data: [{ assignmentId, hitId, issues: ['short_observation_note', 'location_not_configured'],
+    report: { reportNumber: 'PAT-20261231-1', revision: 1, status: 'in_review', signedName: 'Signed Officer',
+      signedAt: now, submittedAt: now },
+    evidence: [{ evidenceId, capturedAt: null, uploadedAt: now, mediaSource: 'unknown' },
+      { evidenceId: crypto.randomUUID(), capturedAt: now, uploadedAt: now, mediaSource: 'library' }],
+  }] }).mockResolvedValueOnce({ data: [] })
+  render(<QueryClientProvider client={new QueryClient()}><CheckpointReview viewer={crypto.randomUUID()} assignments={[assignment]} /></QueryClientProvider>)
+  expect(rpc).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Production'))
+  expect(await screen.findByText('PAT-20261231-1')).toBeVisible()
+  expect(screen.getByText(/Signed by Signed Officer/)).toBeVisible()
+  expect(screen.getByText(/gate.jpg/)).toHaveTextContent('Reported capture time: Unknown · Source: Unknown')
+  expect(screen.queryByText(/Source: library/)).toBeNull()
+  expect(screen.getByText(/Location verification is not configured/)).toHaveTextContent('Observation note is shorter')
+  fireEvent.click(screen.getByText('Training only'))
+  await screen.findByText(/No visible training/)
+  expect(screen.queryByText(/Signed by|PAT-20261231|gate.jpg/)).toBeNull()
+})
+
 it('keeps review opt-in and discards real results when inspecting training or a denied scope', async () => {
   const assignmentId = crypto.randomUUID()
   const hitId = crypto.randomUUID()

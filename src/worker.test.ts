@@ -200,6 +200,9 @@ describe('Cloudflare Worker boundary', () => {
       if (url.includes('/rpc/service_has_required_action_checkpoint')) return Response.json(false)
       if (url.includes('/rpc/service_get_patrol_evidence_upload_target')) return Response.json(target)
       if (url.includes('/rpc/service_complete_patrol_evidence_upload')) return Response.json({ evidenceId: id, status: 'stored' })
+      if (url.includes('/storage/v1/object/info/')) {
+        return Response.json({ size: 4, contentType: 'image/jpeg' })
+      }
       if (url.includes('/storage/v1/object/')) {
         if (init?.method === 'HEAD') return new Response(null, { headers: { 'content-type': 'image/jpeg', 'content-length': '4' } })
         return new Response(new ReadableStream({
@@ -233,6 +236,9 @@ describe('Cloudflare Worker boundary', () => {
     ['valid', 200], ['absent', 201], ['failed HEAD', 502], ['HEAD network loss', 502],
     ['wrong size', 502], ['wrong type', 502], ['failed prefix', 502], ['truncated prefix', 502],
     ['wrong range', 502], ['bad signature', 400], ['wrong receipt', 502],
+    ['NoSuchKey', 201], ['NoSuchBucket', 201], ['head only', 200], ['range only', 200],
+    ['unusable range', 502], ['range ignored', 200], ['nested metadata', 200],
+    ['ambiguous not found', 502],
   ] as const)('reconciles checkpoint evidence on replay without destructive fallback: %s', async (scenario, expected) => {
     const evidenceId = crypto.randomUUID()
     const target = { bucket: 'patrol-evidence', objectKey: 'guard/hit/original.jpg', evidenceId, replay: true, status: 'pending_upload' }
@@ -244,14 +250,34 @@ describe('Cloudflare Worker boundary', () => {
         return Response.json({ evidenceId: scenario === 'wrong receipt' ? crypto.randomUUID() : evidenceId, status: 'stored' })
       }
       if (url.includes('/storage/v1/object/upload/sign/')) return Response.json({ token: 'create-only-token' })
+      if (url.includes('/storage/v1/object/info/')) {
+        if (scenario === 'HEAD network loss') throw new TypeError('network')
+        if (scenario === 'ambiguous not found') return Response.json({ message: 'Account not found' }, { status: 400 })
+        if (scenario === 'NoSuchKey' || scenario === 'NoSuchBucket') return Response.json({ code: scenario }, { status: 400 })
+        if (scenario === 'nested metadata') return Response.json({ metadata: { size: '4', mimetype: 'image/jpeg' } })
+        if (['head only', 'range only', 'unusable range', 'range ignored'].includes(scenario)) return Response.json({})
+        if (scenario === 'absent') return Response.json({ statusCode: '404', error: 'not_found' }, { status: 400 })
+        if (scenario === 'failed HEAD') return new Response(null, { status: 500 })
+        return Response.json({
+          size: scenario === 'wrong size' ? 2 : 4,
+          contentType: scenario === 'wrong type' ? 'image/png' : 'image/jpeg',
+        })
+      }
       if (url.includes('/storage/v1/object/')) {
         if (init?.method === 'HEAD') {
+          if (['range only', 'unusable range', 'range ignored'].includes(scenario)) return new Response(null)
           if (scenario === 'HEAD network loss') throw new TypeError('network')
           if (scenario === 'absent') return new Response(null, { status: 404 })
-          if (scenario === 'failed HEAD') return new Response(null, { status: 500 })
+          if (scenario === 'failed HEAD' || scenario === 'ambiguous not found') return new Response(null, { status: 500 })
           return new Response(null, { headers: {
             'content-type': scenario === 'wrong type' ? 'image/png' : 'image/jpeg',
             'content-length': scenario === 'wrong size' ? '2' : '4',
+          } })
+        }
+        if (new Headers(init?.headers).get('range') === 'bytes=0-0') {
+          if (scenario === 'range ignored') return new Response(null, { headers: { 'content-length': '4', 'content-type': 'image/jpeg' } })
+          return new Response(new Uint8Array([255]), { status: 206, headers: {
+            'content-type': 'image/jpeg', 'content-range': scenario === 'unusable range' ? 'bytes 0-1/4' : 'bytes 0-0/4',
           } })
         }
         if (scenario === 'failed prefix') return new Response(null, { status: 503 })
@@ -275,15 +301,21 @@ describe('Cloudflare Worker boundary', () => {
       const calls = mock.mock.calls
       expect(calls.some(([input, init]) => init?.method === 'DELETE' || String(input).includes('service_fail_patrol_evidence_upload'))).toBe(false)
       const sign = calls.filter(([input]) => String(input).includes('/object/upload/sign/'))
-      expect(sign).toHaveLength(scenario === 'absent' ? 1 : 0)
+      const missing = ['absent', 'NoSuchKey', 'NoSuchBucket'].includes(scenario)
+      expect(sign).toHaveLength(missing ? 1 : 0)
+      const reads = calls.filter(([input]) => String(input).includes('/storage/v1/object/') && !String(input).includes('/upload/sign/'))
+      expect(reads.every(([, init]) => init?.redirect === 'error')).toBe(true)
+      if (['range only', 'unusable range', 'range ignored'].includes(scenario)) {
+        expect(reads.some(([, init]) => new Headers(init?.headers).get('range') === 'bytes=0-0')).toBe(true)
+      }
       expect(calls.filter(([input]) => String(input).includes('/rpc/service_complete_patrol_evidence_upload')))
-        .toHaveLength(scenario === 'valid' || scenario === 'wrong receipt' ? 1 : 0)
-      if (scenario === 'absent') {
+        .toHaveLength(expected === 200 || scenario === 'wrong receipt' ? 1 : 0)
+      if (missing) {
         expect(new Headers(sign[0][1]?.headers).has('x-upsert')).toBe(false)
         expect(JSON.parse(String(sign[0][1]?.body))).toEqual({ upsert: false })
         expect(await response.json()).toMatchObject({ evidenceId, replay: true, signedUploadToken: 'create-only-token' })
       }
-      if (scenario === 'valid') expect(await response.json()).toMatchObject({ evidenceId, status: 'stored' })
+      if (expected === 200) expect(await response.json()).toMatchObject({ evidenceId, status: 'stored' })
     } finally {
       vi.unstubAllGlobals()
     }

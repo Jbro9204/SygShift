@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { appendProtectedSessionHeaders } from '../lib/protectedSessionHeaders'
 import { getSupabaseClient } from '../lib/supabase'
 import { checkpointVideoLength } from '../patrol/checkpointVideoLength'
+import { captureMetadata } from '../patrol/evidenceCapture'
 import { evidenceFileIssue } from '../patrol/checkpointPolicy'
 
 const requirementSchema = z.object({
@@ -376,6 +377,43 @@ export async function savePatrolHit(input: SavePatrolHitInput): Promise<string> 
   return z.string().uuid().parse(data)
 }
 
+const submittedReport = z.object({
+  reportNumber: z.string().min(1), revision: z.number().int().positive(),
+  status: z.enum(['in_review', 'returned', 'approved']), submittedAt: z.string().datetime({ offset: true }),
+})
+
+export async function signPatrolVisit(hitId: string, signedName: string, requestId: string) {
+  const { data, error } = await getSupabaseClient().rpc('sign_patrol_visit', {
+    target_hit_id: hitId, target_signed_name: signedName, target_request_id: requestId,
+  })
+  if (error) throw messageFromError(error, 'The visit signature could not be saved.')
+  const receipt = z.object({ hitId: z.literal(hitId), signedAt: z.string().datetime({ offset: true }) }).safeParse(data)
+  if (!receipt.success) throw new Error('The signature could not be confirmed. Refresh My Patrol.')
+  return receipt.data
+}
+
+export async function submitPatrolAssignment(assignmentId: string, hitIds: string[], requestId: string) {
+  const { data, error } = await getSupabaseClient().rpc('submit_patrol_assignment', {
+    target_assignment_id: assignmentId, target_request_id: requestId, target_hit_ids: hitIds,
+  })
+  if (error) throw messageFromError(error, 'The patrol could not be submitted for review.')
+  const result = submittedReport.extend({ assignmentId: z.literal(assignmentId) }).safeParse(data)
+  if (!result.success) throw new Error('The report could not be confirmed. Refresh My Patrol.')
+  return result.data
+}
+
+export async function getPatrolVisitReceipts(assignmentId: string) {
+  const { data, error } = await getSupabaseClient().rpc('get_patrol_visit_receipts', { target_assignment_id: assignmentId })
+  if (error) throw messageFromError(error, 'Visit signatures could not be loaded.')
+  const result = z.object({
+    assignmentId: z.literal(assignmentId), officerName: z.string().trim().min(1),
+    reports: z.array(submittedReport.extend({ hitIds: z.array(z.string().uuid()).nonempty() })),
+    visits: z.array(z.object({ hitId: z.string().uuid(), signedAt: z.string().datetime({ offset: true }).nullable() })),
+  }).safeParse(data)
+  if (!result.success) throw new Error('Visit receipts could not be verified. Refresh My Patrol.')
+  return result.data
+}
+
 export async function assignPatrolMakeup(obligationId: string, assignmentId: string, reason: string): Promise<string> {
   const { data, error } = await getSupabaseClient().rpc('assign_patrol_makeup', {
     target_assignment_id: assignmentId, target_obligation_id: obligationId, target_reason: reason,
@@ -470,8 +508,12 @@ export async function uploadPatrolEvidence(hitId: string, file: File, onProgress
     : await checkpointUploadKey(hitId, await checkpointVideoChecksum(file, onProgress))
   const headers = await apiHeaders()
   headers.set('content-type', 'application/json')
+  const { capturedAt, mediaSource } = await captureMetadata(file)
   const authorization = await fetch(`/api/v1/patrol/hits/${hitId}/evidence/upload-url`, {
-    body: JSON.stringify({ byteSize: file.size, durationSeconds, filename: file.name, idempotencyKey, mediaKind, mimeType: file.type }),
+    body: JSON.stringify({
+      byteSize: file.size, capturedAt, durationSeconds, filename: file.name, idempotencyKey, mediaKind,
+      mediaSource, mimeType: file.type,
+    }),
     headers, method: 'POST',
   })
   if (!authorization.ok) throw await readApiError(authorization, 'The evidence upload could not be authorized.')

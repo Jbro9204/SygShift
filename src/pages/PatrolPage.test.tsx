@@ -15,6 +15,9 @@ const dataMocks = vi.hoisted(() => ({
   unlinkPatrolRouteShift: vi.fn(),
   reconcilePatrolScheduleConnection: vi.fn(),
   savePatrolHit: vi.fn(),
+  getPatrolVisitReceipts: vi.fn(),
+  signPatrolVisit: vi.fn(),
+  submitPatrolAssignment: vi.fn(),
   duty: vi.fn(),
   uploadPatrolEvidence: vi.fn(),
   savePatrolRoute: vi.fn(),
@@ -40,6 +43,9 @@ vi.mock('../data/patrol', async (loadOriginal) => {
     uploadPatrolEvidence: dataMocks.uploadPatrolEvidence,
     savePatrolRoute: dataMocks.savePatrolRoute,
     getPatrolReleaseReadiness: vi.fn().mockResolvedValue({ checks: [], routes: [], summary: {}, readyForBroadRelease: false }),
+    getPatrolVisitReceipts: dataMocks.getPatrolVisitReceipts,
+    signPatrolVisit: dataMocks.signPatrolVisit,
+    submitPatrolAssignment: dataMocks.submitPatrolAssignment,
   }
 })
 
@@ -515,6 +521,9 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     dataMocks.savePatrolHit.mockReset().mockResolvedValue(hitId)
+    dataMocks.getPatrolVisitReceipts.mockReset().mockResolvedValue({ officerName: 'Test Officer', reports: [], visits: [] })
+    dataMocks.signPatrolVisit.mockReset()
+    dataMocks.submitPatrolAssignment.mockReset()
     dataMocks.uploadPatrolEvidence.mockReset()
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', '') }
     HTMLDialogElement.prototype.close = function () { this.removeAttribute('open') }
@@ -927,16 +936,13 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     const reason=screen.getByLabelText(/Reason for extra hit/)
     const finding=screen.getByLabelText(/Patrol note/)
     const submit=screen.getByRole('button',{name:'Submit patrol hit'})
-    fireEvent.change(reason,{target:{value:'short              '}})
-    fireEvent.click(submit)
-    expect(reason).toHaveFocus()
-    fireEvent.change(reason,{target:{value:'Requested by Dispatch'}})
-    fireEvent.change(finding,{target:{value:'Twentycharacterstring'}})
-    fireEvent.click(submit)
-    expect(finding).toHaveFocus()
-    fireEvent.change(finding,{target:{value:note}})
+    fireEvent.change(reason,{target:{value:'OK'}})
+    fireEvent.change(finding,{target:{value:'OK'}})
     fireEvent.click(submit)
     expect(screen.getByRole('button',{name:'Verify location'})).toHaveFocus()
+    expect(dataMocks.savePatrolHit).not.toHaveBeenCalled()
+    fireEvent.change(reason,{target:{value:'Requested by Dispatch'}})
+    fireEvent.change(finding,{target:{value:note}})
     fireEvent.click(screen.getByRole('button',{name:'Decline GPS'}))
 
     dataMocks.getPatrolWorkspace.mockResolvedValueOnce({...fixture,assignments:[{...active,routeVersionId:crypto.randomUUID()}]})
@@ -1104,6 +1110,87 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
     fireEvent(document, new Event('visibilitychange'))
   }
+
+  it('saves a short note and reason with a gentle warning, without inventing a GPS refusal', async () => {
+    const { fixture, stop } = windowFixture(opening)
+    stop.requireEvidence = false
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Record extra hit' }))
+    fireEvent.change(screen.getByLabelText('Outcome'), { target: { value: 'secure' } })
+    fireEvent.change(screen.getByLabelText(/Reason for extra hit/), { target: { value: 'Go' } })
+    fireEvent.change(screen.getByLabelText(/Patrol note/), { target: { value: 'OK' } })
+    expect(screen.getByText(/Short reasons save/)).toBeVisible()
+    expect(screen.getByText(/Short notes save/)).toBeVisible()
+    expect(screen.getByText(/missing location setup alone/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(dataMocks.savePatrolHit).toHaveBeenLastCalledWith(expect.objectContaining({
+      classification: 'extra', extraReason: 'Go', note: 'OK', locationStatus: 'not_configured', submit: true,
+    }))
+  })
+
+  it.each(['preflight','draft','final'] as const)('resumes the exact %s network interruption on reconnect', async phase => {
+    const { fixture, active, stop } = windowFixture(opening)
+    stop.requireEvidence = false
+    const offline = new TypeError('Failed to fetch')
+    if (phase === 'preflight') dataMocks.getPatrolWorkspace.mockRejectedValueOnce(offline)
+    if (phase === 'final') dataMocks.savePatrolHit.mockResolvedValueOnce(hitId)
+    if (phase !== 'preflight') dataMocks.savePatrolHit.mockRejectedValueOnce(offline)
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    const intent = phase === 'final' ? 'Submit patrol hit' : 'Save checkpoint draft'
+    fireEvent.click(screen.getByRole('button', { name: intent }))
+    await screen.findByText(/Connection interrupted/)
+    expect(screen.getByLabelText(/Patrol note/)).toBeEnabled()
+    if (phase === 'final') active.hits.push({ id: hitId, classification: 'required', evidence: [], extraReason: null,
+      locationLabel: stop.locationLabel, locationStatus: 'not_configured', note, obligationId: stop.id,
+      outcome: 'secure', status: 'draft', stopId: stop.stopId, submittedAt: null })
+    fireEvent(window, new Event('online'))
+    if (phase === 'final') await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    else await screen.findByText('Draft saved. No completion credit recorded.')
+    const calls = dataMocks.savePatrolHit.mock.calls.map(([input]) => input)
+    expect(calls.map(input => input.submit)).toEqual(phase === 'final' ? [false,true,true] : phase === 'draft' ? [false,false] : [false])
+    expect(new Set(calls.map(input => input.idempotencyKey)).size).toBe(1)
+  })
+
+  it('signs with the server name, refreshes receipts, then submits only the new visit after a remount', async () => {
+    const { fixture, active, stop } = windowFixture(opening)
+    const another = crypto.randomUUID()
+    const visit = { id: hitId, classification: 'required', evidence: [], extraReason: null, locationLabel: stop.locationLabel,
+      locationStatus: 'not_configured', note, obligationId: stop.id, outcome: 'secure', status: 'submitted',
+      stopId: stop.stopId, submittedAt: opening } as const
+    active.hits.push({ ...visit, evidence: [] })
+    const signed = new Set<string>()
+    const reports: Array<{ reportNumber: string; submittedAt: string; status: string; hitIds: string[] }> = []
+    dataMocks.getPatrolVisitReceipts.mockImplementation(async () => ({
+      officerName: 'Preferred Officer', reports: [...reports],
+      visits: active.hits.map(hit => ({ hitId: hit.id, signedAt: signed.has(hit.id) ? opening : null })),
+    }))
+    dataMocks.signPatrolVisit.mockImplementation(async id => { signed.add(id) })
+    dataMocks.submitPatrolAssignment.mockImplementation(async (_id, hitIds) => {
+      const report = { reportNumber: reports.length ? 'PAT-1-S1' : 'PAT-1', submittedAt: opening, status: 'in_review', hitIds }
+      reports.push(report)
+      return report
+    })
+    for (const supplement of [false, true]) {
+      if (supplement) active.hits.push({ ...visit, id: another, evidence: [] })
+      const view = renderOperations('/patrol/my-patrol', fixture)
+      const name = await screen.findByLabelText(/Type your name exactly as shown: Preferred Officer/)
+      const sign = screen.getByRole('button', { name: 'Sign this visit' })
+      fireEvent.change(name, { target: { value: active.employeeName } })
+      expect(sign).toBeDisabled()
+      fireEvent.change(name, { target: { value: 'Preferred Officer' } })
+      fireEvent.click(sign)
+      const submit = screen.getByRole('button', { name: supplement ? 'Submit patrol supplement' : 'Submit patrol for review' })
+      await waitFor(() => expect(submit).toBeEnabled())
+      fireEvent.click(submit)
+      await screen.findByText(supplement ? 'Patrol submitted for review as PAT-1-S1.' : 'Patrol submitted for review as PAT-1.')
+      await waitFor(() => expect(screen.queryByRole('button', { name: /Submit patrol/ })).toBeNull())
+      view.unmount()
+    }
+    expect(reports.map(report => report.hitIds)).toEqual([[hitId], [another]])
+  })
 
   it('defers a hidden reconnect until the first online foreground and submits just one unchanged visit', async () => {
     dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)

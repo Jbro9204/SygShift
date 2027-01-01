@@ -1610,7 +1610,42 @@ describe('AppShell shared-session lifecycle', () => {
     view.unmount()
   })
 
-  it('preserves only the current checkpoint on a brief offline interruption, then closes on denial', async () => {
+  it('keeps Patrol editable without an open dialog and revalidates on reconnection', async () => {
+    prepareNativeSession()
+    shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
+    renderShell('/patrol/route')
+    const draft = await screen.findByLabelText('Visit note')
+    fireEvent.change(draft, { target: { value: 'First visit' } })
+    shared.sessionContextError = new TypeError('Failed to fetch')
+    await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
+    expect(await screen.findByText(/workspace stays open while SygShift reconnects/)).toBeVisible()
+    shared.sessionContextError = null
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await waitFor(() => expect(screen.queryByText(/workspace stays open/)).toBeNull())
+    expect(screen.getByLabelText('Visit note')).toBe(draft)
+    expect(draft).toHaveValue('First visit')
+  })
+
+  it.each(['account switch', 'registration', 'invalid response'] as const)('locks Patrol after %s even with a verified session', async reason => {
+    prepareNativeSession()
+    shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
+    const { queryClient } = renderShell('/patrol')
+    await screen.findByText('Open checkpoint')
+    queryClient.setQueryData(['checkpoint-review', 'reviewer', 'training', ['prior']], ['prior'])
+    queryClient.setQueryData(['patrol-visit-receipts', 'officer', 'prior', []], ['receipt'])
+    if (reason === 'registration') shared.emergencyRegistrationError = new TypeError('Failed to fetch')
+    else {
+      shared.sessionContextError = new Error('Could not verify')
+      if (reason === 'invalid response') shared.sessionContextFailureKind = 'compatibility'
+      else shared.authGetSessionPromise = Promise.resolve({ data: { session: nativeSession('10000000-0000-4000-8000-000000000082') } })
+    }
+    await act(async () => { window.dispatchEvent(new Event('sygshift:session-context-refresh')) })
+    expect(screen.queryByText('Open checkpoint')).toBeNull()
+    expect(queryClient.getQueryData(['checkpoint-review', 'reviewer', 'training', ['prior']])).toBeUndefined()
+    expect(queryClient.getQueryData(['patrol-visit-receipts', 'officer', 'prior', []])).toBeUndefined()
+  })
+
+  it('preserves the current checkpoint on a brief offline interruption, then closes on denial', async () => {
     prepareNativeSession()
     shared.guardPermissions = ['patrol.self.view', 'actions.self.view']
     renderShell('/patrol')
@@ -1902,6 +1937,7 @@ function renderShell(initialEntry: string) {
           <Route element={<AppShell />}>
             <Route path="/" element={<div>Platform home</div>} />
             <Route path="/patrol" element={<dialog className="patrol-hit-dialog" open>Open checkpoint</dialog>} />
+            <Route path="/patrol/route" element={<label>Visit note<input /></label>} />
             <Route path="/support" element={<label>Unsaved note<input /></label>} />
             <Route path="/actions" element={<div>Action Center workspace <Link to="/time">Attempt time route</Link><SygilantRelatedWork workflow="actions" /></div>} />
             <Route path="/hr/people/:employeeId" element={<div>Legacy employee editor</div>} />

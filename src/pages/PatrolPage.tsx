@@ -14,8 +14,8 @@ import { CheckpointReview } from '../patrol/CheckpointReview'
 import { DataStatePanel } from '../components/DataStatePanel'
 import { ModalDialog } from '../components/ModalDialog'
 import {
-  assignPatrolMakeup, formatPatrolDateTime, getPatrolReleaseReadiness, getPatrolWorkspace, linkPatrolRouteShift,
-  openPatrolEvidence, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, unlinkPatrolRouteShift, uploadPatrolEvidence,
+  assignPatrolMakeup, formatPatrolDateTime, getPatrolReleaseReadiness, getPatrolVisitReceipts, getPatrolWorkspace, linkPatrolRouteShift,
+  openPatrolEvidence, PatrolRouteSaveError, PatrolWindowError, reconcilePatrolScheduleConnection, savePatrolHit, savePatrolRoute, signPatrolVisit, submitPatrolAssignment, unlinkPatrolRouteShift, uploadPatrolEvidence,
   type PatrolAssignment, type PatrolHit, type PatrolMakeupObligation, type PatrolObligation, type PatrolRoute, type PatrolRouteInput,
   type PatrolWorkspace, type SavePatrolHitInput,
 } from '../data/patrol'
@@ -213,12 +213,14 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
   const [pendingFile, setPendingFile] = useState('')
   // A retry by button, Enter or reconnect must retain the user's original
   // intent, even if a complete note and usable proof are now available.
-  const retryAsDraft = useRef(false)
+  const retryIntent = useRef<HitAction>('submit')
   const resume = useRef<'waiting-for-network' | 'reconnected' | null>(null)
+  const onlineEvents = useRef(0)
   const revision = useRef(0)
   const form = useRef<HTMLFormElement>(null)
   const abandonRetry = () => {
     resume.current = null
+    if (retryIntent.current === 'skip') retryIntent.current = 'submit'
     revision.current++
   }
   const close = () => {
@@ -236,6 +238,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       form.current.requestSubmit()
     }
     const reconnect = () => {
+      onlineEvents.current++
       if (resume.current === 'waiting-for-network') resume.current = 'reconnected'
       foreground()
     }
@@ -250,13 +253,17 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
   }, [])
 
   const mutation = useMutation({
-    mutationFn: async ({ action, choice, version }: { action: HitAction; choice: Outcome; version: number }) => {
+    // React Query's default offline pause would lock the entire dialog. Queue
+    // only the exact intent while this form is still open and unmodified.
+    networkMode: 'always',
+    mutationFn: async ({ action, choice, version }: { action: HitAction; choice: Outcome; version: number; onlineEvent: number }) => {
       const requireOpenVisit = () => {
         if (revision.current !== version || !form.current?.isConnected || document.visibilityState !== 'visible') {
           throw new Error('The checkpoint was interrupted. Review the visit and retry to submit it.')
         }
       }
       requireOpenVisit()
+      if (navigator.onLine === false) throw new Error('Offline')
       if (!selectedObligation) throw new Error('Choose an assigned patrol stop.')
       const current = await getPatrolWorkspace()
       requireOpenVisit()
@@ -267,7 +274,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         const hit = assigned?.hits.find(item => item.id === draftHitId)
         if (!hit || assigned?.employeeId !== assignment.employeeId || current.actor.employeeId !== assignment.employeeId
           || hit.stopId !== stopId || hit.obligationId !== (obligation?.id ?? null) || hit.classification !== classification
-          || hit.outcome !== choice || hit.note !== note.trim() || hit.extraReason !== (isExtra ? extraReason.trim() : null)
+          || hit.outcome !== choice || hit.note !== (note.trim() || null) || hit.extraReason !== (isExtra ? extraReason.trim() || null : null)
           || retrySubmit.version !== version) {
           throw new Error('The previous submission could not be confirmed. Contact Dispatch.')
         }
@@ -355,9 +362,6 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
           }
         } catch (error) {
           setPendingFile(file.name)
-          if (revision.current === version && error instanceof Error && /network|offline|failed to fetch|transfer was interrupted/i.test(error.message)) {
-            resume.current = 'waiting-for-network'
-          }
           throw error
         }
       }
@@ -378,7 +382,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       }
     },
     onSuccess: async (result) => {
-      retryAsDraft.current = false
+      retryIntent.current = 'submit'
       if (localKey) recovery.remove(localKey)
       await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
       if (result === 'draft') {
@@ -387,12 +391,25 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       }
       if (form.current?.isConnected) onClose()
     },
-    onError: () => {
+    onError: (error, variables) => {
+      // Covers preflight, draft, evidence and an uncertain final write. For a
+      // lost final receipt the next pass reads back before attempting the RPC.
+      if (revision.current === variables.version && /network|offline|failed to fetch|load failed|transfer was interrupted/i.test(error.message)) {
+        resume.current = onlineEvents.current !== variables.onlineEvent ? 'reconnected' : 'waiting-for-network'
+      }
       // The draft can be committed before a transfer fails. Reconcile the
       // list without holding the dialog's retry controls behind an outage.
       void queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
     },
-    onSettled: () => { writing.current = false },
+    onSettled: () => {
+      writing.current = false
+      if (resume.current === 'reconnected') window.requestAnimationFrame(() => {
+        if (resume.current !== 'reconnected' || writing.current || !form.current?.isConnected
+          || document.visibilityState !== 'visible' || navigator.onLine === false) return
+        resume.current = null
+        form.current.requestSubmit()
+      })
+    },
   })
   const noteCount = [...note.trim()].length
   const wordCount = note.trim() ? note.trim().split(/\s+/).length : 0
@@ -404,8 +421,6 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       form.current?.querySelector<HTMLElement>('[name="' + field + '"]')?.focus()
     }
     if (!outcome) return fail('outcome', 'Choose the outcome for this checkpoint before submitting.')
-    if (isExtra && reasonCount < 12) return fail('extraReason','Explain the extra visit in at least 12 characters, excluding surrounding spaces.')
-    if (action !== 'draft' && (noteCount < 20 || wordCount < 4)) return fail('patrolNote','Describe your observations in at least 20 characters and four words, excluding surrounding spaces.')
     if (!draftHitId && !requestId.current && selectedObligation?.locationConfigured && ['checking','idle'].includes(gps.reading.status)) {
       return fail('gps','Verify location or explicitly decline GPS before saving.')
     }
@@ -417,10 +432,10 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     }
     setValidation('')
     resume.current = null
-    retryAsDraft.current = action === 'draft'
+    retryIntent.current = action
     writing.current = true
     setPendingFile('')
-    mutation.mutate({ action: retryAsDraft.current ? 'draft' : action, choice: outcome, version: revision.current })
+    mutation.mutate({ action, choice: outcome, version: revision.current, onlineEvent: onlineEvents.current })
   }
 
   const switchStop = (next: string) => {
@@ -430,7 +445,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     setEdited(false)
     setRestored(null)
     setLocalId(crypto.randomUUID())
-    retryAsDraft.current = false
+    retryIntent.current = 'submit'
     gps.reset()
     observation.current = null
     setObservedAt(undefined)
@@ -458,7 +473,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       abandonRetry()
       setValidation('')
       setDraftSaved(false)
-    }} onSubmit={(event) => { event.preventDefault(); submit(retryAsDraft.current ? 'draft' : 'submit') }}>
+    }} onSubmit={(event) => { event.preventDefault(); submit(retryIntent.current) }}>
       {checkpoint && <section className="patrol-form--wide" role="status">
         <strong>{checkpoint.stop.requirementLabel} · {statusLabel(checkpoint.stop.status)} · Site time ({assignment.timeZone})</strong>
         <div>Opens {checkpointTime(checkpoint.stop.dueStartAt, assignment.timeZone)} · Due {checkpointTime(checkpoint.stop.dueEndAt, assignment.timeZone)}</div>
@@ -494,17 +509,18 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         <option value="unable_to_access">Unable to access</option>
         <option value="other">Other</option>
       </select></label>
-      {isExtra ? <label className="patrol-form--wide"><span>Reason for extra hit</span><input disabled={mutation.isPending} name="extraReason" minLength={12} onChange={(event) => setExtraReason(event.target.value)} placeholder="Why this additional hit was completed" required value={extraReason} /><small>{reasonCount} characters · minimum 12 after trimming</small></label> : null}
-      <label className="patrol-form--wide"><span>Patrol note</span><textarea disabled={mutation.isPending} name="patrolNote" minLength={20} onChange={(event) => setNote(event.target.value)} placeholder="Describe what you observed and the action taken. At least 20 characters and four words." required rows={4} value={note} /><small>Meaningful notes are required for every hit. {noteCount} characters · {wordCount} {wordCount === 1 ? 'word' : 'words'} · minimum 20 characters and 4 words after trimming.</small></label>
+      {isExtra ? <label className="patrol-form--wide"><span>Reason for extra hit</span><input disabled={mutation.isPending} name="extraReason" onChange={(event) => setExtraReason(event.target.value)} placeholder="Why this additional hit was completed" value={extraReason} /><small>{reasonCount} characters. {reasonCount < 12 && 'Short reasons save for supervisor review. Add detail if you can.'}</small></label> : null}
+      <label className="patrol-form--wide"><span>Patrol note</span><textarea disabled={mutation.isPending} name="patrolNote" onChange={(event) => setNote(event.target.value)} placeholder="Describe what you observed and the action taken." rows={4} value={note} /><small>{noteCount} characters · {wordCount} {wordCount === 1 ? 'word' : 'words'}. {(noteCount < 20 || wordCount < 4) && 'Short notes save for supervisor review without completion credit. Add detail if you can.'}</small></label>
 
       {selectedObligation?.locationConfigured ? <section className="patrol-verification-card">
         <div><MapPin aria-hidden="true" size={20} /><div><strong>Location verification configured</strong>
-          <span role="status">{draftHitId ? 'Original location status retained' + (existingDraft ? ': ' + statusLabel(existingDraft.locationStatus) : '.') : gps.reading.message}</span></div></div>
+          <span role="status">{draftHitId ? 'Original location status retained' + (existingDraft ? ': ' + statusLabel(existingDraft.locationStatus) : '.') : gps.reading.message}</span>
+          <small>Unverified locations save for review without completion credit.</small></div></div>
         {!draftHitId && !requestId.current && <>
           <button name="gps" className="secondary-button" disabled={mutation.isPending || gps.reading.status === 'checking'} onClick={() => { recordObservation(); void gps.verify() }} type="button">{location ? 'Refresh location' : 'Verify location'}</button>
           <button className="secondary-button" disabled={mutation.isPending} onClick={() => { recordObservation(); gps.decline() }} type="button">Decline GPS</button>
         </>}
-      </section> : <section className="patrol-verification-card patrol-verification-card--neutral"><MapPin aria-hidden="true" size={20} /><div><strong>Location verification not configured</strong><span>Management can add an address and geofence in a future route version.</span></div></section>}
+      </section> : <section className="patrol-verification-card patrol-verification-card--neutral"><MapPin aria-hidden="true" size={20} /><div><strong>Location verification not configured</strong><span>Save this visit as usual. Supervisors will see a flag, but missing location setup alone does not block completion credit.</span></div></section>}
 
       {(allowedPhotos || allowedVideos) ? <label className="patrol-upload-box">
         <UploadCloud aria-hidden="true" size={24} />
@@ -525,7 +541,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
           setValidation('')
           setFiles(selected)
         }} type="file" />
-      </label> : <div className="patrol-verification-card patrol-verification-card--neutral"><Shield aria-hidden="true" size={20} /><div><strong>Evidence disabled for this stop</strong><span>The patrol note and outcome are still required.</span></div></div>}
+      </label> : <div className="patrol-verification-card patrol-verification-card--neutral"><Shield aria-hidden="true" size={20} /><div><strong>Evidence disabled for this stop</strong><span>Choose the outcome and add any observations.</span></div></div>}
 
       {selectedObligation?.evidenceInstructions && <p className="patrol-form--wide">Evidence instructions: {selectedObligation.evidenceInstructions}</p>}
       {needsEvidence && !draftReason && <small className="patrol-form--wide">No file yet? Save a draft and reopen it in My Patrol while the assignment is active. Submitting without verified proof records the visit for review without completion credit.</small>}
@@ -556,6 +572,89 @@ function routeStopIssues(stop: PatrolRouteInput['stops'][number], locations: Pat
     && Number.isInteger(requirement.dayOfWeek) && requirement.dayOfWeek >= 0 && requirement.dayOfWeek <= 6
     && Number.isInteger(requirement.requiredHits) && requirement.requiredHits >= 1 && requirement.requiredHits <= 50)) issues.push('Add an active weekly hit requirement.')
   return issues
+}
+
+function PatrolVisitSignPanel({ assignment }: { assignment: PatrolAssignment }) {
+  const queryClient = useQueryClient()
+  const [signedName, setSignedName] = useState('')
+  const [notice, setNotice] = useState('')
+  const filed = assignment.hits.filter(hit => hit.status === 'submitted')
+  const receiptKey = ['patrol-visit-receipts', assignment.employeeId, assignment.id]
+  const receipts = useQuery({
+    queryKey: [...receiptKey, filed.map(hit => hit.id)],
+    queryFn: () => getPatrolVisitReceipts(assignment.id),
+    enabled: filed.length > 0,
+    gcTime: 0, retry: false, refetchOnWindowFocus: true,
+  })
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: receiptKey }),
+      queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] }),
+      queryClient.invalidateQueries({ queryKey: ['checkpoint-review'] }),
+    ])
+  }
+  const signing = useMutation({
+    networkMode: 'always',
+    mutationFn: (hitId: string) => signPatrolVisit(hitId, signedName.trim(), crypto.randomUUID()),
+    onSuccess: () => {
+      setSignedName('')
+      setNotice('Visit signed. Other visits can stay open.')
+    },
+    onSettled: refresh,
+  })
+  const filing = useMutation({
+    networkMode: 'always',
+    mutationFn: (hitIds: string[]) => submitPatrolAssignment(assignment.id, hitIds, crypto.randomUUID()),
+    onSuccess: result => setNotice(`Patrol submitted for review as ${result.reportNumber}.`),
+    onSettled: refresh,
+  })
+
+  if (!filed.length) return null
+  if (receipts.isError) return <div className="inline-alert" role="alert">{receipts.error.message}
+    <button type="button" className="text-button" onClick={() => void receipts.refetch()}>Retry signatures</button></div>
+  if (!receipts.data) return <p role="status">Checking visit signatures…</p>
+  const { officerName, visits, reports } = receipts.data
+  const assigned = filed.filter(hit => visits.some(item => item.hitId === hit.id))
+  const remaining = assigned.filter(hit => !reports.some(report => report.hitIds.includes(hit.id)))
+  const unsigned = remaining.filter(hit => !visits.find(item => item.hitId === hit.id)?.signedAt)
+  const busy = signing.isPending || filing.isPending || receipts.isFetching
+  if (!assigned.length) return null
+  return <section aria-label="Visit signatures">
+    <h3>Visit signatures</h3>
+    <p>Sign your filed visits now. Open stops can go on a later supplement. Signing does not grant completion credit.</p>
+    {reports.map(report => <p key={report.reportNumber}><strong>{report.reportNumber}</strong> · {report.status.replaceAll('_', ' ')}
+      {' · '}{formatPatrolDateTime(report.submittedAt, assignment.timeZone)}</p>)}
+    {unsigned.length > 0 && <div className="patrol-form">
+      <label className="patrol-form--wide"><span>Type your name exactly as shown: {officerName}</span>
+        <input disabled={busy} value={signedName} onChange={event => setSignedName(event.target.value)} autoComplete="off" /></label>
+    </div>}
+    {assigned.map(hit => {
+      const receipt = visits.find(item => item.hitId === hit.id)
+      const report = reports.find(item => item.hitIds.includes(hit.id))
+      const stop = assignment.obligations.find(item => item.id === hit.obligationId)
+      return <div key={hit.id} className="patrol-obligation-row">
+        <div><strong>{hit.locationLabel} · {stop ? `Hit ${stop.hitNumber}` : statusLabel(hit.classification)}</strong>
+          <small>{hit.submittedAt && formatPatrolDateTime(hit.submittedAt, assignment.timeZone)} · {statusLabel(hit.outcome ?? 'Filed')}</small>
+          <small>{hit.note || 'No observation note'}</small>
+          {hit.extraReason && <small>Reason: {hit.extraReason}</small>}
+          {hit.classification === 'required' && stop?.completedHitId !== hit.id && <small>Filed for review without completion credit.</small>}
+        </div>
+        <span>{receipt?.signedAt ? `Signed ${formatPatrolDateTime(receipt.signedAt, assignment.timeZone)}` : 'Awaiting signature'}</span>
+        {report ? <strong>{report.reportNumber}</strong> : !receipt?.signedAt &&
+          <button className="secondary-button" type="button" disabled={busy || signedName.trim() !== officerName}
+            onClick={() => { setNotice(''); filing.reset(); signing.mutate(hit.id) }}>
+            {signing.isPending && signing.variables === hit.id ? 'Signing…' : 'Sign this visit'}
+          </button>}
+      </div>
+    })}
+    {remaining.length > 0 && <button className="primary-action" type="button" disabled={busy || unsigned.length > 0}
+      onClick={() => { setNotice(''); signing.reset(); filing.mutate(remaining.map(hit => hit.id)) }}>
+      {filing.isPending ? 'Submitting…' : reports.length ? 'Submit patrol supplement' : 'Submit patrol for review'}
+    </button>}
+    {notice && <p role="status">{notice}</p>}
+    {signing.isError && <p className="inline-alert" role="alert">{signing.error.message}</p>}
+    {filing.isError && <p className="inline-alert" role="alert">{filing.error.message}</p>}
+  </section>
 }
 
 function RouteSetupNotice({ route, locations }: { route: PatrolRoute, locations: PatrolWorkspace['locations'] }) {
@@ -1084,6 +1183,7 @@ export function PatrolPage() {
         </div>)}</section> : null}
         {assignment.hits.some((hit) => hit.evidence.some((evidence) => evidence.status === 'stored')) ? <div className="patrol-evidence-library"><strong>Recent protected evidence</strong>{assignment.hits.flatMap((hit) => hit.evidence.filter((evidence) => evidence.status === 'stored').map((evidence) => ({ evidence, hit }))).slice(0, 5).map(({ evidence, hit }) => <div key={evidence.id}><span>{evidence.kind === 'video' ? <Video aria-hidden="true" size={16} /> : <Camera aria-hidden="true" size={16} />}<span>{hit.locationLabel} · {evidence.filename}</span></span><div><button className="text-button" disabled={evidenceMutation.isPending} onClick={() => evidenceMutation.mutate({ action: 'preview', id: evidence.id })} type="button">View</button><button className="text-button" disabled={evidenceMutation.isPending} onClick={() => evidenceMutation.mutate({ action: 'download', id: evidence.id })} type="button"><Download aria-hidden="true" size={14} />Download</button></div></div>)}</div> : null}
         {evidenceMutation.isError ? <div className="inline-alert" role="alert">{evidenceMutation.error.message}</div> : null}
+        <PatrolVisitSignPanel key={assignment.employeeId} assignment={assignment} />
         {openPatrol(assignment) && assignment.obligations.length > 0 && <footer><button className="secondary-button" onClick={() => setHitTarget({ assignment, obligation: null })} type="button"><Plus aria-hidden="true" size={17} />Record extra hit</button></footer>}
       </article>)}
       <Pagination page={page} pageSize={pageSize} setPage={setPage} total={ownAssignments.length} />

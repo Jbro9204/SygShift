@@ -23,9 +23,36 @@ const workspace: PatrolWorkspace = {
   assignments: [assignment], locations: [], makeupQueue: [], routes: [], scheduleCandidates: [], serverTimestamp: now,
 }
 
+const signatures = new Set<string>()
+const reports: Array<{ reportNumber: string; revision: number; status: string; submittedAt: string; hitIds: string[] }> = []
 export function patrolFieldRpc(name: string, input: Record<string, unknown> = {}) {
   if (name === 'get_patrol_workspace') return { data: structuredClone(workspace), error: null }
   if (name === 'get_patrol_makeup_work') return { data: [], error: null }
+  const filed = assignment.hits.filter(item => item.status === 'submitted')
+  if (name === 'get_patrol_visit_receipts' && input.target_assignment_id === assignment.id) {
+    return { data: {
+      assignmentId: assignment.id, officerName: 'Test Officer', reports: structuredClone(reports),
+      visits: filed.map(hit => ({ hitId: hit.id, signedAt: signatures.has(hit.id) ? now : null })),
+    }, error: null }
+  }
+  if (name === 'sign_patrol_visit') {
+    const visit = filed.find(hit => hit.id === input.target_hit_id)
+    if (!visit || input.target_signed_name !== 'Test Officer' || !input.target_request_id) throw new Error('Wrong signer or visit')
+    signatures.add(visit.id)
+    return { data: { hitId: visit.id, signedAt: now }, error: null }
+  }
+  if (name === 'submit_patrol_assignment') {
+    const pending = filed.filter(hit => !reports.some(report => report.hitIds.includes(hit.id)))
+    const ids = input.target_hit_ids
+    if (!Array.isArray(ids) || !pending.length || pending.length !== ids.length || !input.target_request_id
+      || input.target_assignment_id !== assignment.id || pending.some(hit => !ids.includes(hit.id) || !signatures.has(hit.id))) {
+      throw new Error('Wrong patrol report or unsigned visit')
+    }
+    const report = { reportNumber: 'PAT-20260906-1' + (reports.length ? '-S' + reports.length : ''),
+      revision: reports.length + 1, status: 'in_review', submittedAt: now, hitIds: pending.map(hit => hit.id) }
+    reports.push(report)
+    return { data: { ...report, assignmentId: assignment.id }, error: null }
+  }
   const stop = assignment.obligations.find(item => item.id === input.target_obligation_id)
   if (name !== 'save_patrol_hit' || !stop || input.target_assignment_id !== assignment.id || input.target_stop_id !== stopId
     || input.target_classification !== 'required' || input.target_outcome !== 'secure' || typeof input.target_note !== 'string'
@@ -43,7 +70,7 @@ export function patrolFieldRpc(name: string, input: Record<string, unknown> = {}
   if (input.target_submit) {
     hit.status = 'submitted'
     hit.submittedAt = now
-    if (stop.status !== 'scheduled') {
+    if (stop.status !== 'scheduled' && input.target_note.trim().length >= 20) {
       stop.status = 'completed'
       stop.completedHitId = hit.id
     }

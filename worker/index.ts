@@ -4136,6 +4136,8 @@ async function readPrivateStoragePrefix(
   byteSize: number,
 ): Promise<Uint8Array> {
   const response = await fetch(privateStorageObjectUrl(config, bucket, objectKey), {
+    redirect: 'error',
+    signal: AbortSignal.timeout(12_000),
     headers: {
       apikey: config.serviceRoleKey,
       authorization: `Bearer ${config.serviceRoleKey}`,
@@ -4203,6 +4205,12 @@ async function handlePatrolEvidenceUploadAuthorization(
   if (durationSeconds !== null && (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 3600)) {
     throw new ApiError('invalid_patrol_video_duration', 422, 'Patrol video length could not be accepted.')
   }
+  const capturedAt = body.mediaKind === 'photo' && typeof body.capturedAt === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(body.capturedAt)
+    && Number.isFinite(Date.parse(body.capturedAt)) && new Date(body.capturedAt).toISOString() === body.capturedAt
+    ? new Date(body.capturedAt).toISOString()
+    : null
+  const mediaSource = body.mediaSource === 'camera' || body.mediaSource === 'library' ? body.mediaSource : 'unknown'
   const operation = await callRpc<PatrolEvidenceUploadOperation>(
     { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
     'service_begin_patrol_evidence_upload',
@@ -4223,6 +4231,17 @@ async function handlePatrolEvidenceUploadAuthorization(
     || !operation.objectKey || operation.objectKey.includes('..')) {
     throw new ApiError('invalid_patrol_storage_target', 502, 'The evidence storage target could not be confirmed.')
   }
+  if (operation.status === 'pending_upload' && operation.replay === false) await callRpc(
+    { serviceRoleKey: session.config.serviceRoleKey, url: session.config.url },
+    'service_record_patrol_evidence_metadata',
+    {
+      target_actor_id: session.context.employee_id,
+      target_evidence_id: operation.evidenceId,
+      target_captured_at: capturedAt,
+      target_media_source: mediaSource,
+    },
+    session.config.serviceRoleKey,
+  ).catch(() => console.warn(JSON.stringify({ event: 'patrol_evidence_metadata_unavailable', requestId })))
   if (operation.status === 'stored') {
     return json({ evidenceId: operation.evidenceId, status: 'stored', requestId }, 200)
   }
@@ -4281,6 +4300,87 @@ async function handlePatrolEvidenceUploadCompletion(
   return receipt
 }
 
+function privateStorageInfoUrl(config: { url: string }, bucket: string, path: string): string {
+  const safeBucket = encodeURIComponent(bucket)
+  const safePath = path.split('/').map(encodeURIComponent).join('/')
+  return `${config.url}/storage/v1/object/info/${safeBucket}/${safePath}`
+}
+
+function storageObjectMissing(status: number | undefined, body: string): boolean {
+  if (status === 404) return true
+  if (status !== 400) return false
+  // Only an explicit storage object error establishes absence. An upstream
+  // request or account error can also contain the words "not found".
+  try {
+    const error = JSON.parse(body) as { code?: unknown, error?: unknown, message?: unknown }
+    return [error.code, error.error, error.message].some(value =>
+      typeof value === 'string' && /^(?:NoSuchKey|NoSuchBucket|(?:Object |Bucket )?not[_ ]found)$/i.test(value.trim()))
+  } catch { return false }
+}
+
+async function inspectPatrolEvidenceObject(
+  serviceConfig: { serviceRoleKey: string, url: string },
+  bucket: string,
+  objectKey: string,
+): Promise<{ missing: true } | { missing: false, byteSize: number, mimeType: string }> {
+  const headers = {
+    apikey: serviceConfig.serviceRoleKey,
+    authorization: `Bearer ${serviceConfig.serviceRoleKey}`,
+  }
+  const info = await fetch(privateStorageInfoUrl(serviceConfig, bucket, objectKey), {
+    headers, redirect: 'error', signal: AbortSignal.timeout(8_000),
+  }).catch(() => null)
+  if (info) {
+    const infoBody = await info.text().catch(() => '')
+    if (storageObjectMissing(info.status, infoBody)) return { missing: true }
+    if (info.ok) {
+      try {
+        const payload = JSON.parse(infoBody) as {
+          size?: number
+          contentType?: string
+          content_type?: string
+          metadata?: { size?: number, mimetype?: string, contentType?: string }
+        }
+        const byteSize = Number(payload.size ?? payload.metadata?.size)
+        const mimeType = normalizedMimeType(payload.contentType ?? payload.content_type
+          ?? payload.metadata?.mimetype ?? payload.metadata?.contentType ?? '')
+        if (Number.isSafeInteger(byteSize) && byteSize > 0 && mimeType) {
+          return { missing: false, byteSize, mimeType }
+        }
+      } catch { /* Fall through to the object HEAD/GET inspection. */ }
+    }
+  }
+  const stored = await fetch(privateStorageObjectUrl(serviceConfig, bucket, objectKey), {
+    headers, method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(8_000),
+  }).catch(() => null)
+  if (stored) {
+    const headBody = stored.status === 200 ? '' : await stored.text().catch(() => '')
+    if (storageObjectMissing(stored.status, headBody)) return { missing: true }
+    if (stored.status === 200) {
+      const length = stored.headers.get('content-length') ?? ''
+      const byteSize = Number(length)
+      const mimeType = normalizedMimeType(stored.headers.get('content-type') ?? '')
+      if (/^\d+$/.test(length) && byteSize > 0 && mimeType) return { missing: false, byteSize, mimeType }
+    }
+  }
+  if (stored?.status === 200) {
+    // Some stores omit HEAD metadata. Inspect a one-byte range, never load a
+    // video into memory. The content prefix is checked independently below.
+    const downloaded = await fetch(privateStorageObjectUrl(serviceConfig, bucket, objectKey), {
+      headers: { ...headers, range: 'bytes=0-0' }, method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8_000),
+    }).catch(() => null)
+    if (downloaded) {
+      await downloaded.body?.cancel().catch(() => undefined)
+      const range = /^bytes 0-0\/(\d+)$/.exec(downloaded.headers.get('content-range') ?? '')
+      const length = downloaded.status === 206 ? range?.[1] : downloaded.status === 200 ? downloaded.headers.get('content-length') : null
+      const mimeType = normalizedMimeType(downloaded.headers.get('content-type') ?? '')
+      const byteSize = Number(length)
+      if (Number.isSafeInteger(byteSize) && byteSize > 0 && mimeType) return { missing: false, byteSize, mimeType }
+    }
+  }
+  throw new ApiError('patrol_evidence_unverifiable', 502, 'Storage is unavailable. Retry verification.')
+}
+
 async function verifyPatrolEvidence(
   serviceConfig: { serviceRoleKey: string, url: string },
   { bucket, objectKey, evidenceId }: PatrolEvidenceUploadOperation,
@@ -4288,20 +4388,11 @@ async function verifyPatrolEvidence(
   requestId: string,
   expected?: { byteSize: number, mimeType: string },
 ): Promise<Response | null> {
-  const stored = await fetch(privateStorageObjectUrl(serviceConfig, bucket, objectKey), {
-    headers: {
-      apikey: serviceConfig.serviceRoleKey,
-      authorization: `Bearer ${serviceConfig.serviceRoleKey}`,
-    },
-    method: 'HEAD',
-    redirect: 'error',
-  }).catch(() => null)
-  if (stored?.status === 404) return null
-  if (stored?.status !== 200) throw new ApiError('patrol_evidence_unverifiable', 502, 'Storage is unavailable. Retry verification.')
-  const length = stored.headers.get('content-length') ?? ''
-  const byteSize = Number(length)
-  const mimeType = normalizedMimeType(stored.headers.get('content-type') ?? '')
-  if (!/^\d+$/.test(length) || byteSize < 1 || byteSize > 524_288_000 || !mimeType
+  const stored = await inspectPatrolEvidenceObject(serviceConfig, bucket, objectKey)
+  if (stored.missing) return null
+  const byteSize = stored.byteSize
+  const mimeType = stored.mimeType
+  if (byteSize < 1 || byteSize > 524_288_000 || !mimeType
     || (expected && (byteSize !== expected.byteSize || mimeType !== expected.mimeType))) {
     throw new ApiError('patrol_evidence_unverifiable', 502, 'The stored evidence could not be verified. Keep the original file and contact Dispatch if this continues.')
   }

@@ -77,7 +77,7 @@ createRoot(document.getElementById('root')!).render(
         <OperationalTimeHeader accountControls={accountControls} employeeTimeZone="America/New_York" serverTimestamp="2026-09-06T16:00:00Z" mobileAction={<SygSphereMobileLauncher employeeId={employeeId} />} />
         <main id="main-content">
           {isPeopleHandoff(path) ? <PeopleHandoff /> : path === '/time/my-time' || path === '/time/team' ? <TimeWorkspace /> : path === '/actions' ? <ActionCenterPage />
-            : path === '/patrol/my-patrol' ? <Routes><Route path="/patrol/:patrolTab" element={<PatrolPage />} /></Routes>
+            : path === '/patrol/my-patrol' ? <Routes><Route path="/patrol/:patrolTab?" element={<PatrolPage />} /></Routes>
             : path === '/schedule' ? <SchedulePage /> : path === '/events' ? <EventsPage /> : <OverviewPage />}
         </main>
       </div>

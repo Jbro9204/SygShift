@@ -58,6 +58,9 @@ describe('Tamarac / ZW checkpoint evidence transport', () => {
     expect(start).toHaveBeenCalledTimes(1)
     expect(uploadKey(fetcher.mock.calls[0][1])).toBe('d4c1f529-f0c5-81e4-8f4c-c88d8fca5a80')
     expect(uploadKey(fetcher.mock.calls[2][1])).toBe(uploadKey(fetcher.mock.calls[0][1]))
+    for (const index of [0, 2]) {
+      expect(JSON.parse(fetcher.mock.calls[index][1].body)).toMatchObject({ capturedAt: null, mediaSource: 'unknown' })
+    }
   })
 
   it('resumes only after the server confirms pending bytes', async () => {
