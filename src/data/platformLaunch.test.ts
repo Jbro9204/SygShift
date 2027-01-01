@@ -216,6 +216,27 @@ describe('Sygilant platform launch boundary', () => {
     expect(form.action).not.toContain(assertion)
     expect(new FormData(form).get('assertion')).toBe(assertion)
     expect(new FormData(form).get('destination')).toBe('/dashboard')
+    expect(new FormData(form).has('dashboardAction')).toBe(false)
+  })
+
+  it('carries only a fixed End of Shift hint on the existing dashboard form, never as a destination', () => {
+    const handoff = {
+      applicationId: 'sygilant', applicationUrl: 'https://sygilant.us', destination: '/dashboard',
+      assertion: `ssli_v1.${'a'.repeat(80)}.${'b'.repeat(64)}`,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), requestId: crypto.randomUUID(),
+    } as const
+    const nativeSubmit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined)
+    expect(parseSygilantPlatformDestination('/reports?new=daily_activity')).toBeNull()
+    expect(parseSygilantPlatformDestination('/dashboard?dashboardAction=end-of-shift')).toBeNull()
+    expect(() => submitSygilantPlatformLaunch({ ...handoff, destination: '/security' }, 'end-of-shift')).toThrow()
+    submitSygilantPlatformLaunch(handoff, 'end-of-shift')
+    expect(nativeSubmit).toHaveBeenCalledOnce()
+    const form = nativeSubmit.mock.instances[0] as HTMLFormElement
+    expect(form.action).toBe('https://sygilant.us/api/auth/shared-identity/launch')
+    expect(form.method).toBe('post')
+    expect(Object.fromEntries(new FormData(form))).toEqual({
+      assertion: handoff.assertion, destination: '/dashboard', dashboardAction: 'end-of-shift',
+    })
   })
 
   it('posts the exact signed dispatch destination to the Sygilant consumer', () => {

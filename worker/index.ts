@@ -4136,7 +4136,7 @@ async function readPrivateStoragePrefix(
   byteSize: number,
 ): Promise<Uint8Array> {
   const response = await fetch(privateStorageObjectUrl(config, bucket, objectKey), {
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(12_000),
     headers: {
       apikey: config.serviceRoleKey,
@@ -4145,8 +4145,10 @@ async function readPrivateStoragePrefix(
     },
   })
   const end = Math.min(64, byteSize) - 1
+  await rejectStorageRedirect(response)
   if (!response.body || (response.status !== 200 && (response.status !== 206
     || response.headers.get('content-range') !== `bytes 0-${end}/${byteSize}`))) {
+    await response.body?.cancel().catch(() => undefined)
     throw new ApiError('patrol_evidence_unverifiable', 502, 'The stored evidence prefix could not be verified.')
   }
   const reader = response.body.getReader()
@@ -4306,6 +4308,14 @@ function privateStorageInfoUrl(config: { url: string }, bucket: string, path: st
   return `${config.url}/storage/v1/object/info/${safeBucket}/${safePath}`
 }
 
+// Never follow a Location carrying private storage credentials or fall back
+// to another probe after storage tried to redirect the request.
+async function rejectStorageRedirect(response: Response | null): Promise<void> {
+  if (!response || (response.type !== 'opaqueredirect' && (response.status < 300 || response.status >= 400))) return
+  await response.body?.cancel().catch(() => undefined)
+  throw new ApiError('patrol_evidence_unverifiable', 502, 'Storage is unavailable. Retry verification.')
+}
+
 function storageObjectMissing(status: number | undefined, body: string): boolean {
   if (status === 404) return true
   if (status !== 400) return false
@@ -4328,8 +4338,9 @@ async function inspectPatrolEvidenceObject(
     authorization: `Bearer ${serviceConfig.serviceRoleKey}`,
   }
   const info = await fetch(privateStorageInfoUrl(serviceConfig, bucket, objectKey), {
-    headers, redirect: 'error', signal: AbortSignal.timeout(8_000),
+    headers, redirect: 'manual', signal: AbortSignal.timeout(8_000),
   }).catch(() => null)
+  await rejectStorageRedirect(info)
   if (info) {
     const infoBody = await info.text().catch(() => '')
     if (storageObjectMissing(info.status, infoBody)) return { missing: true }
@@ -4351,8 +4362,9 @@ async function inspectPatrolEvidenceObject(
     }
   }
   const stored = await fetch(privateStorageObjectUrl(serviceConfig, bucket, objectKey), {
-    headers, method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(8_000),
+    headers, method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8_000),
   }).catch(() => null)
+  await rejectStorageRedirect(stored)
   if (stored) {
     const headBody = stored.status === 200 ? '' : await stored.text().catch(() => '')
     if (storageObjectMissing(stored.status, headBody)) return { missing: true }
@@ -4367,8 +4379,9 @@ async function inspectPatrolEvidenceObject(
     // Some stores omit HEAD metadata. Inspect a one-byte range, never load a
     // video into memory. The content prefix is checked independently below.
     const downloaded = await fetch(privateStorageObjectUrl(serviceConfig, bucket, objectKey), {
-      headers: { ...headers, range: 'bytes=0-0' }, method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8_000),
+      headers: { ...headers, range: 'bytes=0-0' }, method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8_000),
     }).catch(() => null)
+    await rejectStorageRedirect(downloaded)
     if (downloaded) {
       await downloaded.body?.cancel().catch(() => undefined)
       const range = /^bytes 0-0\/(\d+)$/.exec(downloaded.headers.get('content-range') ?? '')

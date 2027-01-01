@@ -544,7 +544,14 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: note } })
     await user.upload(document.querySelector<HTMLInputElement>('input[type="file"]')!, files)
     await user.click(screen.getByRole('button', { name: intent === 'draft' ? 'Save checkpoint draft' : 'Submit patrol hit' }))
+    if (dataMocks.uploadPatrolEvidence.mock.calls.length && dataMocks.savePatrolHit.mock.calls.length === 1) reflectDraft(active)
     return { user, active, view }
+  }
+  function reflectDraft(active: PatrolWorkspace['assignments'][number]) {
+    const stop = active.obligations[0]
+    active.hits.push({ id: hitId, classification: 'required', evidence: [], extraReason: null,
+      locationLabel: stop.locationLabel, locationStatus: 'not_configured', note, obligationId: stop.id,
+      outcome: 'secure', status: 'draft', stopId: stop.stopId, submittedAt: null })
   }
 
   const photo = (value: string) => new File([value], '603.jpg', { type: 'image/jpeg' })
@@ -737,6 +744,7 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(dialog).not.toHaveTextContent('repeat the visit at or after opening')
     fireEvent.click(screen.getByRole('button', { name: 'Submit patrol hit' }))
     await screen.findByText(/Draft saved. 603.jpg pending/)
+    reflectDraft(fresh.assignments[0])
     clock.mockReturnValue(Date.parse(opening) + 300_000)
     fireEvent(window, new Event('online'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -1018,18 +1026,92 @@ describe('Tamarac / ZW Test Route checkpoint recovery', () => {
     expect(dataMocks.savePatrolHit.mock.calls[1][0]).toMatchObject({ submit: true, hitId, obligationId: active.obligations[0].id })
   })
 
-  it.each(['manual', 'online'])('retains explicit draft intent after a %s retry with all fields complete', async retry => {
+  it.each(['manual', 'online', 'timer'])('retains explicit draft intent after a %s retry with all fields complete', async retry => {
     dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(undefined)
     const { user } = await open(false, [photo('capture')], 'draft')
     const button = await screen.findByRole('button', { name: 'Retry saving draft' })
     expect(screen.queryByRole('button', { name: 'Complete without pending files' })).toBeNull()
     if (retry === 'manual') await user.click(button)
-    else fireEvent(window, new Event('online'))
-    await screen.findByText('Draft saved. No completion credit recorded.')
+    else if (retry === 'online') fireEvent(window, new Event('online'))
+    await screen.findByText('Draft saved. No completion credit recorded.', {}, { timeout: 3200 })
     expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(2)
     expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => [input.hitId, input.submit]))
       .toEqual([[null, false], [hitId, false]])
     expect(screen.getByRole('dialog')).toBeVisible()
+  })
+
+  it('backs off without online events, keeping the exact draft key and never filing', async () => {
+    const { fixture } = windowFixture(opening)
+    dataMocks.savePatrolHit.mockRejectedValueOnce(new TypeError('Load failed'))
+      .mockRejectedValueOnce(new Error('Gateway timeout'))
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint draft' }))
+      const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      await tick(100)
+      expect(screen.getByText(/draft will retry automatically/)).toBeVisible()
+      await tick(1300)
+      expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+      await tick(250)
+      expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(2)
+      await tick(3200)
+      expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(2)
+      await tick(400)
+      await tick(20)
+      expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(3)
+      const calls = dataMocks.savePatrolHit.mock.calls.map(([input]) => input)
+      expect(calls).toEqual([calls[0], calls[0], calls[0]])
+      expect(calls[0].submit).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('recovers proof on a signal dip without a new automatic final submission', async () => {
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new Error('Evidence transfer was interrupted.'))
+      .mockImplementationOnce(async () => {
+        fireEvent(window, new Event('online'))
+        throw new TypeError('Load failed')
+      })
+    await open(true, [photo('original')])
+    await screen.findByText(/Draft recovered/, {}, { timeout: 3200 })
+    expect(dataMocks.savePatrolHit.mock.calls.map(([input]) => input.submit)).toEqual([false, false, false])
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('button', { name: 'Submit patrol hit' })).toBeEnabled()
+  })
+
+  it('bounds draft attempts and stops immediately on a permission denial', async () => {
+    const { fixture } = windowFixture(opening)
+    dataMocks.savePatrolHit.mockRejectedValue(new Error('offline'))
+    renderOperations('/patrol/my-patrol', fixture)
+    fireEvent.click(await screen.findByRole('button', { name: 'Complete hit' }))
+    enterObservation()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Save checkpoint draft' }))
+      const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      for (const ms of [50, 1550, 3550, 8050, 15050, 30050, 60000]) await tick(ms)
+      fireEvent(window, new Event('online'))
+      await tick(100)
+      expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(6)
+      dataMocks.savePatrolHit.mockRejectedValueOnce(Object.assign(new Error('Network access denied'), { status: 403 }))
+      fireEvent.click(screen.getByRole('button', { name: 'Retry saving draft' }))
+      await tick(100)
+      fireEvent(window, new Event('online'))
+      await tick(60000)
+      expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(7)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('rejects an automatic retry after another officer takes over a draft', async () => {
+    dataMocks.uploadPatrolEvidence.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { active } = await open(true, [photo('original')], 'draft')
+    active.hits[0].officerFiled = false
+    fireEvent(window, new Event('online'))
+    await screen.findByText(/This checkpoint draft changed/)
+    expect(dataMocks.savePatrolHit).toHaveBeenCalledTimes(1)
+    expect(dataMocks.uploadPatrolEvidence).toHaveBeenCalledTimes(1)
   })
 
   it.each(['required', 'makeup', 'extra'] as const)('accepts a later photo on the same %s draft after supplemental-only video', async kind => {

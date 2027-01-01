@@ -696,13 +696,24 @@ describe('AppShell shared-session lifecycle', () => {
 
   it('offers related work only after the authoritative checkpoint is verified', async () => {
     shared.requiredActionError = new Error('Checkpoint unavailable')
+    shared.guardPermissions = ['actions.self.view', 'apps.sygilant.access', 'reports.submit']
     prepareSharedSession('platform')
     renderShell('/actions')
     await screen.findByText('Action Center workspace')
     expect(screen.queryByRole('link', { name: /My Actions in Sygilant/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'End of Shift' })).not.toBeInTheDocument()
     shared.requiredActionError = null
     await userEvent.setup().click(screen.getByRole('button', { name: 'Retry check' }))
     expect(await screen.findByRole('link', { name: /My Actions in Sygilant/ })).toHaveAttribute('href', 'https://sygilant.us/my-actions')
+    expect(screen.getByRole('button', { name: 'End of Shift' })).toBeEnabled()
+  })
+
+  it.each(['apps.sygilant.access', 'reports.submit'])('hides the End of Shift shortcut without %s', async missing => {
+    shared.guardPermissions = ['actions.self.view', 'apps.sygilant.access', 'reports.submit'].filter(item => item !== missing)
+    prepareSharedSession('platform')
+    renderShell('/actions')
+    await screen.findByText('Action Center workspace')
+    expect(screen.queryByRole('button', { name: 'End of Shift' })).not.toBeInTheDocument()
   })
 
   it('redirects an authenticated employee when the authoritative checkpoint is blocking', async () => {

@@ -34,8 +34,9 @@ export async function deliverPushBatch(config: PushConfiguration, rpc: PushRpc):
         const path = job.path.startsWith('/') && !job.path.startsWith('//') && !/[\\\r\n]/.test(job.path) ? job.path : '/notifications'
         const payload = await buildPushPayload({ data: JSON.stringify({ id: job.notificationId, employeeId: job.employeeId, createdAt: job.createdAt, path }), options: { ttl: 120 } },
           job.subscription, { publicKey: config.publicKey, privateKey: config.privateKey, subject: 'mailto:scheduling@sygilant.us' })
-        const response = await fetch(job.subscription.endpoint, { ...payload, redirect: 'error', signal: AbortSignal.timeout(4000) })
-        outcome = response.ok ? 'delivered' : response.status === 404 || response.status === 410 ? 'unavailable'
+        const response = await fetch(job.subscription.endpoint, { ...payload, redirect: 'manual', signal: AbortSignal.timeout(4000) })
+        const redirected = response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)
+        outcome = redirected ? 'retry' : response.ok ? 'delivered' : response.status === 404 || response.status === 410 ? 'unavailable'
           : response.status === 429 || response.status >= 500 ? 'retry' : 'failed'
         await response.body?.cancel()
       } catch { outcome = 'retry' }

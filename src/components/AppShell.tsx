@@ -59,6 +59,7 @@ import { SystemStatusIndicator } from './SystemStatusIndicator'
 import { SupportHelpButton } from './SupportHelpButton'
 import { SygSphereLauncher, SygSphereMobileLauncher } from './SygSphereLauncher'
 import { SygilantLauncher } from './SygilantLauncher'
+import { EndOfShiftLauncher } from './EndOfShiftLauncher'
 import { SygTasksLauncher } from './SygTasksLauncher'
 import { SygTasksAlarmHost } from './SygTasksAlarmHost'
 import { OperationalTimeHeader } from './OperationalTimeHeader'
@@ -1636,6 +1637,8 @@ export function AppShell() {
                 <span>Home</span>
               </NavLink>
             ) : null}
+            {sessionContext?.role === 'guard' && sharedIdentityScope !== 'sygsphere' && relatedWorkPermissions.includes('reports.submit')
+              ? <EndOfShiftLauncher key={recoveryOwner} /> : null}
           </div>
           {visibleNavigationGroups.map((group) => (
             <div className="navigation-group" key={group.label}>

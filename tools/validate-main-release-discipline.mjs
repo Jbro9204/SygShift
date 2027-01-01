@@ -166,12 +166,15 @@ for (const command of ['pnpm test', 'pnpm test:patrol-schedule-native', 'node to
   if (!packageJson.scripts.check.split(' && ').includes(command)) failures.push('Missing workforce acceptance gate: ' + command)
 }
 if (!packageJson.scripts.check.split(' && ').includes('node tools/patrol-evidence-postgres-regression.mjs')
+    || !packageJson.scripts.check.split(' && ').includes('node tools/patrol-storage-workerd.mjs')
     || !packageJson.scripts['test:patrol-schedule-native'].split(' && ').includes('node tools/scheduler-site-coverage-postgres-regression.mjs')) {
   failures.push('Patrol evidence, checkpoint scope and scheduler conflict regressions must run on every release.')
 }
 for (const path of [
   'src/data/checkpointEvidence.test.ts', 'src/patrol/CheckpointReview.test.tsx', 'src/pages/PatrolPage.test.tsx',
   'src/worker.test.ts', 'src/components/AppShellLifecycle.test.tsx', 'src/lib/patrolCheckpointLocalDraft.test.ts',
+  'src/webPush.test.ts', 'tools/patrol-storage-workerd.mjs',
+  'src/components/EndOfShiftLauncher.test.tsx', 'src/data/platformLaunch.test.ts', 'src/lib/patrolDraftRetry.ts',
   'tests/e2e/guard-mobile.spec.ts', 'tests/fixtures/patrol-field-rpc.ts',
   'src/patrol/PatrolPhotoSlots.test.tsx', 'src/reports/pdfReportLayout.test.ts', 'src/patrolEnterpriseGuard.test.ts',
   'src/pages/SchedulerRoster.test.tsx', 'src/pages/SchedulePage.dateSelection.test.tsx', 'src/pages/TimePage.assignments.test.tsx',

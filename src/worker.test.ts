@@ -232,6 +232,74 @@ describe('Cloudflare Worker boundary', () => {
     }
   })
 
+  it('verifies stored patrol evidence when the Worker runtime rejects redirect error', async () => {
+    const evidenceId = crypto.randomUUID()
+    const target = { bucket: 'patrol-evidence', objectKey: 'guard/hit/original.jpg', evidenceId, replay: true, status: 'pending_upload' }
+    const mock = withClearMaintenanceStatus(async (input, init) => {
+      if (init?.redirect === 'error') {
+        throw new TypeError("Invalid redirect value, must be one of 'follow' or 'manual' ('error' won't be implemented since it does not make sense at the edge)")
+      }
+      const url = String(input)
+      if (url.includes('/rpc/service_begin_patrol_evidence_upload')) return Response.json(target)
+      if (url.includes('/rpc/service_has_required_action_checkpoint')) return Response.json(false)
+      if (url.includes('/rpc/service_complete_patrol_evidence_upload')) return Response.json({ evidenceId, status: 'stored' })
+      if (url.includes('/storage/v1/object/info/')) return Response.json({ size: 4, contentType: 'image/jpeg' })
+      if (url.includes('/storage/v1/object/')) {
+        return new Response(new Uint8Array([255, 216, 255, 1]), {
+          status: 206, headers: { 'content-range': 'bytes 0-3/4', 'content-type': 'image/jpeg' },
+        })
+      }
+      return Response.json({ ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000002',
+        username: 'fixture', display_name: 'Test Guard', role: 'guard', has_mfa: false, permissions: ['patrol.evidence.upload'] })
+    })
+    vi.stubGlobal('fetch', mock)
+    try {
+      const response = await worker.fetch(new Request('https://app.sygshift.example/api/v1/patrol/hits/' + crypto.randomUUID() + '/evidence/upload-url', {
+        method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), filename: 'original.jpg', mediaKind: 'photo', mimeType: 'image/jpeg', byteSize: 4 }),
+      }), environment(new Response('asset'), configuredEnvironment))
+      expect(response.status).toBe(200)
+      expect(await response.json()).toMatchObject({ evidenceId, status: 'stored' })
+      const reads = mock.mock.calls.filter(([input]) => String(input).includes('/storage/v1/object/'))
+      expect(reads.length).toBeGreaterThan(0)
+      expect(reads.every(([, init]) => init?.redirect === 'manual')).toBe(true)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('rejects a storage redirect during patrol evidence verification', async () => {
+    const evidenceId = crypto.randomUUID()
+    const target = { bucket: 'patrol-evidence', objectKey: 'guard/hit/original.jpg', evidenceId, replay: true, status: 'pending_upload' }
+    const mock = withClearMaintenanceStatus(async (input, init) => {
+      if (init?.redirect === 'error') {
+        throw new TypeError("Invalid redirect value, must be one of 'follow' or 'manual'")
+      }
+      const url = String(input)
+      if (url.includes('/rpc/service_begin_patrol_evidence_upload')) return Response.json(target)
+      if (url.includes('/rpc/service_has_required_action_checkpoint')) return Response.json(false)
+      if (url.includes('/rpc/service_complete_patrol_evidence_upload')) return Response.json({ evidenceId, status: 'stored' })
+      if (url.includes('/storage/v1/object/')) {
+        return new Response(null, { status: 302, headers: { location: 'https://example.invalid/elsewhere' } })
+      }
+      return Response.json({ ...activeEmergencySessionContext, employee_id: '10000000-0000-4000-8000-000000000002',
+        username: 'fixture', display_name: 'Test Guard', role: 'guard', has_mfa: false, permissions: ['patrol.evidence.upload'] })
+    })
+    vi.stubGlobal('fetch', mock)
+    try {
+      const response = await worker.fetch(new Request('https://app.sygshift.example/api/v1/patrol/hits/' + crypto.randomUUID() + '/evidence/upload-url', {
+        method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), filename: 'original.jpg', mediaKind: 'photo', mimeType: 'image/jpeg', byteSize: 4 }),
+      }), environment(new Response('asset'), configuredEnvironment))
+      expect(response.status).toBe(502)
+      expect(await response.json()).toMatchObject({ error: 'patrol_evidence_unverifiable' })
+      expect(mock.mock.calls.some(([input]) => String(input).includes('/rpc/service_complete_patrol_evidence_upload'))).toBe(false)
+      expect(mock.mock.calls.some(([input]) => String(input).includes('https://example.invalid/elsewhere'))).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it.each([
     ['valid', 200], ['absent', 201], ['failed HEAD', 502], ['HEAD network loss', 502],
     ['wrong size', 502], ['wrong type', 502], ['failed prefix', 502], ['truncated prefix', 502],
@@ -304,7 +372,7 @@ describe('Cloudflare Worker boundary', () => {
       const missing = ['absent', 'NoSuchKey', 'NoSuchBucket'].includes(scenario)
       expect(sign).toHaveLength(missing ? 1 : 0)
       const reads = calls.filter(([input]) => String(input).includes('/storage/v1/object/') && !String(input).includes('/upload/sign/'))
-      expect(reads.every(([, init]) => init?.redirect === 'error')).toBe(true)
+      expect(reads.every(([, init]) => init?.redirect === 'manual')).toBe(true)
       if (['range only', 'unusable range', 'range ignored'].includes(scenario)) {
         expect(reads.some(([, init]) => new Headers(init?.headers).get('range') === 'bytes=0-0')).toBe(true)
       }

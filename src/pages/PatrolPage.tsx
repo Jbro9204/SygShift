@@ -31,6 +31,7 @@ import { VacancyPatrolRecoveryWorkspace } from '../patrol/VacancyPatrolRecoveryW
 import { FloatingPatrolProperties } from '../patrol/FloatingPatrolProperties'
 import { isAllocatedPatrolRouteCode, patrolRouteCode } from '../patrol/routeCode'
 import { checkpointDraftReason, checkpointInstant, dutyEvent, evidenceFileIssue, openPatrol, outstanding, requireCurrentStop } from '../patrol/checkpointPolicy'
+import { draftRetryDelays, transientDraftError } from '../lib/patrolDraftRetry'
 import { useCheckpointLocation } from '../patrol/useCheckpointLocation'
 import { getTimekeepingDashboard } from '../data/timekeeping'
 import {
@@ -226,12 +227,17 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
   // A retry by button, Enter or reconnect must retain the user's original
   // intent, even if a complete note and usable proof are now available.
   const retryIntent = useRef<HitAction>('submit')
-  const resume = useRef<'waiting-for-network' | 'reconnected' | null>(null)
+  const resume = useRef<'waiting-for-network' | 'reconnected' | 'draft-due' | null>(null)
+  const [retryAttempt, setRetryAttempt] = useState<number | null>(null)
+  const automatic = useRef<'reconnected' | 'draft-due' | null>(null)
+  const [draftRecovered, setDraftRecovered] = useState(false)
   const onlineEvents = useRef(0)
   const revision = useRef(0)
   const form = useRef<HTMLFormElement>(null)
   const abandonRetry = () => {
     resume.current = null
+    setRetryAttempt(null)
+    setDraftRecovered(false)
     if (retryIntent.current === 'skip') retryIntent.current = 'submit'
     revision.current++
   }
@@ -240,15 +246,28 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     if (localKey) recovery.remove(localKey)
     onClose()
   }
+  const retryWhenReady = () => {
+    if (!resume.current || resume.current === 'waiting-for-network' || writing.current
+      || !form.current?.isConnected || document.visibilityState !== 'visible' || navigator.onLine === false) return
+    automatic.current = resume.current
+    resume.current = null
+    form.current.requestSubmit()
+    automatic.current = null
+  }
+  useEffect(() => {
+    if (retryAttempt === null) return
+    const timer = window.setTimeout(() => {
+      if (navigator.onLine !== false && resume.current === 'waiting-for-network') resume.current = 'draft-due'
+      retryWhenReady()
+    }, draftRetryDelays[retryAttempt])
+    return () => window.clearTimeout(timer)
+  }, [retryAttempt])
   useEffect(() => {
     // A phone can reconnect while the officer is in another app. A tab
     // switch alone must never retry a failed transfer or submit an edit.
     const foreground = () => {
       if (document.visibilityState !== 'visible' && !finish.current) continuous.current = false
-      if (resume.current !== 'reconnected' || writing.current || !form.current?.isConnected
-        || document.visibilityState !== 'visible' || navigator.onLine === false) return
-      resume.current = null
-      form.current.requestSubmit()
+      retryWhenReady()
     }
     const reconnect = () => {
       onlineEvents.current++
@@ -259,6 +278,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     document.addEventListener('visibilitychange', foreground)
     window.addEventListener('pagehide', abandonRetry)
     return () => {
+      resume.current = null
       window.removeEventListener('online', reconnect)
       document.removeEventListener('visibilitychange', foreground)
       window.removeEventListener('pagehide', abandonRetry)
@@ -269,7 +289,10 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     // React Query's default offline pause would lock the entire dialog. Queue
     // only the exact intent while this form is still open and unmodified.
     networkMode: 'always',
-    mutationFn: async ({ action, choice, version }: { action: HitAction; choice: Outcome; version: number; onlineEvent: number }) => {
+    mutationFn: async ({ action, choice, version, replay }: {
+      action: HitAction; choice: Outcome; version: number; onlineEvent: number
+      replay: 'reconnected' | 'draft-due' | null; attempt: number
+    }) => {
       const requireOpenVisit = () => {
         if (revision.current !== version || !form.current?.isConnected || document.visibilityState !== 'visible') {
           throw new Error('The checkpoint was interrupted. Review the visit and retry to submit it.')
@@ -294,6 +317,23 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         if (hit.status === 'submitted') return
       }
       const stop = requireCurrentStop(current, assignment, obligation, selectedObligation)
+      if (replay && !retrySubmit) {
+        const assigned = current.assignments.find(item => item.id === assignment.id)!
+        const saved = assigned.hits.find(hit => hit.id === draftHitId)
+        // Lost draft receipts may leave either the original or the attempted
+        // revision on the server. A different revision must never be overwritten.
+        const sameFields = saved && ((saved.note === (note.trim() || null) && saved.outcome === choice
+          && saved.extraReason === (isExtra ? extraReason.trim() : null))
+          || (saved.id === base?.id && saved.note === base.note && saved.outcome === base.outcome
+            && saved.extraReason === base.extraReason))
+        const otherDraft = !draftHitId && obligation && checkpointDraft(assigned, obligation)
+        if ((draftHitId && (!saved || !sameFields || saved.status !== 'draft' || saved.officerFiled === false
+          || saved.stopId !== stopId || saved.classification !== classification || saved.obligationId !== (obligation?.id ?? null)))
+          || (otherDraft && !assignment.hits.some(hit => hit.id === otherDraft.id)
+            && (otherDraft.note !== (note.trim() || null) || otherDraft.outcome !== choice || !requestId.current))) {
+          throw new Error('This checkpoint draft changed. Close and reopen it in My Patrol to review the saved visit.')
+        }
+      }
       // A stale list after a dropped response (or a second tab) must not
       // start another draft for the same visit. Retries already have a key.
       if (!requestId.current && (obligation || extraDraft)) {
@@ -379,6 +419,9 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       requireOpenVisit()
       setPendingFile('')
       if (action === 'draft') return 'draft'
+      // Timer recovery protects a requested visit without authorizing a new
+      // completion. Only a deliberate submit or its existing reconnect may file.
+      if (replay === 'draft-due') return 'recovered'
       uncertainSubmit.current = { version }
       try {
         const saved = await savePatrolHit({ ...input, hitId: draftId, submit: true,
@@ -395,10 +438,11 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     },
     onSuccess: async (result) => {
       retryIntent.current = 'submit'
+      setDraftRecovered(result === 'recovered')
       if (localKey) recovery.remove(localKey)
       await queryClient.invalidateQueries({ queryKey: ['patrol-workspace'] })
-      if (result === 'draft') {
-        setDraftSaved(true)
+      if (result === 'draft' || result === 'recovered') {
+        setDraftSaved(result === 'draft')
         return
       }
       if (form.current?.isConnected) onClose()
@@ -406,8 +450,9 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     onError: (error, variables) => {
       // Covers preflight, draft, evidence and an uncertain final write. For a
       // lost final receipt the next pass reads back before attempting the RPC.
-      if (revision.current === variables.version && /network|offline|failed to fetch|load failed|transfer was interrupted/i.test(error.message)) {
+      if (revision.current === variables.version && variables.attempt < draftRetryDelays.length && transientDraftError(error)) {
         resume.current = onlineEvents.current !== variables.onlineEvent ? 'reconnected' : 'waiting-for-network'
+        if (!uncertainSubmit.current && variables.action !== 'skip') setRetryAttempt(variables.attempt)
       }
       // The draft can be committed before a transfer fails. Reconcile the
       // list without holding the dialog's retry controls behind an outage.
@@ -415,12 +460,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     },
     onSettled: () => {
       writing.current = false
-      if (resume.current === 'reconnected') window.requestAnimationFrame(() => {
-        if (resume.current !== 'reconnected' || writing.current || !form.current?.isConnected
-          || document.visibilityState !== 'visible' || navigator.onLine === false) return
-        resume.current = null
-        form.current.requestSubmit()
-      })
+      if (resume.current === 'reconnected') window.requestAnimationFrame(retryWhenReady)
     },
   })
   const noteCount = [...note.trim()].length
@@ -444,13 +484,19 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
     }
     setValidation('')
     resume.current = null
+    setRetryAttempt(null)
+    setDraftRecovered(false)
     retryIntent.current = action
     writing.current = true
     setPendingFile('')
     if (action !== 'draft' && finish.current?.version !== revision.current) {
       finish.current = { version: revision.current, at: new Date(Date.now()).toISOString() }
     }
-    mutation.mutate({ action, choice: outcome, version: revision.current, onlineEvent: onlineEvents.current })
+    mutation.mutate({ action, choice: outcome, version: revision.current, onlineEvent: onlineEvents.current,
+      // A second failure during timer recovery cannot regain permission to
+      // file when a later online event arrives. A deliberate tap starts over.
+      replay: automatic.current && mutation.variables?.replay === 'draft-due' ? 'draft-due' : automatic.current,
+      attempt: automatic.current ? (mutation.variables?.attempt ?? 0) + 1 : 0 })
   }
 
   const switchStop = (next: string) => {
@@ -503,6 +549,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
           <p className="patrol-form--wide" role="status">Video saved as supporting evidence. Its length could not be read, so it does not satisfy a required attachment.</p>}
       {supportingOnly && <p className="inline-alert patrol-form--wide"><strong>Required evidence missing.</strong> {missingVideoProof} Attach it here. Reopen the draft in My Patrol if you leave this screen.</p>}
       {draftSaved && <strong className="patrol-form--wide" role="status">Draft saved. No completion credit recorded.</strong>}
+      {draftRecovered && <strong className="patrol-form--wide" role="status">Draft recovered. Review and submit this visit to finish.</strong>}
       {existingDraft ? <div className="patrol-form--wide" role="status">Draft restored. {verified.length} verified attachments. Keep the original file for any pending uploads.</div> : null}
       {!checkpoint && observedAt && <div className="patrol-form--wide" role="status">
         Original observation: {checkpointTime(observedAt, assignment.timeZone)} · {assignment.timeZone}
@@ -534,8 +581,8 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
           <span role="status">{draftHitId ? 'Original location status retained' + (existingDraft ? ': ' + statusLabel(existingDraft.locationStatus) : '.') : gps.reading.message}</span>
           <small>Verify your location if available, or decline GPS to continue.</small></div></div>
         {!draftHitId && !requestId.current && <>
-          <button name="gps" className="secondary-button" disabled={mutation.isPending || gps.reading.status === 'checking'} onClick={() => { recordObservation(); void gps.verify() }} type="button">{location ? 'Refresh location' : 'Verify location'}</button>
-          <button className="secondary-button" disabled={mutation.isPending} onClick={() => { recordObservation(); gps.decline() }} type="button">Decline GPS</button>
+          <button name="gps" className="secondary-button" disabled={mutation.isPending || gps.reading.status === 'checking'} onClick={() => { abandonRetry(); recordObservation(); void gps.verify() }} type="button">{location ? 'Refresh location' : 'Verify location'}</button>
+          <button className="secondary-button" disabled={mutation.isPending} onClick={() => { abandonRetry(); recordObservation(); gps.decline() }} type="button">Decline GPS</button>
         </>}
       </section> : <section className="patrol-verification-card patrol-verification-card--neutral"><MapPin aria-hidden="true" size={20} /><div><strong>Location verification not configured</strong><span>Save this visit as usual.</span></div></section>}
 
@@ -543,6 +590,7 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
         accept={accept} allowedPhotos={allowedPhotos} allowedVideos={allowedVideos} required={!!selectedObligation?.requireEvidence}
         disabled={mutation.isPending} files={files} stopId={stopId}
         onFiles={selected => {
+          abandonRetry()
           const issue = selected.map(file => evidenceFileIssue(file)).find(Boolean)
           if (issue) {
             setValidation(issue)
@@ -561,8 +609,9 @@ function HitDialog({ assignment, obligation, serverTimestamp, repeat, extraDraft
       {files.length ? <div className="patrol-upload-list">{files.map((file, index) => <div key={index}><span>{file.type.startsWith('video/') ? <Video aria-hidden="true" size={17} /> : <Camera aria-hidden="true" size={17} />}{file.name}</span><strong>{supplemental.current.has(file) ? 'Supporting only' : progress[index] === 100 ? 'Verified' : progress[index] >= 95 ? 'Verifying' : progress[index] ? `${progress[index]}%` : `${(file.size / 1_048_576).toFixed(1)} MB`}</strong></div>)}</div> : null}
       {mutation.isError ? <div className="inline-alert" role="alert">
         {pendingFile ? `Draft saved. ${pendingFile} pending. Checkpoint not submitted. ` : uncertainSubmit.current ? 'Completion not confirmed. ' : 'Draft changes not confirmed. '}
-        {/failed to fetch|network|offline/i.test(mutation.error.message) ? 'Connection interrupted. Keep this screen open and retry when connected.' : mutation.error.message}
-        {pendingFile && (retryingDraft || draftOnly ? ' Keep the original and retry the upload or contact Dispatch.' : selectedObligation?.requireEvidence ? ' Evidence is required. Retry or contact Dispatch.' : ' Keep the original for Dispatch if you finish without it.')}
+        {retryAttempt !== null ? 'Connection interrupted. Keep this screen open. Your draft will retry automatically.'
+          : transientDraftError(mutation.error) ? 'Connection interrupted. Keep this screen open and retry when connected.' : mutation.error.message}
+        {pendingFile && retryAttempt === null && (retryingDraft || draftOnly ? ' Keep the original and retry the upload or contact Dispatch.' : selectedObligation?.requireEvidence ? ' Evidence is required. Retry or contact Dispatch.' : ' Keep the original for Dispatch if you finish without it.')}
       </div> : null}
       <div className="modal-actions">
         <button className="primary-action" disabled={mutation.isPending || !!switchTo || !stopId || draftSaved} type="submit"><ClipboardCheck aria-hidden="true" size={18} />{retryingDraft ? 'Retry saving draft' : pendingFile ? 'Retry upload' : mutation.isError ? 'Check and retry' : 'Submit patrol hit'}</button>

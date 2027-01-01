@@ -107,13 +107,19 @@ export async function launchSygilantPlatform(
   }
 }
 
-export function submitSygilantPlatformLaunch(launch: SygilantPlatformLaunch): void {
+export function submitSygilantPlatformLaunch(launch: SygilantPlatformLaunch, dashboardAction?: 'end-of-shift'): void {
+  if (dashboardAction !== undefined && (dashboardAction !== 'end-of-shift' || launch.destination !== '/dashboard')) {
+    throw new Error('Invalid Sygilant dashboard action.')
+  }
   const form = document.createElement('form')
   form.action = `${validatedSygilantApplicationUrl(launch.applicationUrl)}/api/auth/shared-identity/launch`
   form.method = 'POST'
   form.hidden = true
 
-  for (const [name, value] of [['assertion', launch.assertion], ['destination', launch.destination]] as const) {
+  const fields = [['assertion', launch.assertion], ['destination', launch.destination]]
+  // A local navigation hint only. No shift, employee, report ID or return URL.
+  if (dashboardAction) fields.push(['dashboardAction', dashboardAction])
+  for (const [name, value] of fields) {
     const input = document.createElement('input')
     input.name = name
     input.type = 'hidden'

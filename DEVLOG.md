@@ -1,5 +1,12 @@
 # SygShift Development Log
 
+## 12/31/2026 - Patrol media recovery, End of Shift handoff and isolated Week grid publishing
+
+- Verify uploaded files with Worker-supported manual handling of private storage responses. Background push now rejects redirects and preserves the existing bounded retry policy.
+- Retain draft and upload receipts during a short interruption. Bound automatic retries to unchanged Guard work. Launch the officer's End of Shift from the Guard menu using the protected Sygilant session.
+- Require isolated Worker media checks and both applications' Guard regressions. The companion Week grid adds eligible test-only shifts without replacing working staff assignments. No production schedule or payroll data was used for write tests.
+- See [release checks and handoff](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_PATROL_UPLOAD_RECOVERY.md).
+
 ## 12/31/2026 - Consecutive patrol visits
 
 Record consecutive visits without a countdown. Keep service credit, current signatures and private reviewer timing separate. [Visit rules, checks and database release](docs/changelogs/CHANGELOG_2026-12-31_SYGSHIFT_PATROL_HIT_CREDIT.md).

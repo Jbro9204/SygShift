@@ -28,6 +28,31 @@ describe('protected background push', () => {
     expect(await deliverPushBatch({ publicKey, privateKey: keys.d!, hookSecret: 'test' }, rpc)).toBe(1)
     expect(send).toHaveBeenCalledTimes(1)
     expect(rpc).toHaveBeenLastCalledWith('service_complete_employee_push', { target_id: id, target_claim_token: id, target_outcome: 'delivered' })
+    expect(send.mock.calls[0]).toEqual([
+      'https://fcm.googleapis.com/fcm/send/fixture',
+      expect.objectContaining({ redirect: 'manual' }),
+    ])
+  })
+  it.each([301, 302, 303, 307, 308, 'opaque'] as const)('retries a push redirect (%s) instead of following it', async (status) => {
+    const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+    const keys = await crypto.subtle.exportKey('jwk', vapid.privateKey)
+    const publicKey = Buffer.from(await crypto.subtle.exportKey('raw', vapid.publicKey)).toString('base64url')
+    const subscriber = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])
+    const p256dh = Buffer.from(await crypto.subtle.exportKey('raw', subscriber.publicKey)).toString('base64url')
+    const id = '10000000-0000-4000-8000-000000000001'
+    const jobs = [{ id, claimToken: id, notificationId: id, employeeId: id, createdAt: new Date().toISOString(), path: '/notifications', attempt: 1, eligible: true,
+      subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/fixture', expirationTime: null, keys: { p256dh, auth: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url') } } }]
+    const rpc = vi.fn(async (name: string) => name === 'service_claim_employee_push' ? jobs : null)
+    const send = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.redirect === 'error') throw new TypeError("Invalid redirect value, must be one of 'follow' or 'manual'")
+      if (status === 'opaque') return { type: 'opaqueredirect', status: 0, ok: false, body: null }
+      return new Response(null, { status, headers: { location: 'https://example.invalid/elsewhere' } })
+    })
+    vi.stubGlobal('fetch', send)
+    expect(await deliverPushBatch({ publicKey, privateKey: keys.d!, hookSecret: 'test' }, rpc)).toBe(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]?.[1]?.redirect).toBe('manual')
+    expect(rpc).toHaveBeenLastCalledWith('service_complete_employee_push', { target_id: id, target_claim_token: id, target_outcome: 'retry' })
   })
   it('never sends an ineligible job and preserves its lease token', async () => {
     const id = '10000000-0000-4000-8000-000000000001'
