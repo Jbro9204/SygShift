@@ -7,6 +7,7 @@ import { RequestsPage } from './RequestsPage'
 import type { TimeOffRequest } from '../data/requests'
 
 const dataMocks = vi.hoisted(() => ({
+  reportCallOff: vi.fn(),
   releaseApprovedLeaveDates: vi.fn(),
   cancelApprovedTimeOff: vi.fn(),
   endApprovedTimeOffNow: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock('../data/requests', async (loadOriginal) => {
   const original = await loadOriginal<typeof import('../data/requests')>()
   return {
     ...original,
+    reportCallOff: dataMocks.reportCallOff,
     releaseApprovedLeaveDates: dataMocks.releaseApprovedLeaveDates,
     cancelApprovedTimeOff: dataMocks.cancelApprovedTimeOff,
     endApprovedTimeOffNow: dataMocks.endApprovedTimeOffNow,
@@ -247,6 +249,30 @@ describe('Requests absence coverage workflow', () => {
     dataMocks.releaseApprovedLeaveDates.mockReset().mockResolvedValue(undefined)
     dataMocks.cancelApprovedTimeOff.mockReset().mockResolvedValue(undefined)
     dataMocks.endApprovedTimeOffNow.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('confirms the chosen published shift ID, not the assignment ID or a matching label', async () => {
+    const user = userEvent.setup()
+    const center = requestCenter()
+    const otherShift = '20000000-0000-4000-8000-000000000099'
+    dataMocks.reportCallOff.mockResolvedValue(callOffId)
+    dataMocks.getRequestCenter.mockResolvedValue({
+      ...center, role: 'guard', employeeId: absentEmployeeId, permissions: { canManage: false }, callOffs: [],
+      upcomingAssignments: [
+        { id: 'published-a', shift: center.callOffs[0].shift },
+        { id: 'published-b', shift: { ...center.callOffs[0].shift, id: otherShift } },
+      ],
+    })
+    renderPage('/requests?tab=call-offs')
+    const selector = await screen.findByLabelText('Assigned shift')
+    expect(within(selector).getAllByRole('option', { name: /Night security/ })).toHaveLength(2)
+    await user.selectOptions(selector, 'published-b')
+    await user.type(screen.getByLabelText('Reason'), 'Synthetic only')
+    await user.click(screen.getByRole('button', { name: 'Review call-off' }))
+    expect(dataMocks.reportCallOff).not.toHaveBeenCalled()
+    await user.click(await screen.findByRole('button', { name: 'Confirm call-off' }))
+    await waitFor(() => expect(dataMocks.reportCallOff).toHaveBeenCalledWith(otherShift, 'Synthetic only'))
+    expect(dataMocks.reportCallOff).toHaveBeenCalledTimes(1)
   })
 
   it('shows McTester both dates for the same assignment through call-off review without submitting', async () => {

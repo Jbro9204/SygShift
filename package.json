@@ -62,7 +62,7 @@
     "database:release:gate": "node tools/database-release-gate.mjs",
     "database:capture:reporting": "node tools/capture-reporting-repair-baseline.mjs",
     "database:capture:history": "node tools/capture-history-repair-baseline.mjs",
-    "test:history-native": "node --test tools/capture-history-repair-baseline.test.mjs && node tools/time-off-history-postgres-regression.mjs",
+    "test:history-native": "node --test tools/capture-history-repair-baseline.test.mjs && node tools/time-off-history-postgres-regression.mjs && node tools/published-call-off-postgres-regression.mjs",
     "test:employee-restore-native": "node tools/employee-record-restore-postgres-regression.mjs",
     "test:hr-separation-native": "node tools/hr-separation-vault-postgres-regression.mjs",
     "test:patrol-route-native": "node tools/patrol-route-builder-postgres-regression.mjs",

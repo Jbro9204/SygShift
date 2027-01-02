@@ -1,5 +1,10 @@
 # SygShift Development Log
 
+## 01/01/2027 - Published call-off selections
+
+- Limit Request Center upcoming assignments to active assignments on current published schedules, including shifts still underway.
+- Require native revision-history and rendered call-off selection regressions. Verified migration 20270101234655 and the 704-entry ledger without filing a live request. The patrol rebuild is a separate release.
+
 ## 01/01/2027 - Patrol visit recovery and shared service
 
 - Separate verified evidence storage from visit filing; reset signatures on verified additions and protect submitted PATs. Keep bounded, identity-specific retry for interrupted work.
